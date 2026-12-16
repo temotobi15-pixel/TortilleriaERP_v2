@@ -1,0 +1,365 @@
+package com.garza.tortilleriaerp.data
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+/*
+ * ESQUEMA v1 — CONGELADO (ver 19-base-de-datos.txt).
+ * Reglas: dinero en CENTAVOS enteros; nada se borra físicamente
+ * (activo = false); cada línea guarda su precio histórico.
+ * Incluye Produccion y campos de empleado aunque Ventas v1 no los
+ * usa todavía: así el próximo año no hay que migrar la base.
+ * De aquí en adelante solo se AGREGAN tablas/campos con migración.
+ */
+
+// ---------- Valores cerrados (texto, para no usar convertidores) ----------
+object Rol {
+    const val ADMIN = "ADMIN"
+    const val TORTILLERA = "TORTILLERA"
+    const val REPARTIDOR = "REPARTIDOR"
+    const val MOSTRADOR = "MOSTRADOR"
+}
+
+object Categoria {
+    const val TORTILLA = "Tortilla"
+    const val MASA = "Masa"
+    const val FRITURA = "Fritura"
+    val TODAS = listOf(TORTILLA, MASA, FRITURA)
+}
+
+object Variante {
+    val TODAS = listOf(
+        "Normal", "Nopal", "Taco", "Azul", "Para Tamal", "Totopo", "Tostada"
+    )
+}
+
+object Unidad {
+    const val KG = "KG"
+    const val PIEZA = "PIEZA"
+}
+
+object EstadoTicket {
+    const val COBRADO = "COBRADO"
+    const val POR_COBRAR = "POR_COBRAR"
+    const val DEVUELTO = "DEVUELTO"
+    const val DEVUELTO_PARCIAL = "DEVUELTO_PARCIAL"
+}
+
+object FormaPago {
+    const val EFECTIVO = "EFECTIVO"
+    const val TARJETA = "TARJETA"
+    const val TRANSFERENCIA = "TRANSFERENCIA"
+    // Ticket pagado con mas de una forma (abonos distintos).
+    const val MIXTO = "MIXTO"
+    val TODAS = listOf(EFECTIVO, TARJETA, TRANSFERENCIA)
+}
+
+// Nombre visible de una forma de pago (recibo, listas, corte).
+fun textoFormaPago(formaPago: String?): String = when (formaPago) {
+    FormaPago.EFECTIVO -> "Efectivo"
+    FormaPago.TARJETA -> "Tarjeta"
+    FormaPago.TRANSFERENCIA -> "Transferencia"
+    FormaPago.MIXTO -> "Mixto"
+    else -> "Por cobrar"
+}
+
+object TipoMovimiento {
+    const val FONDO = "FONDO"
+    const val ENTRADA = "ENTRADA"
+    const val RETIRO = "RETIRO"
+}
+
+// ---------- Tablas ----------
+
+@Entity(
+    tableName = "Usuario",
+    indices = [
+        Index(value = ["usuario"], unique = true),
+        Index(value = ["codigoQR"], unique = true)
+    ]
+)
+data class Usuario(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val nombre: String,
+    val usuario: String,                 // siempre en minúsculas
+    val contrasenaHash: String,          // huella SHA-256, nunca texto plano
+    val rol: String = Rol.ADMIN,
+    val pagoPorBolaCentavos: Long? = null, // solo TORTILLERA (próximo año)
+    val codigoQR: String? = null,          // solo TORTILLERA (próximo año)
+    val activo: Boolean = true,
+    val cambiarContrasena: Boolean = false // true en el Admin semilla
+)
+
+@Entity(
+    tableName = "Producto",
+    indices = [Index(value = ["categoria", "activo"])]
+)
+data class Producto(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val nombre: String,
+    val categoria: String,
+    val variante: String = "Normal",
+    val precioCentavos: Long,
+    val unidad: String = Unidad.KG,
+    val fotoRuta: String? = null,
+    val activo: Boolean = true
+)
+
+@Entity(
+    tableName = "Ticket",
+    foreignKeys = [
+        ForeignKey(
+            entity = Usuario::class, parentColumns = ["id"],
+            childColumns = ["creadoPorId"], onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = Usuario::class, parentColumns = ["id"],
+            childColumns = ["cobradoPorId"], onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [
+        Index(value = ["fechaDia", "estado"]),
+        Index(value = ["estado"]),
+        Index(value = ["creadoPorId"]),
+        Index(value = ["cobradoPorId"])
+    ]
+)
+data class Ticket(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0, // es el folio visible
+    val fechaHoraCreacion: Long,
+    val fechaDia: String,                // "yyyy-MM-dd" de creación
+    val cliente: String,
+    val creadoPorId: Long,
+    val estado: String = EstadoTicket.POR_COBRAR,
+    val formaPago: String? = null,       // null mientras POR_COBRAR
+    // totalCentavos es lo que se cobra: subtotal de lineas menos
+    // descuento. El subtotal se reconstruye sumando TicketDetalle.
+    val totalCentavos: Long = 0,
+    val descuentoCentavos: Long = 0,     // descuento ocasional (0 = sin)
+    val descuentoMotivo: String = "",
+    val montoAbonadoCentavos: Long = 0,  // suma de PagoTicket del ticket
+    val fechaHoraCobro: Long? = null,    // cuando el saldo llego a cero
+    val cobradoPorId: Long? = null,
+    val montoDevueltoCentavos: Long = 0
+)
+
+// Saldo pendiente de un POR_COBRAR (total menos abonos).
+fun Ticket.saldoCentavos(): Long =
+    (totalCentavos - montoAbonadoCentavos).coerceAtLeast(0)
+
+@Entity(
+    tableName = "TicketDetalle",
+    foreignKeys = [
+        ForeignKey(
+            entity = Ticket::class, parentColumns = ["id"],
+            childColumns = ["ticketId"], onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = Producto::class, parentColumns = ["id"],
+            childColumns = ["productoId"], onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [Index(value = ["ticketId"]), Index(value = ["productoId"])]
+)
+data class TicketDetalle(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val ticketId: Long,
+    val productoId: Long,
+    val nombreProducto: String,          // copia al vender (histórico)
+    val cantidad: Double,                // kg con 3 decimales o piezas
+    val unidad: String,
+    val precioUnitarioCentavos: Long,    // precio histórico de la línea
+    val subtotalCentavos: Long
+)
+
+// Cada pago recibido contra un ticket: el pago completo al cobrar
+// (esAbono = false) y cada abono parcial a un POR_COBRAR
+// (esAbono = true). La caja y el corte cuentan por fecha de PAGO,
+// no de creacion del ticket: un abono en efectivo entra a la caja
+// del dia en que se recibe; tarjeta/transferencia no tocan caja.
+@Entity(
+    tableName = "PagoTicket",
+    foreignKeys = [
+        ForeignKey(
+            entity = Ticket::class, parentColumns = ["id"],
+            childColumns = ["ticketId"], onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = Usuario::class, parentColumns = ["id"],
+            childColumns = ["usuarioId"], onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [
+        Index(value = ["ticketId"]),
+        Index(value = ["fechaDia", "formaPago"]),
+        Index(value = ["usuarioId"])
+    ]
+)
+data class PagoTicket(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val ticketId: Long,
+    val montoCentavos: Long,
+    val formaPago: String,               // EFECTIVO / TARJETA / TRANSFERENCIA
+    val usuarioId: Long,                 // quien recibio el pago
+    val fechaHora: Long,
+    val fechaDia: String,                // dia en que entro el dinero
+    val esAbono: Boolean = false
+)
+
+@Entity(
+    tableName = "Devolucion",
+    foreignKeys = [
+        ForeignKey(
+            entity = Ticket::class, parentColumns = ["id"],
+            childColumns = ["ticketId"], onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = Usuario::class, parentColumns = ["id"],
+            childColumns = ["usuarioId"], onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [Index(value = ["ticketId"]), Index(value = ["usuarioId"])]
+)
+data class Devolucion(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val ticketId: Long,
+    val tipo: String,                    // TOTAL / PARCIAL
+    val montoCentavos: Long,
+    val motivo: String,
+    val usuarioId: Long,
+    val fechaHora: Long,
+    val detalleLineas: String = ""       // ej. "Gorditas 0.500 kg"
+)
+
+@Entity(
+    tableName = "MovimientoCaja",
+    foreignKeys = [
+        ForeignKey(
+            entity = Usuario::class, parentColumns = ["id"],
+            childColumns = ["usuarioId"], onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [Index(value = ["fechaDia"]), Index(value = ["usuarioId"])]
+)
+data class MovimientoCaja(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val tipo: String,                    // FONDO / ENTRADA / RETIRO
+    val montoCentavos: Long,
+    val motivo: String,
+    val usuarioId: Long,
+    val fechaHora: Long,
+    val fechaDia: String
+)
+
+// Reservada para el próximo año (empleados/producción). Sin pantalla
+// en Ventas v1, pero la tabla ya existe para no migrar después.
+@Entity(
+    tableName = "Produccion",
+    foreignKeys = [
+        ForeignKey(
+            entity = Usuario::class, parentColumns = ["id"],
+            childColumns = ["tortilleraId"], onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = Usuario::class, parentColumns = ["id"],
+            childColumns = ["entregadoPorId"], onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [
+        Index(value = ["tortilleraId", "fechaDia"]),
+        Index(value = ["fechaDia"]),
+        Index(value = ["entregadoPorId"])
+    ]
+)
+data class Produccion(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val tortilleraId: Long,
+    val fechaDia: String,
+    val semanaId: String,                // "yyyy-'W'ww"
+    val fechaHora: Long,
+    val bolaNumero: Int,
+    val kg: Double,
+    val pagoPorBolaCentavos: Long,
+    val gananciaCentavos: Long,
+    val entregadoPorId: Long,
+    val origen: String = "MANUAL"        // QR / MANUAL
+)
+
+// Fila única (id = 1). Guarda Diseño del ticket (aprobado) y deja
+// listos los campos de Apariencia para después.
+@Entity(tableName = "Configuracion")
+data class Configuracion(
+    @PrimaryKey val id: Int = 1,
+    val nombreEmpresa: String = "Garza Molino y Tortillería",
+    val telefono: String = "443 323 1637",
+    val direccion: String = "",
+    // Apariencia (sin pantalla en Ventas v1)
+    val colorPrincipal: String = "Café Garza",
+    val colorBoton: String = "Verde",
+    val colorFondo: String = "Crema",
+    val colorTexto: String = "Café oscuro",
+    val fuente: String = "NORMAL",
+    val tamanoLetra: String = "MEDIANA",
+    val logoRuta: String? = null,
+    val disposicionBotones: String = "LISTA_VERTICAL",
+    val tamanoBotones: String = "GRANDE",
+    // Diseño del ticket (pantalla 9, aprobada)
+    val logoMostrar: Boolean = false,
+    val logoTamano: String = "MEDIANO",  // PEQUENO / MEDIANO / GRANDE
+    val mostrarTelefono: Boolean = true,
+    val mostrarDireccion: Boolean = true,
+    val mostrarFecha: Boolean = true,
+    val mostrarCliente: Boolean = true,
+    val mostrarVendedor: Boolean = true,
+    val mostrarPrecioUnitario: Boolean = true,
+    val mostrarCantidad: Boolean = true,
+    val totalGrande: Boolean = true,
+    val mensajeFinal: String = "¡Gracias por su compra!",
+    val anchoTicket: Int = 58,           // Garza tiene impresora de 58 mm
+    // Impresora térmica Bluetooth de 58 mm. Se activa en Diseño
+    // del ticket al capturar su dirección MAC.
+    val impresoraActiva: Boolean = false,
+    val impresoraMetodo: String = "BLUETOOTH", // fijo: solo Bluetooth
+    val impresoraMac: String = ""        // dirección Bluetooth, ej. 00:11:22:33:44:55
+)
+
+@Entity(
+    tableName = "CierreDia",
+    foreignKeys = [
+        ForeignKey(
+            entity = Usuario::class, parentColumns = ["id"],
+            childColumns = ["cerradoPorId"], onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = Usuario::class, parentColumns = ["id"],
+            childColumns = ["reabiertoPorId"], onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [Index(value = ["cerradoPorId"]), Index(value = ["reabiertoPorId"])]
+)
+data class CierreDia(
+    @PrimaryKey val fechaDia: String,    // un cierre por día
+    val fondoCentavos: Long,
+    // Cobrado ese dia por forma de pago (incluye abonos recibidos).
+    val ventasEfectivoCentavos: Long,
+    val ventasTarjetaCentavos: Long,
+    val ventasTransferenciaCentavos: Long = 0,
+    val abonosCentavos: Long = 0,        // de lo cobrado, cuanto fue abono
+    val descuentosCentavos: Long = 0,    // descuentos de tickets cerrados
+    val devolucionesEfectivoCentavos: Long,
+    val entradasCentavos: Long,
+    val retirosCentavos: Long,
+    val dineroEnCajaCentavos: Long,      // teórico según el sistema
+    val efectivoRealCentavos: Long? = null, // contado al cerrar (arqueo)
+    val diferenciaCentavos: Long? = null,   // real - teórico
+    val porCobrarPendientesCentavos: Long,
+    val cerradoPorId: Long,
+    val fechaHoraCierre: Long,
+    val reabiertoPorId: Long? = null,
+    val fechaHoraReapertura: Long? = null
+) {
+    // El día está cerrado si existe el registro y nadie lo reabrió.
+    val estaCerrado: Boolean get() = reabiertoPorId == null
+}

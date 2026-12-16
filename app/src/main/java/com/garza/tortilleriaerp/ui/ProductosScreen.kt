@@ -1,0 +1,439 @@
+package com.garza.tortilleriaerp.ui
+
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.garza.tortilleriaerp.data.AppDatabase
+import com.garza.tortilleriaerp.data.Categoria
+import com.garza.tortilleriaerp.data.Producto
+import com.garza.tortilleriaerp.data.Unidad
+import com.garza.tortilleriaerp.data.Variante
+import com.garza.tortilleriaerp.util.pesos
+import com.garza.tortilleriaerp.util.textoAPesosCentavos
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/*
+ * Pantalla 4 — Alta productos (ficha en 18-fichas-pantallas-pendientes.txt).
+ * Lista + formulario: nombre, categoría, variante, precio, unidad
+ * KG/PIEZA, foto opcional, activo. Nada se borra: se desactiva.
+ */
+@Composable
+fun ProductosScreen(
+    db: AppDatabase,
+    onVolver: () -> Unit
+) {
+    val productos by db.productoDao().todos()
+        .collectAsState(initial = emptyList())
+    var editando by remember { mutableStateOf<Producto?>(null) }
+    var creandoNuevo by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        EncabezadoGarza(titulo = "Productos", onVolver = onVolver)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+        ) {
+            BotonGrande(
+                texto = "+ Nuevo producto",
+                onClick = { creandoNuevo = true },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(14.dp))
+
+            if (productos.isEmpty()) {
+                Text("Todavía no hay productos.", color = CafeClaro)
+            }
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(productos, key = { it.id }) { producto ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { editando = producto },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (producto.activo)
+                                Color.White else Color(0xFFEEEEEE)
+                        ),
+                        elevation = CardDefaults.cardElevation(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FotoProducto(producto, tamano = 56)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    producto.nombre,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CafeGarza
+                                )
+                                Text(
+                                    "${producto.categoria} • ${producto.variante}" +
+                                        if (producto.activo) "" else " • DESACTIVADO",
+                                    fontSize = 13.sp,
+                                    color = CafeClaro
+                                )
+                            }
+                            Text(
+                                pesos(producto.precioCentavos) +
+                                    if (producto.unidad == Unidad.KG) " /kg"
+                                    else " /pieza",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = VerdeOscuro
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (creandoNuevo) {
+        FormularioProducto(
+            db = db,
+            productoInicial = null,
+            onCerrar = { creandoNuevo = false }
+        )
+    }
+    val enEdicion = editando
+    if (enEdicion != null) {
+        FormularioProducto(
+            db = db,
+            productoInicial = enEdicion,
+            onCerrar = { editando = null }
+        )
+    }
+}
+
+// Foto del producto, o un cuadro con la inicial si no tiene foto.
+@Composable
+fun FotoProducto(producto: Producto, tamano: Int) {
+    val ruta = producto.fotoRuta
+    val bitmap = remember(ruta) {
+        if (ruta.isNullOrBlank()) null
+        else try {
+            BitmapFactory.decodeFile(ruta)
+        } catch (e: Exception) {
+            null
+        }
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = producto.nombre,
+            modifier = Modifier.size(tamano.dp),
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(tamano.dp)
+                .background(Color(0xFFFFECB3)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                producto.nombre.take(1).uppercase(),
+                fontSize = (tamano / 2).sp,
+                fontWeight = FontWeight.Bold,
+                color = CafeGarza
+            )
+        }
+    }
+}
+
+@Composable
+private fun FormularioProducto(
+    db: AppDatabase,
+    productoInicial: Producto?,
+    onCerrar: () -> Unit
+) {
+    val contexto = LocalContext.current
+    val alcance = rememberCoroutineScope()
+
+    var nombre by remember { mutableStateOf(productoInicial?.nombre ?: "") }
+    var categoria by remember {
+        mutableStateOf(productoInicial?.categoria ?: Categoria.FRITURA)
+    }
+    var variante by remember {
+        mutableStateOf(productoInicial?.variante ?: "Normal")
+    }
+    var precioTexto by remember {
+        mutableStateOf(
+            productoInicial?.let {
+                String.format(java.util.Locale.US, "%.2f", it.precioCentavos / 100.0)
+            } ?: ""
+        )
+    }
+    var unidad by remember { mutableStateOf(productoInicial?.unidad ?: Unidad.KG) }
+    var activo by remember { mutableStateOf(productoInicial?.activo ?: true) }
+    var fotoRuta by remember { mutableStateOf(productoInicial?.fotoRuta) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmarPrecio by remember { mutableStateOf(false) }
+
+    // Elegir foto: se copia al almacenamiento interno de la app para
+    // que no se pierda si se borra de la galería.
+    val selectorFoto = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            alcance.launch {
+                val ruta = withContext(Dispatchers.IO) {
+                    try {
+                        val carpeta = File(contexto.filesDir, "fotos")
+                        if (!carpeta.exists()) carpeta.mkdirs()
+                        val destino = File(
+                            carpeta, "producto_${System.currentTimeMillis()}.jpg"
+                        )
+                        contexto.contentResolver.openInputStream(uri)?.use { entrada ->
+                            destino.outputStream().use { salida ->
+                                entrada.copyTo(salida)
+                            }
+                        }
+                        destino.absolutePath
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                if (ruta != null) fotoRuta = ruta
+                else error = "No se pudo guardar la foto"
+            }
+        }
+    }
+
+    fun guardar() {
+        val precio = textoAPesosCentavos(precioTexto)
+        when {
+            nombre.isBlank() -> error = "Pon el nombre del producto"
+            precio == null || precio <= 0 ->
+                error = "Pon un precio mayor que $0"
+            else -> alcance.launch {
+                val duplicados = db.productoDao().contarDuplicados(
+                    nombre.trim(), categoria, variante,
+                    productoInicial?.id ?: 0
+                )
+                if (activo && duplicados > 0) {
+                    error = "Ya hay un producto activo con ese nombre, " +
+                        "categoría y variante"
+                    return@launch
+                }
+                val producto = Producto(
+                    id = productoInicial?.id ?: 0,
+                    nombre = nombre.trim(),
+                    categoria = categoria,
+                    variante = variante,
+                    precioCentavos = precio,
+                    unidad = unidad,
+                    fotoRuta = fotoRuta,
+                    activo = activo
+                )
+                if (productoInicial == null) db.productoDao().insertar(producto)
+                else db.productoDao().actualizar(producto)
+                onCerrar()
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onCerrar,
+        title = {
+            Text(if (productoInicial == null) "Nuevo producto" else "Editar producto")
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                OutlinedTextField(
+                    value = nombre,
+                    onValueChange = { nombre = it },
+                    label = { Text("Nombre") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                SelectorLista(
+                    etiqueta = "Categoría",
+                    valor = categoria,
+                    opciones = Categoria.TODAS,
+                    onElegir = { categoria = it }
+                )
+                Spacer(Modifier.height(10.dp))
+                SelectorLista(
+                    etiqueta = "Variante",
+                    valor = variante,
+                    opciones = Variante.TODAS,
+                    onElegir = { variante = it }
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = precioTexto,
+                    onValueChange = { precioTexto = it },
+                    label = { Text("Precio ($)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                SelectorLista(
+                    etiqueta = "Se vende por",
+                    valor = if (unidad == Unidad.KG) "Kg" else "Pieza",
+                    opciones = listOf("Kg", "Pieza"),
+                    onElegir = { unidad = if (it == "Kg") Unidad.KG else Unidad.PIEZA }
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { selectorFoto.launch("image/*") }) {
+                        Text(if (fotoRuta == null) "Agregar foto" else "Cambiar foto")
+                    }
+                    if (fotoRuta != null) {
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = { fotoRuta = null }) {
+                            Text("Quitar foto")
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Activo (se ve en Ventas)", fontSize = 16.sp)
+                    Switch(checked = activo, onCheckedChange = { activo = it })
+                }
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error!!, color = RojoError)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                // Si cambió el precio, confirmar que aplica de ahora en adelante.
+                val precioNuevo = textoAPesosCentavos(precioTexto)
+                if (productoInicial != null && precioNuevo != null &&
+                    precioNuevo != productoInicial.precioCentavos
+                ) {
+                    confirmarPrecio = true
+                } else {
+                    guardar()
+                }
+            }) { Text("Guardar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onCerrar) { Text("Cancelar") }
+        }
+    )
+
+    if (confirmarPrecio) {
+        AlertDialog(
+            onDismissRequest = { confirmarPrecio = false },
+            title = { Text("Cambio de precio") },
+            text = {
+                Text(
+                    "El nuevo precio aplica de ahora en adelante. " +
+                        "Los tickets ya cobrados no cambian."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmarPrecio = false
+                    guardar()
+                }) { Text("Sí, guardar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmarPrecio = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+}
+
+// Lista desplegable simple (categoría, variante, unidad).
+@Composable
+fun SelectorLista(
+    etiqueta: String,
+    valor: String,
+    opciones: List<String>,
+    onElegir: (String) -> Unit
+) {
+    var abierto by remember { mutableStateOf(false) }
+    Box {
+        OutlinedTextField(
+            value = valor,
+            onValueChange = { },
+            readOnly = true,
+            label = { Text(etiqueta) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { abierto = true }
+        )
+        DropdownMenu(expanded = abierto, onDismissRequest = { abierto = false }) {
+            opciones.forEach { opcion ->
+                DropdownMenuItem(
+                    text = { Text(opcion) },
+                    onClick = {
+                        onElegir(opcion)
+                        abierto = false
+                    }
+                )
+            }
+        }
+    }
+}

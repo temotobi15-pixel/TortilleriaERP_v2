@@ -1,28 +1,33 @@
-name: ERP Tortilleria v2
+name: Compilar APK
+
 on:
   push:
-    branches: [ main, feature/* ]
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK 17
+      - name: Descargar el código
+        uses: actions/checkout@v4
+
+      - name: Instalar Java 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
-      - name: Make gradlew executable
-        run: chmod +x ./gradlew
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
-      - name: Upload APK
+
+      - name: Instalar Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Compilar APK de prueba
+        run: gradle assembleDebug --stacktrace
+
+      - name: Guardar el APK para descargar
         uses: actions/upload-artifact@v4
         with:
-          name: TortilleriaERP-v2-debug
-          path: app/build/outputs/apk/debug/*.apk
-          retention-days: 15
+          name: garza-erp-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
