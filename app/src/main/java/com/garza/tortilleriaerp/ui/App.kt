@@ -26,11 +26,11 @@ import com.garza.tortilleriaerp.util.hoyFechaDia
 
 /*
  * Navegación de la app (sin librería extra: una pantalla a la vez).
- * El ticket en curso (borrador) vive aquí para no perderse al
- * cambiar de pantalla.
+ * El ticket en curso (borrador) vive aquí para no perderse al ir
+ * a Cobrar y volver.
  *
- * PASO 2: se activa Ventas. Cobrar llega en el paso 3;
- * Recibos/Caja/Turno en el 4; Administración y Diseño en el 5.
+ * PASO 3: se activa Cobrar. Recibos/Caja/Turno en el paso 4;
+ * Administración y Diseño del ticket en el paso 5.
  */
 enum class Pantalla {
     LOGIN, INICIO, VENTAS, COBRAR, PRODUCTOS,
@@ -60,6 +60,8 @@ fun GarzaApp(db: AppDatabase) {
     val cierreHoy by db.cierreDiaDao().observar(hoyFechaDia())
         .collectAsState(initial = null)
     val diaCerrado = cierreHoy?.estaCerrado == true
+    val configuracion by db.configuracionDao().observar()
+        .collectAsState(initial = null)
 
     val usuario = sesion
     when {
@@ -100,10 +102,26 @@ fun GarzaApp(db: AppDatabase) {
                 onBorradorChange = { borrador = it },
                 diaCerrado = diaCerrado,
                 onVolver = { pantalla = Pantalla.INICIO },
-                onCobrar = { avisoPaso = "Cobrar (paso 3)" },
+                onCobrar = { pantalla = Pantalla.COBRAR },
                 onRecibos = { avisoPaso = "Recibos (paso 4)" },
                 onCaja = { avisoPaso = "Entrada / Retiro de caja (paso 4)" },
                 onTurno = { avisoPaso = "Terminar turno (paso 4)" }
+            )
+        }
+        pantalla == Pantalla.COBRAR -> {
+            BackHandler { pantalla = Pantalla.VENTAS }
+            CobrarScreen(
+                db = db,
+                usuario = usuario,
+                borrador = borrador,
+                diaCerrado = diaCerrado,
+                configuracion = configuracion,
+                onVolver = { pantalla = Pantalla.VENTAS },
+                onCobrado = {
+                    borrador = TicketBorrador()
+                    pantalla = Pantalla.VENTAS
+                }
+                // onImprimir se conecta en el paso 5.
             )
         }
         pantalla == Pantalla.PRODUCTOS -> {
