@@ -1,9 +1,14 @@
 package com.garza.tortilleriaerp.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -17,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CardDefaults
@@ -24,6 +30,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,9 +63,12 @@ import kotlinx.coroutines.launch
  * Izquierda: lo que se cambia. Derecha: vista previa del ticket
  * tal como saldría impreso en papel de 58 mm.
  * Aquí también se configura la impresora térmica Bluetooth
- * de Garza (dirección MAC), con botón de prueba.
+ * de Garza: se elige de la lista de dispositivos vinculados
+ * (sin copiar la dirección MAC a mano), con botón de prueba.
+ * El campo manual de dirección queda solo como respaldo.
  * Al cobrar, la app pregunta "¿Imprimir?".
  */
+@SuppressLint("MissingPermission")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DisenoTicketScreen(
@@ -71,17 +81,84 @@ fun DisenoTicketScreen(
     var mensaje by remember { mutableStateOf<String?>(null) }
     var probando by remember { mutableStateOf(false) }
 
+    // Selector de impresora vinculada (arreglo 4): lista los
+    // dispositivos ya emparejados en Android para elegir la
+    // impresora sin copiar su dirección MAC a mano. Al elegir
+    // se guarda la dirección en impresoraMac, como antes.
+    var mostrarSelector by remember { mutableStateOf(false) }
+    var dispositivos by remember {
+        mutableStateOf<List<DispositivoVinculado>>(emptyList())
+    }
+    var avisoSelector by remember { mutableStateOf<String?>(null) }
+    var nombreElegida by remember { mutableStateOf<String?>(null) }
+    var esperandoPermisoSelector by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         config = db.configuracionDao().obtener() ?: Configuracion()
     }
 
-    // Permiso Bluetooth en Android 12+ (se pide al probar imprimir).
+    // Carga los dispositivos Bluetooth ya vinculados en Android.
+    // Si no hay Bluetooth, está apagado o no hay vinculados, deja
+    // un aviso claro en el selector en vez de una lista vacía.
+    fun cargarVinculados() {
+        val adaptador = (contexto.getSystemService(
+            Context.BLUETOOTH_SERVICE
+        ) as? BluetoothManager)?.adapter
+        dispositivos = emptyList()
+        avisoSelector = when {
+            adaptador == null ->
+                "Este equipo no tiene Bluetooth. La impresora " +
+                    "térmica necesita Bluetooth para imprimir."
+            !adaptador.isEnabled ->
+                "El Bluetooth está apagado. Enciéndelo, empareja " +
+                    "la impresora en Ajustes > Bluetooth y vuelve " +
+                    "a tocar Elegir impresora vinculada."
+            else -> null
+        }
+        if (adaptador != null && adaptador.isEnabled) {
+            val vinculados = try {
+                adaptador.bondedDevices
+            } catch (e: SecurityException) {
+                null
+            }
+            if (vinculados.isNullOrEmpty()) {
+                avisoSelector = "No hay dispositivos vinculados " +
+                    "todavía. Empareja primero la impresora en " +
+                    "Ajustes > Bluetooth de la tablet y vuelve " +
+                    "a tocar Elegir impresora vinculada."
+            } else {
+                dispositivos = vinculados.map { dispositivo ->
+                    DispositivoVinculado(
+                        nombre = dispositivo.name ?: "Sin nombre",
+                        direccion = dispositivo.address
+                    )
+                }.sortedBy { it.nombre.lowercase() }
+            }
+        }
+        mostrarSelector = true
+    }
+
+    fun tienePermisoBluetooth(): Boolean =
+        Build.VERSION.SDK_INT < 31 ||
+            contexto.checkSelfPermission(
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+
+    // Permiso Bluetooth en Android 12+ (se pide al elegir la
+    // impresora vinculada y al probar imprimir).
     val permisoBluetooth = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { concedido ->
-        if (!concedido) {
-            mensaje = "Sin permiso de Bluetooth no se puede imprimir. " +
-                "Actívalo en Ajustes > Aplicaciones > Garza ERP."
+        if (concedido) {
+            if (esperandoPermisoSelector) {
+                esperandoPermisoSelector = false
+                cargarVinculados()
+            }
+        } else {
+            esperandoPermisoSelector = false
+            mensaje = "Sin permiso de Bluetooth no se puede elegir " +
+                "la impresora ni imprimir. Actívalo en Ajustes > " +
+                "Aplicaciones > Garza ERP."
         }
     }
 
@@ -209,21 +286,66 @@ fun DisenoTicketScreen(
                     Spacer(Modifier.height(10.dp))
                     Text("Impresora Bluetooth", color = CafeClaro)
                     Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Toca el botón y elige tu impresora de la " +
+                            "lista de vinculados. No necesitas copiar " +
+                            "ninguna dirección.",
+                        fontSize = 13.sp,
+                        color = CafeClaro
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            if (tienePermisoBluetooth()) {
+                                cargarVinculados()
+                            } else {
+                                esperandoPermisoSelector = true
+                                permisoBluetooth.launch(
+                                    Manifest.permission.BLUETOOTH_CONNECT
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                    ) { Text("Elegir impresora vinculada") }
+                    if (nombreElegida != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Elegida: $nombreElegida " +
+                                "(${c.impresoraMac}). Toca Guardar " +
+                                "diseño o Probar impresión.",
+                            color = VerdeOscuro
+                        )
+                    } else if (c.impresoraMac.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Dirección guardada: ${c.impresoraMac}",
+                            color = VerdeOscuro
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = c.impresoraMac,
                         onValueChange = {
+                            nombreElegida = null
                             config = c.copy(impresoraMac = it)
                         },
                         label = {
-                            Text("Dirección Bluetooth (ej. 00:11:22:33:44:55)")
+                            Text(
+                                "Dirección Bluetooth (respaldo manual, " +
+                                    "ej. 00:11:22:33:44:55)"
+                            )
                         },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        "Empareja primero la impresora en Ajustes > " +
-                            "Bluetooth de la tablet. La dirección se ve " +
-                            "ahí, en los detalles del dispositivo.",
+                        "El campo de arriba es solo respaldo por si " +
+                            "algún día capturas la dirección a mano; " +
+                            "normalmente no lo necesitas. La impresora " +
+                            "debe estar emparejada primero en Ajustes > " +
+                            "Bluetooth de la tablet.",
                         fontSize = 13.sp,
                         color = CafeClaro
                     )
@@ -350,8 +472,87 @@ fun DisenoTicketScreen(
                 }
             }
         }
+
+        if (mostrarSelector) {
+            AlertDialog(
+                onDismissRequest = { mostrarSelector = false },
+                title = { Text("Elige la impresora") },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(
+                            rememberScrollState()
+                        )
+                    ) {
+                        if (avisoSelector != null) {
+                            Text(avisoSelector!!, color = CafeGarza)
+                        } else {
+                            Text(
+                                "Toca tu impresora para elegirla:",
+                                color = CafeClaro
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            dispositivos.forEach { dispositivo ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            config = c.copy(
+                                                impresoraMac =
+                                                    dispositivo.direccion
+                                            )
+                                            nombreElegida =
+                                                dispositivo.nombre
+                                            mostrarSelector = false
+                                            mensaje = "Impresora " +
+                                                "elegida: " +
+                                                dispositivo.nombre +
+                                                ". Ahora toca Guardar " +
+                                                "diseño o Probar " +
+                                                "impresión."
+                                        }
+                                        .padding(vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        dispositivo.nombre,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CafeGarza
+                                    )
+                                    Text(
+                                        dispositivo.direccion,
+                                        fontSize = 13.sp,
+                                        color = CafeClaro
+                                    )
+                                    if (dispositivo.direccion ==
+                                        c.impresoraMac
+                                    ) {
+                                        Text(
+                                            "Elegida actualmente",
+                                            fontSize = 13.sp,
+                                            color = VerdeOscuro
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { mostrarSelector = false }
+                    ) { Text("Cerrar") }
+                }
+            )
+        }
     }
 }
+
+// Dispositivo Bluetooth ya vinculado en Android (nombre visible
+// y dirección que se guarda en impresoraMac al elegirlo).
+private data class DispositivoVinculado(
+    val nombre: String,
+    val direccion: String
+)
 
 @Composable
 private fun Interruptor(
