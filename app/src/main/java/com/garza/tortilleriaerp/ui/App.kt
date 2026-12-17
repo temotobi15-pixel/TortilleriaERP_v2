@@ -2,35 +2,37 @@ package com.garza.tortilleriaerp.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.TicketBorrador
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.sembrarSiHaceFalta
 import com.garza.tortilleriaerp.util.hoyFechaDia
+import com.garza.tortilleriaerp.util.imprimirAbono
+import com.garza.tortilleriaerp.util.imprimirTicket
+import kotlinx.coroutines.launch
 
 /*
  * Navegación de la app (sin librería extra: una pantalla a la vez).
  * El ticket en curso (borrador) vive aquí para no perderse al
  * cambiar de pantalla.
  *
- * PASO 4: se activan Recibos, Caja y Terminar turno (menú ☰ de
- * Ventas). Administración y Diseño del ticket en el paso 5.
+ * VENTAS v1 COMPLETA: Login, Inicio, Ventas, Cobrar, Productos,
+ * Recibos, Caja, Turno, Administración y Diseño del ticket con
+ * impresión térmica Bluetooth de 58 mm.
+ * Empleados y Producción se agregan el próximo año.
  */
 enum class Pantalla {
     LOGIN, INICIO, VENTAS, COBRAR, PRODUCTOS,
@@ -39,11 +41,14 @@ enum class Pantalla {
 
 @Composable
 fun GarzaApp(db: AppDatabase) {
+    val contexto = LocalContext.current
+    val alcance = rememberCoroutineScope()
     var listo by remember { mutableStateOf(false) }
     var sesion by remember { mutableStateOf<Usuario?>(null) }
     var pantalla by remember { mutableStateOf(Pantalla.LOGIN) }
-    var avisoPaso by remember { mutableStateOf<String?>(null) }
     var borrador by remember { mutableStateOf(TicketBorrador()) }
+    // A dónde volver desde Cobrar (Ventas o Administración).
+    var origenCobro by remember { mutableStateOf(Pantalla.VENTAS) }
 
     LaunchedEffect(Unit) {
         sembrarSiHaceFalta(db)
@@ -71,28 +76,6 @@ fun GarzaApp(db: AppDatabase) {
                 pantalla = Pantalla.INICIO
             })
         }
-        avisoPaso != null -> {
-            BackHandler { avisoPaso = null }
-            Column(modifier = Modifier.fillMaxSize()) {
-                EncabezadoGarza(
-                    titulo = avisoPaso!!,
-                    onVolver = { avisoPaso = null }
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "Esta pantalla se activa en un paso siguiente " +
-                            "del paquete Ventas v1.",
-                        fontSize = 18.sp,
-                        color = CafeGarza
-                    )
-                }
-            }
-        }
         pantalla == Pantalla.VENTAS -> {
             BackHandler { pantalla = Pantalla.INICIO }
             VentasScreen(
@@ -102,26 +85,31 @@ fun GarzaApp(db: AppDatabase) {
                 onBorradorChange = { borrador = it },
                 diaCerrado = diaCerrado,
                 onVolver = { pantalla = Pantalla.INICIO },
-                onCobrar = { pantalla = Pantalla.COBRAR },
+                onCobrar = {
+                    origenCobro = Pantalla.VENTAS
+                    pantalla = Pantalla.COBRAR
+                },
                 onRecibos = { pantalla = Pantalla.RECIBOS },
                 onCaja = { pantalla = Pantalla.CAJA },
                 onTurno = { pantalla = Pantalla.TURNO }
             )
         }
         pantalla == Pantalla.COBRAR -> {
-            BackHandler { pantalla = Pantalla.VENTAS }
+            BackHandler { pantalla = origenCobro }
             CobrarScreen(
                 db = db,
                 usuario = usuario,
                 borrador = borrador,
                 diaCerrado = diaCerrado,
                 configuracion = configuracion,
-                onVolver = { pantalla = Pantalla.VENTAS },
+                onVolver = { pantalla = origenCobro },
                 onCobrado = {
                     borrador = TicketBorrador()
                     pantalla = Pantalla.VENTAS
+                },
+                onImprimir = { folio ->
+                    alcance.launch { imprimirTicket(contexto, db, folio) }
                 }
-                // onImprimir se conecta en el paso 5.
             )
         }
         pantalla == Pantalla.RECIBOS -> {
@@ -129,7 +117,14 @@ fun GarzaApp(db: AppDatabase) {
             RecibosScreen(
                 db = db,
                 usuario = usuario,
-                onVolver = { pantalla = Pantalla.VENTAS }
+                onVolver = { pantalla = Pantalla.VENTAS },
+                onReimprimir = { folio ->
+                    alcance.launch { imprimirTicket(contexto, db, folio) }
+                },
+                diaCerrado = diaCerrado,
+                onImprimirAbono = { folio ->
+                    alcance.launch { imprimirAbono(contexto, db, folio) }
+                }
             )
         }
         pantalla == Pantalla.CAJA -> {
@@ -153,13 +148,33 @@ fun GarzaApp(db: AppDatabase) {
             BackHandler { pantalla = Pantalla.INICIO }
             ProductosScreen(db = db, onVolver = { pantalla = Pantalla.INICIO })
         }
+        pantalla == Pantalla.ADMINISTRACION -> {
+            BackHandler { pantalla = Pantalla.INICIO }
+            AdministracionScreen(
+                db = db,
+                usuario = usuario,
+                onVolver = { pantalla = Pantalla.INICIO },
+                onCobrarPendiente = { pendiente ->
+                    borrador = pendiente
+                    origenCobro = Pantalla.ADMINISTRACION
+                    pantalla = Pantalla.COBRAR
+                }
+            )
+        }
+        pantalla == Pantalla.DISENO_TICKET -> {
+            BackHandler { pantalla = Pantalla.INICIO }
+            DisenoTicketScreen(
+                db = db,
+                onVolver = { pantalla = Pantalla.INICIO }
+            )
+        }
         else -> {
             InicioScreen(
                 usuario = usuario,
                 onVentas = { pantalla = Pantalla.VENTAS },
                 onProductos = { pantalla = Pantalla.PRODUCTOS },
-                onAdministracion = { avisoPaso = "Administración (paso 5)" },
-                onDisenoTicket = { avisoPaso = "Diseño del ticket (paso 5)" },
+                onAdministracion = { pantalla = Pantalla.ADMINISTRACION },
+                onDisenoTicket = { pantalla = Pantalla.DISENO_TICKET },
                 onCerrarSesion = {
                     sesion = null
                     borrador = TicketBorrador()
