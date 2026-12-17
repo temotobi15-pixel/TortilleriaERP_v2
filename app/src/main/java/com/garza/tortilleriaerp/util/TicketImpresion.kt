@@ -130,43 +130,102 @@ object TicketTexto {
 
 /*
  * Envío a impresora térmica Bluetooth (perfil SPP, el de casi todas
- * las impresoras de tickets). Devuelve true si se envió.
+ * las impresoras de tickets). Devuelve null si se envió, o el texto
+ * del error real si falló (para mostrarlo en pantalla y diagnosticar).
  * La impresora debe estar emparejada antes en Ajustes de Android.
+ *
+ * Arreglo 5 (2026-12-17): la P502A-6264 se elegía bien pero la
+ * conexión SPP segura fallaba siempre. Ahora se intenta, en orden:
+ * 1) socket seguro con UUID SPP, 2) socket inseguro con el mismo
+ * UUID, 3) socket por canal 1 vía reflexión (muchas térmicas
+ * chinas solo aceptan este). Se cancela el descubrimiento antes de
+ * conectar y cada intento tiene tiempo límite.
  */
 object ImpresoraBluetooth {
     private val UUID_SPP: UUID =
         UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+    private const val TIMEOUT_MS = 8000L
 
     @SuppressLint("MissingPermission")
-    fun imprimir(mac: String, texto: String): Boolean {
-        if (mac.isBlank()) return false
-        val adaptador = BluetoothAdapter.getDefaultAdapter() ?: return false
-        if (!adaptador.isEnabled) return false
-        var socket: android.bluetooth.BluetoothSocket? = null
-        return try {
-            val dispositivo: BluetoothDevice =
-                adaptador.getRemoteDevice(mac.trim().uppercase())
-            socket = dispositivo.createRfcommSocketToServiceRecord(UUID_SPP)
-            adaptador.cancelDiscovery()
-            socket.connect()
-            val salida = socket.outputStream
-            // ESC @ = inicializar impresora
-            salida.write(byteArrayOf(0x1B, 0x40))
-            salida.write(sinAcentos(texto).toByteArray(Charsets.ISO_8859_1))
-            // Avanzar papel y corte parcial (si la impresora lo soporta)
-            salida.write(byteArrayOf(0x1B, 0x64, 0x03))
-            salida.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00))
-            salida.flush()
-            true
+    fun imprimir(mac: String, texto: String): String? {
+        if (mac.isBlank()) return "No hay impresora elegida."
+        val adaptador = BluetoothAdapter.getDefaultAdapter()
+            ?: return "Esta tablet no tiene Bluetooth."
+        if (!adaptador.isEnabled) return "El Bluetooth está apagado."
+        val dispositivo: BluetoothDevice = try {
+            adaptador.getRemoteDevice(mac.trim().uppercase())
         } catch (e: Exception) {
-            false
-        } finally {
-            try {
-                socket?.close()
-            } catch (e: Exception) {
-                // ignorar
-            }
+            return "Dirección no válida: ${e.javaClass.simpleName}: ${e.message}"
         }
+        // Descubrir dispositivos al mismo tiempo tumba la conexión.
+        try { adaptador.cancelDiscovery() } catch (e: Exception) { }
+
+        val intentos: List<Pair<String, () -> android.bluetooth.BluetoothSocket>> =
+            listOf(
+                "seguro" to {
+                    dispositivo.createRfcommSocketToServiceRecord(UUID_SPP)
+                },
+                "inseguro" to {
+                    dispositivo.createInsecureRfcommSocketToServiceRecord(UUID_SPP)
+                },
+                "canal 1" to {
+                    val metodo = dispositivo.javaClass.getMethod(
+                        "createRfcommSocket", Int::class.javaPrimitiveType
+                    )
+                    metodo.invoke(dispositivo, 1)
+                        as android.bluetooth.BluetoothSocket
+                }
+            )
+
+        val errores = mutableListOf<String>()
+        for ((nombre, crear) in intentos) {
+            var socket: android.bluetooth.BluetoothSocket? = null
+            try {
+                socket = crear()
+                conectarConTimeout(socket)
+                val salida = socket.outputStream
+                // ESC @ = inicializar impresora
+                salida.write(byteArrayOf(0x1B, 0x40))
+                salida.write(
+                    sinAcentos(texto).toByteArray(Charsets.ISO_8859_1)
+                )
+                // Avanzar papel y corte parcial (si lo soporta)
+                salida.write(byteArrayOf(0x1B, 0x64, 0x03))
+                salida.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00))
+                salida.flush()
+                Thread.sleep(300)
+                return null
+            } catch (e: Exception) {
+                errores.add(
+                    "$nombre: ${e.javaClass.simpleName}: ${e.message}"
+                )
+            } finally {
+                try { socket?.close() } catch (e: Exception) { }
+            }
+            Thread.sleep(400)
+        }
+        return errores.joinToString("\n")
+    }
+
+    // connect() no tiene timeout propio: se conecta en otro hilo y
+    // si tarda demasiado se cierra el socket para desbloquearlo.
+    private fun conectarConTimeout(
+        socket: android.bluetooth.BluetoothSocket
+    ) {
+        var fallo: Exception? = null
+        val hilo = Thread {
+            try { socket.connect() } catch (e: Exception) { fallo = e }
+        }
+        hilo.start()
+        hilo.join(TIMEOUT_MS)
+        if (hilo.isAlive) {
+            try { socket.close() } catch (e: Exception) { }
+            hilo.join(2000)
+            throw java.io.IOException(
+                "Tiempo de espera agotado al conectar"
+            )
+        }
+        fallo?.let { throw it }
     }
 
     // Las térmicas comunes no traen acentos en su juego de caracteres.
@@ -194,12 +253,12 @@ suspend fun imprimirTicket(
     } ?: ""
     val texto = TicketTexto.generar(config, ticket, detalles, vendedor)
     return withContext(Dispatchers.IO) {
-        ImpresoraBluetooth.imprimir(config.impresoraMac, texto)
+        ImpresoraBluetooth.imprimir(config.impresoraMac, texto) == null
     }
 }
 
 // Imprime un texto de prueba desde Diseño del ticket.
-suspend fun imprimirPrueba(contexto: Context, config: Configuracion): Boolean {
+suspend fun imprimirPrueba(contexto: Context, config: Configuracion): String? {
     val texto = buildString {
         append(config.nombreEmpresa.uppercase()).append("\n")
         append("Prueba de impresion\n")
@@ -263,7 +322,7 @@ suspend fun imprimirCorte(
         append("\n\n")
     }
     return withContext(Dispatchers.IO) {
-        ImpresoraBluetooth.imprimir(config.impresoraMac, texto)
+        ImpresoraBluetooth.imprimir(config.impresoraMac, texto) == null
     }
 }
 
@@ -313,6 +372,6 @@ suspend fun imprimirAbono(
         append("\n\n")
     }
     return withContext(Dispatchers.IO) {
-        ImpresoraBluetooth.imprimir(config.impresoraMac, texto)
+        ImpresoraBluetooth.imprimir(config.impresoraMac, texto) == null
     }
 }

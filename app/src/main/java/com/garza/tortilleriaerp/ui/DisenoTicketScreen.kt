@@ -362,14 +362,17 @@ fun DisenoTicketScreen(
                                 // Se guarda antes de probar, para probar
                                 // con los datos que se ven en pantalla.
                                 db.configuracionDao().actualizar(c)
-                                val ok = imprimirPrueba(contexto, c)
+                                val error = imprimirPrueba(contexto, c)
                                 probando = false
-                                mensaje = if (ok)
+                                mensaje = if (error == null)
                                     "Prueba enviada. Revisa la impresora."
                                 else
-                                    "No se pudo imprimir. Revisa que la " +
+                                    "No se pudo imprimir. Error real:\n" +
+                                        error + "\nRevisa que la " +
                                         "impresora esté encendida, con papel " +
-                                        "y bien conectada."
+                                        "y que ningún otro aparato la esté " +
+                                        "usando. Si sigue, mándale este " +
+                                        "error a Muse."
                             }
                         },
                         enabled = !probando,
