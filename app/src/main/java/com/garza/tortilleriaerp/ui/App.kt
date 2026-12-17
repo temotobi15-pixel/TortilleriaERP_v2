@@ -85,13 +85,17 @@ fun GarzaApp(db: AppDatabase) {
                 onBorradorChange = { borrador = it },
                 diaCerrado = diaCerrado,
                 onVolver = { pantalla = Pantalla.INICIO },
-                onCobrar = {
+                onCobrar = { listo ->
+                    borrador = listo
                     origenCobro = Pantalla.VENTAS
                     pantalla = Pantalla.COBRAR
                 },
                 onRecibos = { pantalla = Pantalla.RECIBOS },
                 onCaja = { pantalla = Pantalla.CAJA },
-                onTurno = { pantalla = Pantalla.TURNO }
+                onTurno = { pantalla = Pantalla.TURNO },
+                onImprimir = { folio ->
+                    alcance.launch { imprimirTicket(contexto, db, folio) }
+                }
             )
         }
         pantalla == Pantalla.COBRAR -> {

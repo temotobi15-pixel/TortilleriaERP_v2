@@ -245,7 +245,7 @@ suspend fun imprimirTicket(
     folio: Long
 ): Boolean {
     val config = db.configuracionDao().obtener() ?: return false
-    if (!config.impresoraActiva) return false
+    if (config.impresoraMac.isBlank()) return false
     val ticket = db.ticketDao().porId(folio) ?: return false
     val detalles = db.ticketDetalleDao().deTicket(folio)
     val vendedor = ticket.cobradoPorId?.let { id ->
@@ -279,7 +279,7 @@ suspend fun imprimirCorte(
     fechaDia: String
 ): Boolean {
     val config = db.configuracionDao().obtener() ?: return false
-    if (!config.impresoraActiva) return false
+    if (config.impresoraMac.isBlank()) return false
     val c = db.cierreDiaDao().porDia(fechaDia) ?: return false
     val ancho = if (config.anchoTicket == 58) 32 else 48
     fun fila(izquierda: String, derecha: String): String {
@@ -337,7 +337,7 @@ suspend fun imprimirAbono(
     folio: Long
 ): Boolean {
     val config = db.configuracionDao().obtener() ?: return false
-    if (!config.impresoraActiva) return false
+    if (config.impresoraMac.isBlank()) return false
     val ticket = db.ticketDao().porId(folio) ?: return false
     val pago = db.pagoTicketDao().deTicket(folio).lastOrNull()
         ?: return false

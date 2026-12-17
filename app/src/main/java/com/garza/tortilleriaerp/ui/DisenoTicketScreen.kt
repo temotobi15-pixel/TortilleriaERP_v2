@@ -393,7 +393,14 @@ fun DisenoTicketScreen(
                         texto = "Guardar diseño",
                         onClick = {
                             alcance.launch {
-                                db.configuracionDao().actualizar(c)
+                                // Con impresora elegida, queda
+                                // activa sola: al cobrar se
+                                // preguntará si se imprime.
+                                db.configuracionDao().actualizar(
+                                    if (c.impresoraMac.isNotBlank())
+                                        c.copy(impresoraActiva = true)
+                                    else c
+                                )
                                 mensaje = "Diseño guardado."
                             }
                         },
@@ -501,7 +508,8 @@ fun DisenoTicketScreen(
                                         .clickable {
                                             config = c.copy(
                                                 impresoraMac =
-                                                    dispositivo.direccion
+                                                    dispositivo.direccion,
+                                                impresoraActiva = true
                                             )
                                             nombreElegida =
                                                 dispositivo.nombre

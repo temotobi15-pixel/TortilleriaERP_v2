@@ -76,6 +76,7 @@ fun CobrarScreen(
     var recibidoTexto by remember { mutableStateOf("") }
     var procesando by remember { mutableStateOf(false) }
     var folioParaImprimir by remember { mutableStateOf<Long?>(null) }
+    var folioSinImpresora by remember { mutableStateOf<Long?>(null) }
 
     // Se cobra el saldo: total menos abonos ya recibidos.
     val total = borrador.saldoCentavos
@@ -100,10 +101,15 @@ fun CobrarScreen(
                 db, borrador, EstadoTicket.COBRADO, formaPago, usuario.id
             )
             procesando = false
-            if (configuracion?.impresoraActiva == true && onImprimir != null) {
+            // Siempre preguntar antes de imprimir si hay una
+            // impresora guardada en Diseño del ticket. Sin
+            // impresora, aviso breve y la venta sigue normal.
+            if (onImprimir != null &&
+                !configuracion?.impresoraMac.isNullOrBlank()
+            ) {
                 folioParaImprimir = folio
             } else {
-                onCobrado(folio)
+                folioSinImpresora = folio
             }
         }
     }
@@ -326,13 +332,34 @@ fun CobrarScreen(
         }
     }
 
-    // Solo si hay impresora configurada (paso 5).
+    // Sin impresora configurada: aviso breve, no bloquea nada.
+    val folioAviso = folioSinImpresora
+    if (folioAviso != null) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Ticket #$folioAviso cobrado") },
+            text = {
+                Text(
+                    "Sin impresora configurada. Se elige en " +
+                        "Diseño del ticket."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    folioSinImpresora = null
+                    onCobrado(folioAviso)
+                }) { Text("Aceptar") }
+            }
+        )
+    }
+
+    // Preguntar siempre antes de imprimir (paso 5).
     val folio = folioParaImprimir
     if (folio != null) {
         AlertDialog(
             onDismissRequest = { },
             title = { Text("Ticket #$folio cobrado") },
-            text = { Text("¿Imprimir el ticket?") },
+            text = { Text("¿Imprimir ticket?") },
             confirmButton = {
                 TextButton(onClick = {
                     folioParaImprimir = null

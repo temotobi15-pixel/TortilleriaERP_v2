@@ -94,7 +94,8 @@ fun VentasScreen(
     onCobrar: (TicketBorrador) -> Unit,
     onRecibos: () -> Unit,
     onCaja: () -> Unit,
-    onTurno: () -> Unit
+    onTurno: () -> Unit,
+    onImprimir: ((folio: Long) -> Unit)? = null
 ) {
     val alcance = rememberCoroutineScope()
     val estadoMenu = rememberDrawerState(DrawerValue.Closed)
@@ -104,17 +105,25 @@ fun VentasScreen(
     var lineaEditando by remember { mutableStateOf<Int?>(null) }
     var mostrarGuardados by remember { mutableStateOf(false) }
     var guardando by remember { mutableStateOf(false) }
+    var folioParaImprimir by remember { mutableStateOf<Long?>(null) }
 
     val productos by db.productoDao().activosPorCategoria(categoria)
         .collectAsState(initial = emptyList())
 
-    fun validar(): Boolean {
+    // Cobrar al momento NO exige cliente (ventas rápidas del día:
+    // si el campo queda vacío va "Público en general"). Guardar sin
+    // cobrar SÍ pide nombre, porque es una cuenta por cobrar.
+    fun validar(exigirCliente: Boolean): Boolean {
         if (diaCerrado) {
             mensaje = "El día ya está cerrado. No se pueden registrar ventas hoy."
             return false
         }
-        if (borrador.cliente.isBlank() || borrador.lineas.isEmpty()) {
-            mensaje = "Falta el cliente o un producto"
+        if (borrador.lineas.isEmpty()) {
+            mensaje = "Falta un producto"
+            return false
+        }
+        if (exigirCliente && borrador.cliente.isBlank()) {
+            mensaje = "Pon el nombre del cliente para guardar sin cobrar"
             return false
         }
         if (borrador.totalCentavos < borrador.montoAbonadoCentavos) {
@@ -123,6 +132,15 @@ fun VentasScreen(
             return false
         }
         return true
+    }
+
+    fun cobrar() {
+        if (!validar(exigirCliente = false)) return
+        val listo = if (borrador.cliente.isBlank())
+            borrador.copy(cliente = "Público en general")
+        else borrador
+        onBorradorChange(listo)
+        onCobrar(listo)
     }
 
     ModalNavigationDrawer(
@@ -232,11 +250,11 @@ fun VentasScreen(
                                     )
                                 )
                             },
-                            onCobrar = { if (validar()) onCobrar(borrador) },
+                            onCobrar = { cobrar() },
                             onGuardarOTickets = {
                                 if (borrador.lineas.isEmpty()) {
                                     mostrarGuardados = true
-                                } else if (validar() && !guardando) {
+                                } else if (validar(exigirCliente = true) && !guardando) {
                                     guardando = true
                                     alcance.launch {
                                         val folio = guardarTicket(
@@ -248,6 +266,15 @@ fun VentasScreen(
                                         onBorradorChange(TicketBorrador())
                                         mensaje =
                                             "Ticket guardado sin cobrar, folio $folio"
+                                        // Siempre preguntar antes de
+                                        // imprimir, si hay impresora.
+                                        val mac = db.configuracionDao()
+                                            .obtener()?.impresoraMac
+                                        if (onImprimir != null &&
+                                            !mac.isNullOrBlank()
+                                        ) {
+                                            folioParaImprimir = folio
+                                        }
                                     }
                                 }
                             },
@@ -288,11 +315,11 @@ fun VentasScreen(
                                     )
                                 )
                             },
-                            onCobrar = { if (validar()) onCobrar(borrador) },
+                            onCobrar = { cobrar() },
                             onGuardarOTickets = {
                                 if (borrador.lineas.isEmpty()) {
                                     mostrarGuardados = true
-                                } else if (validar() && !guardando) {
+                                } else if (validar(exigirCliente = true) && !guardando) {
                                     guardando = true
                                     alcance.launch {
                                         val folio = guardarTicket(
@@ -304,6 +331,15 @@ fun VentasScreen(
                                         onBorradorChange(TicketBorrador())
                                         mensaje =
                                             "Ticket guardado sin cobrar, folio $folio"
+                                        // Siempre preguntar antes de
+                                        // imprimir, si hay impresora.
+                                        val mac = db.configuracionDao()
+                                            .obtener()?.impresoraMac
+                                        if (onImprimir != null &&
+                                            !mac.isNullOrBlank()
+                                        ) {
+                                            folioParaImprimir = folio
+                                        }
                                     }
                                 }
                             },
@@ -441,6 +477,27 @@ fun VentasScreen(
             }
         )
     }
+
+    // Tras Guardar sin cobrar también se pregunta si se imprime.
+    val folioImprimir = folioParaImprimir
+    if (folioImprimir != null) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Ticket #$folioImprimir guardado") },
+            text = { Text("¿Imprimir el ticket?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    folioParaImprimir = null
+                    onImprimir?.invoke(folioImprimir)
+                }) { Text("Sí, imprimir") }
+            },
+            dismissButton = {
+                TextButton(onClick = { folioParaImprimir = null }) {
+                    Text("No")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -563,7 +620,7 @@ private fun PanelTicket(
             OutlinedTextField(
                 value = borrador.cliente,
                 onValueChange = { onBorradorChange(borrador.copy(cliente = it)) },
-                label = { Text("Cliente / Pedido") },
+                label = { Text("Cliente / Pedido (opcional al cobrar)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
