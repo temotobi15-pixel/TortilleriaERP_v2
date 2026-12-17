@@ -30,6 +30,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.Categoria
+import com.garza.tortilleriaerp.data.CategoriaProducto
 import com.garza.tortilleriaerp.data.Producto
 import com.garza.tortilleriaerp.data.Unidad
 import com.garza.tortilleriaerp.data.Variante
@@ -74,8 +76,16 @@ fun ProductosScreen(
 ) {
     val productos by db.productoDao().todos()
         .collectAsState(initial = emptyList())
+    val categoriasExtra by db.categoriaDao().todas()
+        .collectAsState(initial = emptyList())
+    // Base + dadas de alta + las que ya usan los productos.
+    val categorias = (Categoria.TODAS + categoriasExtra +
+        productos.map { it.categoria })
+        .distinctBy { it.lowercase() }
     var editando by remember { mutableStateOf<Producto?>(null) }
     var creandoNuevo by remember { mutableStateOf(false) }
+    var creandoCategoria by remember { mutableStateOf(false) }
+    var mensaje by remember { mutableStateOf<String?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         EncabezadoGarza(titulo = "Productos", onVolver = onVolver)
@@ -90,6 +100,17 @@ fun ProductosScreen(
                 onClick = { creandoNuevo = true },
                 modifier = Modifier.fillMaxWidth()
             )
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = { creandoCategoria = true },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("+ Nueva categoría")
+            }
+            if (mensaje != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(mensaje!!, color = VerdeOscuro)
+            }
             Spacer(Modifier.height(14.dp))
 
             if (productos.isEmpty()) {
@@ -146,6 +167,7 @@ fun ProductosScreen(
         FormularioProducto(
             db = db,
             productoInicial = null,
+            categorias = categorias,
             onCerrar = { creandoNuevo = false }
         )
     }
@@ -154,9 +176,76 @@ fun ProductosScreen(
         FormularioProducto(
             db = db,
             productoInicial = enEdicion,
+            categorias = categorias,
             onCerrar = { editando = null }
         )
     }
+    if (creandoCategoria) {
+        DialogoNuevaCategoria(
+            db = db,
+            categoriasExistentes = categorias,
+            onCerrar = { creandoCategoria = false },
+            onCreada = { nombre ->
+                creandoCategoria = false
+                mensaje = "Categoría \"$nombre\" creada. Ya aparece " +
+                    "como pestaña en Ventas y al dar de alta productos."
+            }
+        )
+    }
+}
+
+// Alta de categoría nueva (arreglo 7): se guarda en la tabla
+// CategoriaProducto y aparece como pestaña en Ventas.
+@Composable
+fun DialogoNuevaCategoria(
+    db: AppDatabase,
+    categoriasExistentes: List<String>,
+    onCerrar: () -> Unit,
+    onCreada: (String) -> Unit
+) {
+    val alcance = rememberCoroutineScope()
+    var nombre by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onCerrar,
+        title = { Text("Nueva categoría") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = nombre,
+                    onValueChange = { nombre = it },
+                    label = { Text("Nombre de la categoría") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error!!, color = RojoError)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val limpio = nombre.trim()
+                when {
+                    limpio.isBlank() ->
+                        error = "Pon el nombre de la categoría"
+                    categoriasExistentes.any {
+                        it.equals(limpio, ignoreCase = true)
+                    } -> error = "Esa categoría ya existe"
+                    else -> alcance.launch {
+                        db.categoriaDao().insertar(
+                            CategoriaProducto(limpio)
+                        )
+                        onCreada(limpio)
+                    }
+                }
+            }) { Text("Crear") }
+        },
+        dismissButton = {
+            TextButton(onClick = onCerrar) { Text("Cancelar") }
+        }
+    )
 }
 
 // Foto del producto, o un cuadro con la inicial si no tiene foto.
@@ -199,6 +288,7 @@ fun FotoProducto(producto: Producto, tamano: Int) {
 private fun FormularioProducto(
     db: AppDatabase,
     productoInicial: Producto?,
+    categorias: List<String>,
     onCerrar: () -> Unit
 ) {
     val contexto = LocalContext.current
@@ -206,7 +296,7 @@ private fun FormularioProducto(
 
     var nombre by remember { mutableStateOf(productoInicial?.nombre ?: "") }
     var categoria by remember {
-        mutableStateOf(productoInicial?.categoria ?: Categoria.FRITURA)
+        mutableStateOf(productoInicial?.categoria ?: Categoria.TORTILLA)
     }
     var variante by remember {
         mutableStateOf(productoInicial?.variante ?: "Normal")
@@ -223,6 +313,8 @@ private fun FormularioProducto(
     var fotoRuta by remember { mutableStateOf(productoInicial?.fotoRuta) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmarPrecio by remember { mutableStateOf(false) }
+    var creandoCategoria by remember { mutableStateOf(false) }
+    var categoriasLocales by remember { mutableStateOf(categorias) }
 
     // Elegir foto: se copia al almacenamiento interno de la app para
     // que no se pierda si se borra de la galería.
@@ -307,9 +399,12 @@ private fun FormularioProducto(
                 SelectorLista(
                     etiqueta = "Categoría",
                     valor = categoria,
-                    opciones = Categoria.TODAS,
+                    opciones = categoriasLocales,
                     onElegir = { categoria = it }
                 )
+                TextButton(onClick = { creandoCategoria = true }) {
+                    Text("+ Nueva categoría")
+                }
                 Spacer(Modifier.height(10.dp))
                 SelectorLista(
                     etiqueta = "Variante",
@@ -403,6 +498,19 @@ private fun FormularioProducto(
             }
         )
     }
+
+    if (creandoCategoria) {
+        DialogoNuevaCategoria(
+            db = db,
+            categoriasExistentes = categoriasLocales,
+            onCerrar = { creandoCategoria = false },
+            onCreada = { nombre ->
+                categoriasLocales = categoriasLocales + nombre
+                categoria = nombre
+                creandoCategoria = false
+            }
+        )
+    }
 }
 
 // Lista desplegable simple (categoría, variante, unidad).
@@ -419,9 +527,21 @@ fun SelectorLista(
             value = valor,
             onValueChange = { },
             readOnly = true,
+            enabled = false,
             label = { Text(etiqueta) },
+            trailingIcon = { Text("▼") },
+            colors = OutlinedTextFieldDefaults.colors(
+                disabledTextColor = Color.Black,
+                disabledBorderColor = CafeClaro,
+                disabledLabelColor = CafeClaro,
+                disabledTrailingIconColor = CafeClaro
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        // Capa transparente que recibe el toque y abre la lista.
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .matchParentSize()
                 .clickable { abierto = true }
         )
         DropdownMenu(expanded = abierto, onDismissRequest = { abierto = false }) {

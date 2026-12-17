@@ -2,6 +2,7 @@ package com.garza.tortilleriaerp.data
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
@@ -38,6 +39,11 @@ interface ProductoDao {
     @Query("SELECT * FROM Producto ORDER BY categoria, nombre")
     fun todos(): Flow<List<Producto>>
 
+    // Categorías que ya usan los productos (por si alguna no está
+    // en la tabla de categorías dadas de alta).
+    @Query("SELECT DISTINCT categoria FROM Producto ORDER BY categoria")
+    fun categoriasEnUso(): Flow<List<String>>
+
     // Duplicado = mismo nombre + categoría + variante entre ACTIVOS.
     @Query(
         "SELECT COUNT(*) FROM Producto WHERE activo = 1 AND id != :excluirId " +
@@ -53,6 +59,15 @@ interface ProductoDao {
 
     @Update
     suspend fun actualizar(producto: Producto)
+}
+
+@Dao
+interface CategoriaDao {
+    @Query("SELECT nombre FROM CategoriaProducto ORDER BY nombre")
+    fun todas(): Flow<List<String>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertar(categoria: CategoriaProducto)
 }
 
 @Dao

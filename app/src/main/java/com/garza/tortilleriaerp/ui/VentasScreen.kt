@@ -36,7 +36,7 @@ import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
@@ -107,7 +107,18 @@ fun VentasScreen(
     var guardando by remember { mutableStateOf(false) }
     var folioParaImprimir by remember { mutableStateOf<Long?>(null) }
 
-    val productos by db.productoDao().activosPorCategoria(categoria)
+    // Pestañas: base + categorías dadas de alta en Productos +
+    // las que ya usan los productos (arreglo 7).
+    val categoriasExtra by db.categoriaDao().todas()
+        .collectAsState(initial = emptyList())
+    val categoriasEnUso by db.productoDao().categoriasEnUso()
+        .collectAsState(initial = emptyList())
+    val categorias = (Categoria.TODAS + categoriasExtra +
+        categoriasEnUso).distinctBy { it.lowercase() }
+    val categoriaActual =
+        if (categoria in categorias) categoria else categorias.first()
+
+    val productos by db.productoDao().activosPorCategoria(categoriaActual)
         .collectAsState(initial = emptyList())
 
     // Cobrar al momento NO exige cliente (ventas rápidas del día:
@@ -225,7 +236,8 @@ fun VentasScreen(
                 if (horizontal) {
                     Row(modifier = Modifier.fillMaxSize()) {
                         PanelProductos(
-                            categoria = categoria,
+                            categorias = categorias,
+                            categoria = categoriaActual,
                             onCategoria = { categoria = it },
                             productos = productos,
                             onProducto = { productoCantidad = it },
@@ -290,7 +302,8 @@ fun VentasScreen(
                 } else {
                     Column(modifier = Modifier.fillMaxSize()) {
                         PanelProductos(
-                            categoria = categoria,
+                            categorias = categorias,
+                            categoria = categoriaActual,
                             onCategoria = { categoria = it },
                             productos = productos,
                             onProducto = { productoCantidad = it },
@@ -502,6 +515,7 @@ fun VentasScreen(
 
 @Composable
 private fun PanelProductos(
+    categorias: List<String>,
     categoria: String,
     onCategoria: (String) -> Unit,
     productos: List<Producto>,
@@ -509,11 +523,13 @@ private fun PanelProductos(
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier) {
-        TabRow(
-            selectedTabIndex = Categoria.TODAS.indexOf(categoria),
-            containerColor = Color.White
+        ScrollableTabRow(
+            selectedTabIndex = categorias.indexOf(categoria)
+                .coerceAtLeast(0),
+            containerColor = Color.White,
+            edgePadding = 0.dp
         ) {
-            Categoria.TODAS.forEach { cat ->
+            categorias.forEach { cat ->
                 Tab(
                     selected = cat == categoria,
                     onClick = { onCategoria(cat) },

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -16,9 +17,10 @@ import androidx.room.RoomDatabase
         MovimientoCaja::class,
         Produccion::class,
         Configuracion::class,
-        CierreDia::class
+        CierreDia::class,
+        CategoriaProducto::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -31,6 +33,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun movimientoCajaDao(): MovimientoCajaDao
     abstract fun configuracionDao(): ConfiguracionDao
     abstract fun cierreDiaDao(): CierreDiaDao
+    abstract fun categoriaDao(): CategoriaDao
 
     companion object {
         @Volatile
@@ -42,7 +45,20 @@ abstract class AppDatabase : RoomDatabase() {
                     contexto.applicationContext,
                     AppDatabase::class.java,
                     "garza-erp.db"
-                ).build().also { instancia = it }
+                ).addMigrations(MIGRACION_1_2)
+                    .build().also { instancia = it }
             }
+    }
+}
+
+// Migración 1 -> 2 (arreglo 7): solo crea la tabla de categorías
+// nuevas. No toca ninguna tabla ni dato existente, así que el APK
+// se instala encima sin perder productos, tickets ni ventas.
+val MIGRACION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `CategoriaProducto` " +
+                "(`nombre` TEXT NOT NULL, PRIMARY KEY(`nombre`))"
+        )
     }
 }

@@ -7,6 +7,8 @@ import androidx.room.PrimaryKey
 
 /*
  * ESQUEMA v1 — CONGELADO (ver 19-base-de-datos.txt).
+ * v2 (arreglo 7): se AGREGA la tabla CategoriaProducto para dar
+ * de alta categorías nuevas; migración segura, sin tocar datos.
  * Reglas: dinero en CENTAVOS enteros; nada se borra físicamente
  * (activo = false); cada línea guarda su precio histórico.
  * Incluye Produccion y campos de empleado aunque Ventas v1 no los
@@ -28,6 +30,16 @@ object Categoria {
     const val FRITURA = "Fritura"
     val TODAS = listOf(TORTILLA, MASA, FRITURA)
 }
+
+// Categoría dada de alta por el usuario (arreglo 7). Las base
+// (Tortilla/Masa/Fritura) viven en Categoria.TODAS; esta tabla
+// guarda las nuevas para que aparezcan como pestaña en Ventas
+// aunque todavía no tengan productos. Producto.categoria sigue
+// siendo texto: nada de lo existente cambia.
+@Entity(tableName = "CategoriaProducto")
+data class CategoriaProducto(
+    @PrimaryKey val nombre: String
+)
 
 object Variante {
     val TODAS = listOf(
