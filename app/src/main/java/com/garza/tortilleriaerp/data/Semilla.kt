@@ -1,5 +1,7 @@
 package com.garza.tortilleriaerp.data
 
+import kotlinx.coroutines.flow.first
+
 /*
  * Datos semilla del primer arranque. Se ejecuta una sola vez:
  * si ya hay usuarios, no hace nada.
@@ -12,8 +14,9 @@ package com.garza.tortilleriaerp.data
  */
 suspend fun sembrarSiHaceFalta(db: AppDatabase) {
     // Categorías reales de Garza en Loyverse (arreglo 8), con su
-    // color. INSERT OR IGNORE: si ya existen no se duplican ni
-    // se pisa el color que el usuario haya cambiado.
+    // color. Se siembran una sola vez (arreglo 9): solo si
+    // ninguna de las seis existe todavía. Así, si el usuario
+    // renombra o borra una, no reaparece vacía al reiniciar.
     val categoriasReales = listOf(
         CategoriaProducto("Bebidas", ColorCategoria.GRIS),
         CategoriaProducto("Dulces y Botanas", ColorCategoria.ROSA),
@@ -22,7 +25,11 @@ suspend fun sembrarSiHaceFalta(db: AppDatabase) {
         CategoriaProducto("Mostrador", ColorCategoria.GRIS),
         CategoriaProducto("Tortillería", ColorCategoria.AMARILLO)
     )
-    categoriasReales.forEach { db.categoriaDao().insertar(it) }
+    val existentes = db.categoriaDao().todas().first()
+        .map { it.nombre }.toSet()
+    if (categoriasReales.none { it.nombre in existentes }) {
+        categoriasReales.forEach { db.categoriaDao().insertar(it) }
+    }
 
     if (db.usuarioDao().contar() > 0) return
 
