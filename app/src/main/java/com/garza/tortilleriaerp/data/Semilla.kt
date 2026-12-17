@@ -11,6 +11,19 @@ package com.garza.tortilleriaerp.data
  *   (el material de posadas decía $38). Es editable en Productos.
  */
 suspend fun sembrarSiHaceFalta(db: AppDatabase) {
+    // Categorías reales de Garza en Loyverse (arreglo 8), con su
+    // color. INSERT OR IGNORE: si ya existen no se duplican ni
+    // se pisa el color que el usuario haya cambiado.
+    val categoriasReales = listOf(
+        CategoriaProducto("Bebidas", ColorCategoria.GRIS),
+        CategoriaProducto("Dulces y Botanas", ColorCategoria.ROSA),
+        CategoriaProducto("Frutas y Verduras", ColorCategoria.VERDE),
+        CategoriaProducto("Granel y Otros", ColorCategoria.NARANJA),
+        CategoriaProducto("Mostrador", ColorCategoria.GRIS),
+        CategoriaProducto("Tortillería", ColorCategoria.AMARILLO)
+    )
+    categoriasReales.forEach { db.categoriaDao().insertar(it) }
+
     if (db.usuarioDao().contar() > 0) return
 
     db.configuracionDao().insertar(Configuracion())

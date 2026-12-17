@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CierreDia::class,
         CategoriaProducto::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -45,7 +45,7 @@ abstract class AppDatabase : RoomDatabase() {
                     contexto.applicationContext,
                     AppDatabase::class.java,
                     "garza-erp.db"
-                ).addMigrations(MIGRACION_1_2)
+                ).addMigrations(MIGRACION_1_2, MIGRACION_2_3)
                     .build().also { instancia = it }
             }
     }
@@ -59,6 +59,18 @@ val MIGRACION_1_2 = object : androidx.room.migration.Migration(1, 2) {
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS `CategoriaProducto` " +
                 "(`nombre` TEXT NOT NULL, PRIMARY KEY(`nombre`))"
+        )
+    }
+}
+
+// Migración 2 -> 3 (arreglo 8): agrega la columna color a
+// CategoriaProducto con default GRIS. No toca ningún dato;
+// el APK se instala encima sin perder nada.
+val MIGRACION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `CategoriaProducto` ADD COLUMN " +
+                "`color` TEXT NOT NULL DEFAULT 'GRIS'"
         )
     }
 }

@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,12 +16,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -54,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.Categoria
 import com.garza.tortilleriaerp.data.CategoriaProducto
+import com.garza.tortilleriaerp.data.ColorCategoria
 import com.garza.tortilleriaerp.data.Producto
 import com.garza.tortilleriaerp.data.Unidad
 import com.garza.tortilleriaerp.data.Variante
@@ -76,15 +80,21 @@ fun ProductosScreen(
 ) {
     val productos by db.productoDao().todos()
         .collectAsState(initial = emptyList())
-    val categoriasExtra by db.categoriaDao().todas()
+    val categoriasGuardadas by db.categoriaDao().todas()
         .collectAsState(initial = emptyList())
+    // Color guardado por categoría (arreglo 8, estilo Loyverse).
+    val coloresCategoria = categoriasGuardadas.associate {
+        it.nombre.lowercase() to it.color
+    }
     // Base + dadas de alta + las que ya usan los productos.
-    val categorias = (Categoria.TODAS + categoriasExtra +
+    val categorias = (Categoria.TODAS +
+        categoriasGuardadas.map { it.nombre } +
         productos.map { it.categoria })
         .distinctBy { it.lowercase() }
     var editando by remember { mutableStateOf<Producto?>(null) }
     var creandoNuevo by remember { mutableStateOf(false) }
     var creandoCategoria by remember { mutableStateOf(false) }
+    var editandoCategoria by remember { mutableStateOf<String?>(null) }
     var mensaje by remember { mutableStateOf<String?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -113,10 +123,85 @@ fun ProductosScreen(
             }
             Spacer(Modifier.height(14.dp))
 
+            // Categorías estilo Loyverse (arreglo 8): círculo de
+            // color, nombre y cuántos artículos tiene. Tocar una
+            // la edita (nombre y color).
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    "Categorías",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = CafeGarza
+                )
+                OutlinedButton(onClick = { creandoCategoria = true }) {
+                    Text("+")
+                }
+            }
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 240.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(categorias, key = { it.lowercase() }) { nombreCat ->
+                    val cuantos = productos.count {
+                        it.categoria.equals(nombreCat, ignoreCase = true)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { editandoCategoria = nombreCat }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(
+                                    colorDeCategoria(
+                                        coloresCategoria[
+                                            nombreCat.lowercase()
+                                        ] ?: ColorCategoria.GRIS
+                                    ),
+                                    CircleShape
+                                )
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                nombreCat,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CafeGarza
+                            )
+                            Text(
+                                if (cuantos == 1) "1 artículo"
+                                else "$cuantos artículos",
+                                fontSize = 13.sp,
+                                color = CafeClaro
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "Artículos",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                color = CafeGarza
+            )
+            Spacer(Modifier.height(8.dp))
+
             if (productos.isEmpty()) {
                 Text("Todavía no hay productos.", color = CafeClaro)
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 items(productos, key = { it.id }) { producto ->
                     Card(
                         modifier = Modifier
@@ -181,43 +266,100 @@ fun ProductosScreen(
         )
     }
     if (creandoCategoria) {
-        DialogoNuevaCategoria(
+        DialogoCategoria(
             db = db,
             categoriasExistentes = categorias,
+            nombreInicial = null,
+            colorInicial = ColorCategoria.GRIS,
             onCerrar = { creandoCategoria = false },
-            onCreada = { nombre ->
+            onGuardada = { nombre ->
                 creandoCategoria = false
                 mensaje = "Categoría \"$nombre\" creada. Ya aparece " +
                     "como pestaña en Ventas y al dar de alta productos."
             }
         )
     }
+    val categoriaEnEdicion = editandoCategoria
+    if (categoriaEnEdicion != null) {
+        DialogoCategoria(
+            db = db,
+            categoriasExistentes = categorias,
+            nombreInicial = categoriaEnEdicion,
+            colorInicial = coloresCategoria[
+                categoriaEnEdicion.lowercase()
+            ] ?: ColorCategoria.GRIS,
+            onCerrar = { editandoCategoria = null },
+            onGuardada = { nombre ->
+                editandoCategoria = null
+                mensaje = "Categoría \"$nombre\" guardada."
+            }
+        )
+    }
 }
 
-// Alta de categoría nueva (arreglo 7): se guarda en la tabla
-// CategoriaProducto y aparece como pestaña en Ventas.
+// Crear/editar categoría estilo Loyverse (arreglo 8): nombre +
+// color de la paleta. Se guarda en CategoriaProducto y aparece
+// como pestaña en Ventas con su color. Al renombrar, los
+// productos de esa categoría se mueven al nombre nuevo.
 @Composable
-fun DialogoNuevaCategoria(
+fun DialogoCategoria(
     db: AppDatabase,
     categoriasExistentes: List<String>,
+    nombreInicial: String?,
+    colorInicial: String,
     onCerrar: () -> Unit,
-    onCreada: (String) -> Unit
+    onGuardada: (String) -> Unit
 ) {
     val alcance = rememberCoroutineScope()
-    var nombre by remember { mutableStateOf("") }
+    var nombre by remember { mutableStateOf(nombreInicial ?: "") }
+    var color by remember { mutableStateOf(colorInicial) }
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onCerrar,
-        title = { Text("Nueva categoría") },
+        title = {
+            Text(
+                if (nombreInicial == null) "Crear categoría"
+                else "Editar categoría"
+            )
+        },
         text = {
             Column {
                 OutlinedTextField(
                     value = nombre,
                     onValueChange = { nombre = it },
-                    label = { Text("Nombre de la categoría") },
+                    label = { Text("El nombre de la categoría") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(14.dp))
+                Text("Color de categoría", color = VerdeOscuro)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ColorCategoria.TODOS.forEach { nombreColor ->
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(colorDeCategoria(nombreColor))
+                                .border(
+                                    width = if (color == nombreColor)
+                                        3.dp else 0.dp,
+                                    color = CafeGarza
+                                )
+                                .clickable { color = nombreColor },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (color == nombreColor) {
+                                Text(
+                                    "✓",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
                 if (error != null) {
                     Spacer(Modifier.height(8.dp))
                     Text(error!!, color = RojoError)
@@ -231,16 +373,24 @@ fun DialogoNuevaCategoria(
                     limpio.isBlank() ->
                         error = "Pon el nombre de la categoría"
                     categoriasExistentes.any {
-                        it.equals(limpio, ignoreCase = true)
+                        it.equals(limpio, ignoreCase = true) &&
+                            !it.equals(nombreInicial, ignoreCase = true)
                     } -> error = "Esa categoría ya existe"
                     else -> alcance.launch {
-                        db.categoriaDao().insertar(
-                            CategoriaProducto(limpio)
+                        if (nombreInicial != null &&
+                            !nombreInicial.equals(limpio, ignoreCase = true)
+                        ) {
+                            db.categoriaDao()
+                                .renombrarEnProductos(nombreInicial, limpio)
+                            db.categoriaDao().borrar(nombreInicial)
+                        }
+                        db.categoriaDao().guardar(
+                            CategoriaProducto(limpio, color)
                         )
-                        onCreada(limpio)
+                        onGuardada(limpio)
                     }
                 }
-            }) { Text("Crear") }
+            }) { Text("Guardar") }
         },
         dismissButton = {
             TextButton(onClick = onCerrar) { Text("Cancelar") }
@@ -500,11 +650,13 @@ private fun FormularioProducto(
     }
 
     if (creandoCategoria) {
-        DialogoNuevaCategoria(
+        DialogoCategoria(
             db = db,
             categoriasExistentes = categoriasLocales,
+            nombreInicial = null,
+            colorInicial = ColorCategoria.GRIS,
             onCerrar = { creandoCategoria = false },
-            onCreada = { nombre ->
+            onGuardada = { nombre ->
                 categoriasLocales = categoriasLocales + nombre
                 categoria = nombre
                 creandoCategoria = false

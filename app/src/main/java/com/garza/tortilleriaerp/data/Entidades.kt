@@ -9,6 +9,8 @@ import androidx.room.PrimaryKey
  * ESQUEMA v1 — CONGELADO (ver 19-base-de-datos.txt).
  * v2 (arreglo 7): se AGREGA la tabla CategoriaProducto para dar
  * de alta categorías nuevas; migración segura, sin tocar datos.
+ * v3 (arreglo 8): CategoriaProducto gana la columna color
+ * (estilo Loyverse); migración segura 2->3 con default GRIS.
  * Reglas: dinero en CENTAVOS enteros; nada se borra físicamente
  * (activo = false); cada línea guarda su precio histórico.
  * Incluye Produccion y campos de empleado aunque Ventas v1 no los
@@ -38,8 +40,27 @@ object Categoria {
 // siendo texto: nada de lo existente cambia.
 @Entity(tableName = "CategoriaProducto")
 data class CategoriaProducto(
-    @PrimaryKey val nombre: String
+    @PrimaryKey val nombre: String,
+    // Color estilo Loyverse (arreglo 8): nombre de la paleta
+    // ColorCategoria. Default GRIS para las ya existentes.
+    @androidx.room.ColumnInfo(defaultValue = "'GRIS'")
+    val color: String = ColorCategoria.GRIS
 )
+
+// Paleta de colores de categoría, igual que Loyverse.
+object ColorCategoria {
+    const val GRIS = "GRIS"
+    const val ROJO = "ROJO"
+    const val ROSA = "ROSA"
+    const val NARANJA = "NARANJA"
+    const val AMARILLO = "AMARILLO"
+    const val VERDE = "VERDE"
+    const val AZUL = "AZUL"
+    const val MORADO = "MORADO"
+    val TODOS = listOf(
+        GRIS, ROJO, ROSA, NARANJA, AMARILLO, VERDE, AZUL, MORADO
+    )
+}
 
 object Variante {
     val TODAS = listOf(

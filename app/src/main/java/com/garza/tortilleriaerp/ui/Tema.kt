@@ -25,6 +25,19 @@ private val EsquemaGarza = lightColorScheme(
     error = RojoError
 )
 
+// Color de categoría estilo Loyverse (arreglo 8): el nombre
+// guardado en la base se convierte al color para pintar.
+fun colorDeCategoria(nombreColor: String): Color = when (nombreColor) {
+    "ROJO" -> Color(0xFFE53935)
+    "ROSA" -> Color(0xFFEC407A)
+    "NARANJA" -> Color(0xFFFB8C00)
+    "AMARILLO" -> Color(0xFFFDD835)
+    "VERDE" -> Color(0xFF43A047)
+    "AZUL" -> Color(0xFF1E88E5)
+    "MORADO" -> Color(0xFF8E24AA)
+    else -> Color(0xFF9E9E9E) // GRIS y cualquier otro
+}
+
 @Composable
 fun TemaGarza(contenido: @Composable () -> Unit) {
     MaterialTheme(colorScheme = EsquemaGarza, content = contenido)

@@ -1,5 +1,6 @@
 package com.garza.tortilleriaerp.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,6 +20,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
@@ -57,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.Categoria
+import com.garza.tortilleriaerp.data.ColorCategoria
 import com.garza.tortilleriaerp.data.EstadoTicket
 import com.garza.tortilleriaerp.data.LineaBorrador
 import com.garza.tortilleriaerp.data.Producto
@@ -109,11 +113,16 @@ fun VentasScreen(
 
     // Pestañas: base + categorías dadas de alta en Productos +
     // las que ya usan los productos (arreglo 7).
-    val categoriasExtra by db.categoriaDao().todas()
+    val categoriasGuardadas by db.categoriaDao().todas()
         .collectAsState(initial = emptyList())
+    // Color de cada categoría (arreglo 8, estilo Loyverse).
+    val coloresCategoria = categoriasGuardadas.associate {
+        it.nombre.lowercase() to it.color
+    }
     val categoriasEnUso by db.productoDao().categoriasEnUso()
         .collectAsState(initial = emptyList())
-    val categorias = (Categoria.TODAS + categoriasExtra +
+    val categorias = (Categoria.TODAS +
+        categoriasGuardadas.map { it.nombre } +
         categoriasEnUso).distinctBy { it.lowercase() }
     val categoriaActual =
         if (categoria in categorias) categoria else categorias.first()
@@ -237,6 +246,7 @@ fun VentasScreen(
                     Row(modifier = Modifier.fillMaxSize()) {
                         PanelProductos(
                             categorias = categorias,
+                            coloresCategoria = coloresCategoria,
                             categoria = categoriaActual,
                             onCategoria = { categoria = it },
                             productos = productos,
@@ -303,6 +313,7 @@ fun VentasScreen(
                     Column(modifier = Modifier.fillMaxSize()) {
                         PanelProductos(
                             categorias = categorias,
+                            coloresCategoria = coloresCategoria,
                             categoria = categoriaActual,
                             onCategoria = { categoria = it },
                             productos = productos,
@@ -516,6 +527,7 @@ fun VentasScreen(
 @Composable
 private fun PanelProductos(
     categorias: List<String>,
+    coloresCategoria: Map<String, String>,
     categoria: String,
     onCategoria: (String) -> Unit,
     productos: List<Producto>,
@@ -534,13 +546,28 @@ private fun PanelProductos(
                     selected = cat == categoria,
                     onClick = { onCategoria(cat) },
                     text = {
-                        Text(
-                            cat,
-                            fontWeight = if (cat == categoria)
-                                FontWeight.Bold else FontWeight.Normal,
-                            color = if (cat == categoria)
-                                VerdeOscuro else CafeClaro
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .background(
+                                        colorDeCategoria(
+                                            coloresCategoria[
+                                                cat.lowercase()
+                                            ] ?: ColorCategoria.GRIS
+                                        ),
+                                        CircleShape
+                                    )
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                cat,
+                                fontWeight = if (cat == categoria)
+                                    FontWeight.Bold else FontWeight.Normal,
+                                color = if (cat == categoria)
+                                    VerdeOscuro else CafeClaro
+                            )
+                        }
                     }
                 )
             }
@@ -575,9 +602,27 @@ private fun PanelProductos(
                         elevation = CardDefaults.cardElevation(2.dp)
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
+                            // Franja con el color de su categoría.
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .background(
+                                        colorDeCategoria(
+                                            coloresCategoria[
+                                                producto.categoria
+                                                    .lowercase()
+                                            ] ?: ColorCategoria.GRIS
+                                        )
+                                    )
+                            )
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalAlignment =
+                                    Alignment.CenterHorizontally
+                            ) {
                             FotoProducto(producto, tamano = 72)
                             Spacer(Modifier.height(6.dp))
                             Text(
@@ -593,6 +638,7 @@ private fun PanelProductos(
                                 color = VerdeOscuro,
                                 fontWeight = FontWeight.Bold
                             )
+                            }
                         }
                     }
                 }

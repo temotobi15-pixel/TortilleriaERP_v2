@@ -63,11 +63,26 @@ interface ProductoDao {
 
 @Dao
 interface CategoriaDao {
-    @Query("SELECT nombre FROM CategoriaProducto ORDER BY nombre")
-    fun todas(): Flow<List<String>>
+    // Categorías dadas de alta, con su color (arreglo 8).
+    @Query("SELECT * FROM CategoriaProducto ORDER BY nombre")
+    fun todas(): Flow<List<CategoriaProducto>>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertar(categoria: CategoriaProducto)
+
+    // Guardar color/nombre al editar una categoría.
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun guardar(categoria: CategoriaProducto)
+
+    @Query("DELETE FROM CategoriaProducto WHERE nombre = :nombre")
+    suspend fun borrar(nombre: String)
+
+    // Al renombrar una categoría, sus productos la siguen.
+    @Query(
+        "UPDATE Producto SET categoria = :nuevo " +
+            "WHERE categoria = :viejo"
+    )
+    suspend fun renombrarEnProductos(viejo: String, nuevo: String)
 }
 
 @Dao
