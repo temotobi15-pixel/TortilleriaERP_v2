@@ -26,11 +26,11 @@ import com.garza.tortilleriaerp.util.hoyFechaDia
 
 /*
  * Navegación de la app (sin librería extra: una pantalla a la vez).
- * El ticket en curso (borrador) vive aquí para no perderse al ir
- * a Cobrar y volver.
+ * El ticket en curso (borrador) vive aquí para no perderse al
+ * cambiar de pantalla.
  *
- * PASO 3: se activa Cobrar. Recibos/Caja/Turno en el paso 4;
- * Administración y Diseño del ticket en el paso 5.
+ * PASO 4: se activan Recibos, Caja y Terminar turno (menú ☰ de
+ * Ventas). Administración y Diseño del ticket en el paso 5.
  */
 enum class Pantalla {
     LOGIN, INICIO, VENTAS, COBRAR, PRODUCTOS,
@@ -103,9 +103,9 @@ fun GarzaApp(db: AppDatabase) {
                 diaCerrado = diaCerrado,
                 onVolver = { pantalla = Pantalla.INICIO },
                 onCobrar = { pantalla = Pantalla.COBRAR },
-                onRecibos = { avisoPaso = "Recibos (paso 4)" },
-                onCaja = { avisoPaso = "Entrada / Retiro de caja (paso 4)" },
-                onTurno = { avisoPaso = "Terminar turno (paso 4)" }
+                onRecibos = { pantalla = Pantalla.RECIBOS },
+                onCaja = { pantalla = Pantalla.CAJA },
+                onTurno = { pantalla = Pantalla.TURNO }
             )
         }
         pantalla == Pantalla.COBRAR -> {
@@ -122,6 +122,31 @@ fun GarzaApp(db: AppDatabase) {
                     pantalla = Pantalla.VENTAS
                 }
                 // onImprimir se conecta en el paso 5.
+            )
+        }
+        pantalla == Pantalla.RECIBOS -> {
+            BackHandler { pantalla = Pantalla.VENTAS }
+            RecibosScreen(
+                db = db,
+                usuario = usuario,
+                onVolver = { pantalla = Pantalla.VENTAS }
+            )
+        }
+        pantalla == Pantalla.CAJA -> {
+            BackHandler { pantalla = Pantalla.VENTAS }
+            CajaScreen(
+                db = db,
+                usuario = usuario,
+                onVolver = { pantalla = Pantalla.VENTAS }
+            )
+        }
+        pantalla == Pantalla.TURNO -> {
+            BackHandler { pantalla = Pantalla.VENTAS }
+            TurnoScreen(
+                db = db,
+                usuario = usuario,
+                onVolver = { pantalla = Pantalla.VENTAS },
+                onTerminar = { pantalla = Pantalla.INICIO }
             )
         }
         pantalla == Pantalla.PRODUCTOS -> {
