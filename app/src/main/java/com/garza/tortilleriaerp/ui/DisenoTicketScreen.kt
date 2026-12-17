@@ -297,7 +297,7 @@ fun DisenoTicketScreen(
             }
 
             val vistaPrevia: @Composable (Modifier) -> Unit = { modificador ->
-                Column(modificador = modificador) {
+                Column(modifier = modificador) {
                     Text(
                         "Vista previa — ticket impreso (${c.anchoTicket} mm)",
                         fontSize = 16.sp,
