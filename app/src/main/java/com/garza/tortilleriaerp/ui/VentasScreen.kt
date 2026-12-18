@@ -127,6 +127,11 @@ fun VentasScreen(
     var categoria by remember { mutableStateOf(Categoria.FRITURA) }
     var mensaje by remember { mutableStateOf<String?>(null) }
     var productoCantidad by remember { mutableStateOf<Producto?>(null) }
+    // Grupo con variantes (estilo Loyverse): un solo boton en
+    // Ventas y al tocarlo se despliegan las opciones.
+    var grupoVariantes by remember {
+        mutableStateOf<List<Producto>?>(null)
+    }
     var lineaEditando by remember { mutableStateOf<Int?>(null) }
     var mostrarGuardados by remember { mutableStateOf(false) }
     var guardando by remember { mutableStateOf(false) }
@@ -300,6 +305,7 @@ fun VentasScreen(
                             onCategoria = { categoria = it },
                             productos = productos,
                             onProducto = { productoCantidad = it },
+                            onGrupo = { grupoVariantes = it },
                             modifier = Modifier
                                 .weight(1.4f)
                                 .fillMaxHeight()
@@ -367,6 +373,7 @@ fun VentasScreen(
                             onCategoria = { categoria = it },
                             productos = productos,
                             onProducto = { productoCantidad = it },
+                            onGrupo = { grupoVariantes = it },
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -451,6 +458,33 @@ fun VentasScreen(
                     )
                 )
                 productoCantidad = null
+                mensaje = null
+            }
+        )
+    }
+
+    // Grupo con variantes: elegir variante + cantidad y agregar.
+    val grupo = grupoVariantes
+    if (grupo != null && grupo.isNotEmpty()) {
+        DialogoVariantes(
+            grupo = grupo,
+            onCancelar = { grupoVariantes = null },
+            onConfirmar = { producto, cantidad ->
+                onBorradorChange(
+                    borrador.copy(
+                        lineas = borrador.lineas + LineaBorrador(
+                            productoId = producto.id,
+                            // Nombre + variante: el vendedor y el
+                            // ticket impreso distinguen la opcion.
+                            nombre = nombreConVariante(producto),
+                            cantidad = cantidad,
+                            unidad = producto.unidad,
+                            precioUnitarioCentavos =
+                                producto.precioCentavos
+                        )
+                    )
+                )
+                grupoVariantes = null
                 mensaje = null
             }
         )
@@ -581,8 +615,15 @@ private fun PanelProductos(
     onCategoria: (String) -> Unit,
     productos: List<Producto>,
     onProducto: (Producto) -> Unit,
+    onGrupo: (List<Producto>) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Agrupar por nombre normalizado dentro de la categoria:
+    // "tortilla $32" y "tortilla $40" dejan de ser dos botones
+    // duplicados y pasan a un solo boton con variantes, como
+    // en Loyverse. El orden es el de primera aparicion.
+    val grupos = productos.groupBy { nombreNormalizado(it.nombre) }
+        .values.toList()
     Column(modifier = modifier) {
         ScrollableTabRow(
             selectedTabIndex = categorias.indexOf(categoria)
@@ -640,11 +681,19 @@ private fun PanelProductos(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(productos, key = { it.id }) { producto ->
+                items(
+                    grupos,
+                    key = { nombreNormalizado(it.first().nombre) }
+                ) { grupo ->
+                    val producto = grupo.first()
+                    val esGrupo = grupo.size > 1
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onProducto(producto) },
+                            .clickable {
+                                if (esGrupo) onGrupo(grupo)
+                                else onProducto(producto)
+                            },
                         colors = CardDefaults.cardColors(
                             containerColor = Color.White
                         ),
@@ -680,13 +729,34 @@ private fun PanelProductos(
                                 color = CafeGarza,
                                 textAlign = TextAlign.Center
                             )
-                            Text(
-                                pesos(producto.precioCentavos) +
-                                    if (producto.unidad == Unidad.KG) " /kg"
-                                    else " /pieza",
-                                color = VerdeOscuro,
-                                fontWeight = FontWeight.Bold
-                            )
+                            if (esGrupo) {
+                                Text(
+                                    "${grupo.size} variantes",
+                                    color = CafeClaro,
+                                    fontSize = 13.sp
+                                )
+                                val desde = grupo.minOf {
+                                    it.precioCentavos
+                                }
+                                val mismaUnidad =
+                                    grupo.all { it.unidad == producto.unidad }
+                                Text(
+                                    "desde " + pesos(desde) +
+                                        if (!mismaUnidad) ""
+                                        else if (producto.unidad == Unidad.KG)
+                                            " /kg" else " /pieza",
+                                    color = VerdeOscuro,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            } else {
+                                Text(
+                                    pesos(producto.precioCentavos) +
+                                        if (producto.unidad == Unidad.KG)
+                                            " /kg" else " /pieza",
+                                    color = VerdeOscuro,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                             }
                         }
                     }
@@ -1142,6 +1212,165 @@ private fun DialogoDescuento(
                 }
                 TextButton(onClick = onCancelar) { Text("Cancelar") }
             }
+        }
+    )
+}
+
+
+// Nombre normalizado para agrupar variantes: sin espacios de
+// sobra y sin importar mayusculas ("Tortilla" = " tortilla ").
+private fun nombreNormalizado(nombre: String): String =
+    nombre.trim().lowercase().replace(Regex("\\s+"), " ")
+
+// Nombre de la linea del ticket cuando se elige una variante:
+// "Tortillas Taco", "Tortillas Normal". Si la variante ya viene
+// en el nombre o es vacia, se deja el nombre tal cual.
+private fun nombreConVariante(producto: Producto): String {
+    val variante = producto.variante.trim()
+    val nombre = producto.nombre.trim()
+    return when {
+        variante.isBlank() -> nombre
+        nombre.lowercase().contains(variante.lowercase()) -> nombre
+        else -> "$nombre $variante"
+    }
+}
+
+/*
+ * Variantes estilo Loyverse: al tocar el boton de un producto
+ * con variantes se despliegan las opciones (variante + precio),
+ * se elige una, se pone la cantidad (kg o piezas segun la
+ * variante elegida) y se agrega al ticket. Los modificadores
+ * tipo Papel/Bolsa quedan para un paso siguiente.
+ */
+@Composable
+private fun DialogoVariantes(
+    grupo: List<Producto>,
+    onCancelar: () -> Unit,
+    onConfirmar: (Producto, Double) -> Unit
+) {
+    var elegido by remember(grupo) { mutableStateOf(grupo.first()) }
+    var texto by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val esPieza = elegido.unidad == Unidad.PIEZA
+    val rapidas = if (esPieza) listOf(1.0, 2.0, 5.0, 10.0)
+    else listOf(0.5, 1.0, 2.0, 3.0, 5.0)
+    val cantidad = texto.trim().replace(",", ".").toDoubleOrNull()
+
+    AlertDialog(
+        onDismissRequest = onCancelar,
+        title = { Text(grupo.first().nombre.trim()) },
+        text = {
+            Column {
+                Text("Variantes", color = VerdeOscuro,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                grupo.forEach { opcion ->
+                    val seleccionado = opcion.id == elegido.id
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .clickable { elegido = opcion },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (seleccionado)
+                                Color(0xFFDFF2E3) else Color.White
+                        ),
+                        elevation = CardDefaults.cardElevation(1.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement =
+                                Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                opcion.variante.trim()
+                                    .ifBlank { "Normal" },
+                                fontWeight = if (seleccionado)
+                                    FontWeight.Bold
+                                else FontWeight.Normal,
+                                color = CafeGarza
+                            )
+                            Text(
+                                pesos(opcion.precioCentavos) +
+                                    if (opcion.unidad == Unidad.KG)
+                                        " /kg" else " /pieza",
+                                fontWeight = FontWeight.Bold,
+                                color = VerdeOscuro
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Cantidad", color = VerdeOscuro,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = texto,
+                    onValueChange = { texto = it },
+                    label = {
+                        Text(
+                            if (esPieza) "Cantidad (piezas)"
+                            else "Cantidad (kg)"
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (esPieza) KeyboardType.Number
+                        else KeyboardType.Decimal
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    rapidas.forEach { rapida ->
+                        OutlinedButton(
+                            onClick = {
+                                texto = if (esPieza)
+                                    rapida.toLong().toString()
+                                else rapida.toString()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                if (esPieza) rapida.toLong().toString()
+                                else rapida.toString()
+                            )
+                        }
+                    }
+                }
+                if (cantidad != null && cantidad > 0) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Total: " + pesos(
+                            (cantidad * elegido.precioCentavos)
+                                .roundToLong()
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        color = VerdeOscuro
+                    )
+                }
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error!!, color = RojoError)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                when {
+                    cantidad == null || cantidad <= 0 ->
+                        error = "Pon una cantidad mayor que 0"
+                    esPieza && cantidad % 1.0 != 0.0 ->
+                        error = "Las piezas van en números enteros"
+                    else -> onConfirmar(elegido, cantidad)
+                }
+            }) { Text("Agregar al ticket") }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancelar) { Text("Cancelar") }
         }
     )
 }

@@ -529,7 +529,8 @@ private fun FormularioProducto(
                 error = "Pon un precio mayor que $0"
             else -> alcance.launch {
                 val duplicados = db.productoDao().contarDuplicados(
-                    nombre.trim(), categoria, variante,
+                    nombre.trim(), categoria,
+                    variante.trim().ifBlank { "Normal" },
                     productoInicial?.id ?: 0
                 )
                 if (activo && duplicados > 0) {
@@ -541,7 +542,7 @@ private fun FormularioProducto(
                     id = productoInicial?.id ?: 0,
                     nombre = nombre.trim(),
                     categoria = categoria.trim(),
-                    variante = variante,
+                    variante = variante.trim().ifBlank { "Normal" },
                     precioCentavos = precio,
                     unidad = unidad,
                     fotoRuta = fotoRuta,
@@ -593,11 +594,42 @@ private fun FormularioProducto(
                     Text("+ Nueva categoría")
                 }
                 Spacer(Modifier.height(10.dp))
-                SelectorLista(
-                    etiqueta = "Variante",
-                    valor = variante,
-                    opciones = Variante.TODAS,
-                    onElegir = { variante = it }
+                // Variante estilo Loyverse: mismo nombre con
+                // distinta variante se agrupa en UN solo boton
+                // en Ventas y al tocarlo se despliegan las
+                // opciones. Ej. Nombre "Tortillas" con variantes
+                // Taco, Nopal, Color, Normal, cada una con su
+                // precio. Se puede escribir una variante nueva.
+                OutlinedTextField(
+                    value = variante,
+                    onValueChange = { variante = it },
+                    label = { Text("Variante (ej. Taco, Nopal, Normal)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                (Variante.TODAS + "Color").distinct().chunked(4).forEach { fila ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    fila.forEach { opcion ->
+                        OutlinedButton(
+                            onClick = { variante = opcion },
+                            modifier = Modifier.weight(1f),
+                            contentPadding =
+                                androidx.compose.foundation.layout
+                                    .PaddingValues(horizontal = 2.dp)
+                        ) {
+                            Text(opcion, fontSize = 12.sp)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Mismo nombre + distinta variante = un solo " +
+                        "botón en Ventas con las opciones al tocarlo.",
+                    fontSize = 13.sp,
+                    color = CafeClaro
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
