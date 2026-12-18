@@ -227,7 +227,7 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                     mensaje = "Sincronizando catálogo…"
                 )
                 if (config.esTabletAdmin) subirCatalogo(db, url, llave)
-                val bajados = bajarCatalogo(db, url, llave)
+                val bajados = bajarCatalogo(db, url, llave, config.esTabletAdmin)
 
                 val ahora = System.currentTimeMillis()
                 db.configuracionDao().actualizar(
@@ -333,7 +333,7 @@ private suspend fun subirCatalogo(
 // ---------- Bajada (todas las tablets) ----------
 
 private suspend fun bajarCatalogo(
-    db: AppDatabase, url: String, llave: String
+    db: AppDatabase, url: String, llave: String, esAdmin: Boolean
 ): Int {
     val catsRemotas = JSONArray(
         peticion("$url/rest/v1/categorias?select=*", llave, "GET", null)
@@ -367,11 +367,15 @@ private suspend fun bajarCatalogo(
         )
     }
     // Categorías locales que ya no están en la nube: se apagan
-    // (no se borran). Las base Tortilla/Masa/Fritura no viven
-    // en esta tabla y no se tocan.
-    db.categoriaDao().todasAhora().forEach { local ->
-        if (local.activo && local.uuid !in uuidsCats) {
-            db.categoriaDao().guardar(local.copy(activo = false))
+    // (no se borran). SOLO en despachadores: en la tablet Admin
+    // lo local manda, y apagar aquí borraba de Ventas lo recién
+    // dado de alta que aún no subía. Las base Tortilla/Masa/
+    // Fritura no viven en esta tabla y no se tocan.
+    if (!esAdmin) {
+        db.categoriaDao().todasAhora().forEach { local ->
+            if (local.activo && local.uuid !in uuidsCats) {
+                db.categoriaDao().guardar(local.copy(activo = false))
+            }
         }
     }
 
@@ -397,9 +401,15 @@ private suspend fun bajarCatalogo(
         else db.productoDao().actualizar(remoto)
     }
     // Productos locales fuera del catálogo de la nube: apagar.
-    db.productoDao().todosAhora().forEach { local ->
-        if (local.activo && local.uuid !in uuidsProds) {
-            db.productoDao().actualizar(local.copy(activo = false))
+    // SOLO en despachadores (la nube manda). En la tablet Admin
+    // nunca: un producto recién agregado, aún sin subir, no está
+    // en la nube y esta bajada lo apagaba, así que salía en
+    // Productos pero no en Ventas.
+    if (!esAdmin) {
+        db.productoDao().todosAhora().forEach { local ->
+            if (local.activo && local.uuid !in uuidsProds) {
+                db.productoDao().actualizar(local.copy(activo = false))
+            }
         }
     }
     return prodsRemotos.length()

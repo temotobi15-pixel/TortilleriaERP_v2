@@ -66,6 +66,7 @@ import com.garza.tortilleriaerp.data.Variante
 import com.garza.tortilleriaerp.util.pesos
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
 import java.io.File
+import java.util.UUID
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -539,16 +540,19 @@ private fun FormularioProducto(
                 val producto = Producto(
                     id = productoInicial?.id ?: 0,
                     nombre = nombre.trim(),
-                    categoria = categoria,
+                    categoria = categoria.trim(),
                     variante = variante,
                     precioCentavos = precio,
                     unidad = unidad,
                     fotoRuta = fotoRuta,
                     activo = activo,
-                    // Conservar identidad en la nube al editar
-                    // (sync fase 1); nuevo = uuid vacío, se le
-                    // asigna al subir desde la tablet Admin.
-                    uuid = productoInicial?.uuid ?: "",
+                    // Identidad en la nube desde el alta: si el
+                    // producto nace sin uuid, una bajada de sync
+                    // que llegue antes de la subida lo puede
+                    // apagar y desaparece de Ventas.
+                    uuid = productoInicial?.uuid
+                        ?.takeIf { it.isNotBlank() }
+                        ?: UUID.randomUUID().toString(),
                     actualizadoEn = System.currentTimeMillis()
                 )
                 if (productoInicial == null) db.productoDao().insertar(producto)

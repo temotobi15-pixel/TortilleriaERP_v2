@@ -30,8 +30,12 @@ interface UsuarioDao {
 
 @Dao
 interface ProductoDao {
+    // Sin importar mayúsculas ni espacios: un producto dado de
+    // alta como "tortillería" o " Tortillería " debe salir en
+    // su pestaña de Ventas igual que en Productos.
     @Query(
-        "SELECT * FROM Producto WHERE activo = 1 AND categoria = :categoria " +
+        "SELECT * FROM Producto WHERE activo = 1 AND " +
+            "LOWER(TRIM(categoria)) = LOWER(TRIM(:categoria)) " +
             "ORDER BY nombre"
     )
     fun activosPorCategoria(categoria: String): Flow<List<Producto>>
@@ -41,7 +45,10 @@ interface ProductoDao {
 
     // Categorías que ya usan los productos (por si alguna no está
     // en la tabla de categorías dadas de alta).
-    @Query("SELECT DISTINCT categoria FROM Producto ORDER BY categoria")
+    @Query(
+        "SELECT DISTINCT categoria FROM Producto WHERE activo = 1 " +
+            "ORDER BY categoria"
+    )
     fun categoriasEnUso(): Flow<List<String>>
 
     // Duplicado = mismo nombre + categoría + variante entre ACTIVOS.
@@ -59,13 +66,6 @@ interface ProductoDao {
 
     @Update
     suspend fun actualizar(producto: Producto)
-
-    // Sincronización: buscar por identidad global.
-    @Query("SELECT * FROM Producto WHERE uuid = :uuid LIMIT 1")
-    suspend fun porUuid(uuid: String): Producto?
-
-    @Query("SELECT * FROM Producto")
-    suspend fun todosAhora(): List<Producto>
 }
 
 @Dao
@@ -90,13 +90,6 @@ interface CategoriaDao {
             "WHERE categoria = :viejo"
     )
     suspend fun renombrarEnProductos(viejo: String, nuevo: String)
-
-    // Sincronización.
-    @Query("SELECT * FROM CategoriaProducto")
-    suspend fun todasAhora(): List<CategoriaProducto>
-
-    @Query("SELECT * FROM CategoriaProducto WHERE nombre = :nombre LIMIT 1")
-    suspend fun porNombre(nombre: String): CategoriaProducto?
 }
 
 @Dao

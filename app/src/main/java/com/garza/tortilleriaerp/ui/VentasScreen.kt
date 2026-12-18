@@ -3,6 +3,7 @@ package com.garza.tortilleriaerp.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -132,13 +134,17 @@ fun VentasScreen(
 
     // Pestañas: base + categorías dadas de alta en Productos +
     // las que ya usan los productos (arreglo 7).
-    val categoriasGuardadas by db.categoriaDao().todas()
+    val flujoCategorias = remember { db.categoriaDao().todas() }
+    val categoriasGuardadas by flujoCategorias
         .collectAsState(initial = emptyList())
     // Color de cada categoría (arreglo 8, estilo Loyverse).
     val coloresCategoria = categoriasGuardadas.associate {
         it.nombre.lowercase() to it.color
     }
-    val categoriasEnUso by db.productoDao().categoriasEnUso()
+    val flujoCategoriasEnUso = remember {
+        db.productoDao().categoriasEnUso()
+    }
+    val categoriasEnUso by flujoCategoriasEnUso
         .collectAsState(initial = emptyList())
     val categorias = (Categoria.TODAS +
         categoriasGuardadas.filter { it.activo }.map { it.nombre } +
@@ -146,7 +152,13 @@ fun VentasScreen(
     val categoriaActual =
         if (categoria in categorias) categoria else categorias.first()
 
-    val productos by db.productoDao().activosPorCategoria(categoriaActual)
+    // Room avisa solo cuando cambia la tabla: un producto nuevo
+    // activo aparece en su pestaña sin reiniciar la app, venga
+    // del alta en esta tablet o de la bajada automática.
+    val flujoProductos = remember(categoriaActual) {
+        db.productoDao().activosPorCategoria(categoriaActual)
+    }
+    val productos by flujoProductos
         .collectAsState(initial = emptyList())
 
     // Cobrar al momento NO exige cliente (ventas rápidas del día:
@@ -698,6 +710,17 @@ private fun PanelTicket(
     modifier: Modifier = Modifier
 ) {
     var mostrarDescuento by remember { mutableStateOf(false) }
+    val estadoListaTicket = rememberLazyListState()
+    // Al agregar un producto, la lista baja sola al último
+    // renglón para que el vendedor siempre vea lo que acaba
+    // de entrar al ticket.
+    LaunchedEffect(borrador.lineas.size) {
+        if (borrador.lineas.isNotEmpty()) {
+            estadoListaTicket.animateScrollToItem(
+                borrador.lineas.lastIndex
+            )
+        }
+    }
     Card(
         modifier = modifier,
         colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -706,7 +729,7 @@ private fun PanelTicket(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(14.dp)
+                .padding(12.dp)
         ) {
             if (borrador.ticketId != null) {
                 Text(
@@ -723,7 +746,7 @@ private fun PanelTicket(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
             if (borrador.lineas.isEmpty()) {
                 Box(
@@ -736,16 +759,32 @@ private fun PanelTicket(
                     )
                 }
             } else {
-                LazyColumn(modifier = Modifier.weight(1f)) {
+                // La lista ocupa todo el espacio disponible y se
+                // desplaza; Total y botones quedan fijos abajo.
+                // Líneas compactas: nombre + importe, y debajo
+                // cantidad x precio = importe, para ver todo el
+                // ticket y responder rápido cuánto fue de cada
+                // cosa sin que el último renglón quede cortado.
+                LazyColumn(
+                    state = estadoListaTicket,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
                     items(
                         borrador.lineas.indices.toList(),
                         key = { it }
                     ) { indice ->
                         val linea = borrador.lineas[indice]
-                        Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement =
+                                    Arrangement.SpaceBetween,
+                                verticalAlignment =
+                                    Alignment.CenterVertically
                             ) {
                                 Text(
                                     linea.nombre,
@@ -759,18 +798,40 @@ private fun PanelTicket(
                                     color = CafeGarza
                                 )
                             }
-                            Text(
-                                "${cantidadTexto(linea.cantidad, linea.unidad)}" +
-                                    " x ${pesos(linea.precioUnitarioCentavos)}",
-                                fontSize = 14.sp,
-                                color = CafeClaro
-                            )
-                            Row {
-                                TextButton(onClick = { onEditarLinea(indice) }) {
-                                    Text("Editar cantidad")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment =
+                                    Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "${cantidadTexto(linea.cantidad, linea.unidad)}" +
+                                        " x ${pesos(linea.precioUnitarioCentavos)}" +
+                                        " = ${pesos(linea.subtotalCentavos)}",
+                                    fontSize = 13.sp,
+                                    color = CafeClaro,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { onEditarLinea(indice) },
+                                    contentPadding = PaddingValues(
+                                        horizontal = 6.dp, vertical = 2.dp
+                                    ),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Text("Editar", fontSize = 13.sp)
                                 }
-                                TextButton(onClick = { onQuitarLinea(indice) }) {
-                                    Text("Quitar", color = RojoError)
+                                TextButton(
+                                    onClick = { onQuitarLinea(indice) },
+                                    contentPadding = PaddingValues(
+                                        horizontal = 6.dp, vertical = 2.dp
+                                    ),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Text(
+                                        "Quitar",
+                                        fontSize = 13.sp,
+                                        color = RojoError
+                                    )
                                 }
                             }
                         }
