@@ -17,7 +17,29 @@ android {
         versionName = "1.0-ventas"
     }
 
+    // Firma fija de Garza: en GitHub Actions el workflow restaura
+    // app/garza.p12 desde el secreto GARZA_KEYSTORE_BASE64 antes de compilar.
+    // La llave nunca va en el repositorio (es publico); solo vive en Secrets.
+    // Sin el archivo (compilacion local) se usa la firma de depuracion normal.
+    signingConfigs {
+        val garzaKeystore = file("garza.p12")
+        if (garzaKeystore.exists()) {
+            create("garza") {
+                storeFile = garzaKeystore
+                storePassword = "garza-erp"
+                keyAlias = "garza"
+                keyPassword = "garza-erp"
+                storeType = "PKCS12"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (file("garza.p12").exists()) {
+                signingConfig = signingConfigs.getByName("garza")
+            }
+        }
         release {
             isMinifyEnabled = false
         }
