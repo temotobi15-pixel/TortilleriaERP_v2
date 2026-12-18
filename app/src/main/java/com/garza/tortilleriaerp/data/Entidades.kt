@@ -15,6 +15,17 @@ import androidx.room.PrimaryKey
  * actualizadoEn (identidad global entre tablets) y
  * Configuracion gana los datos de Supabase; migración 3->4
  * solo agrega columnas con default, sin tocar datos.
+ * v5 (sync fase 2a): Ticket, TicketDetalle, PagoTicket,
+ * Devolucion, MovimientoCaja y CierreDia ganan uuid +
+ * actualizadoEn + pendienteSubir + origenTablet, y
+ * Configuracion gana nombreCaja; migración 4->5 solo agrega
+ * columnas con default. Lo ya guardado queda pendiente de
+ * subir una vez (historial completo a la nube).
+ * v6 (imagen por URL): Producto gana imagenUrl (URL pública de
+ * la foto, sincronizada como imagen_url en Supabase; el CSV de
+ * Loyverse no trae imágenes); migración 5->6 solo agrega la
+ * columna, sin tocar datos. fotoRuta sigue siendo la foto
+ * local de cada tablet y no se sincroniza.
  * Reglas: dinero en CENTAVOS enteros; nada se borra físicamente
  * (activo = false); cada línea guarda su precio histórico.
  * Incluye Produccion y campos de empleado aunque Ventas v1 no los
@@ -155,7 +166,11 @@ data class Producto(
     @androidx.room.ColumnInfo(defaultValue = "''")
     val uuid: String = "",
     @androidx.room.ColumnInfo(defaultValue = "0")
-    val actualizadoEn: Long = 0
+    val actualizadoEn: Long = 0,
+    // Foto por URL pública (v6): se sincroniza entre tablets
+    // (imagen_url en Supabase). Null = sin imagen, se ve la
+    // inicial con el color de la categoría.
+    val imagenUrl: String? = null
 )
 
 @Entity(
@@ -193,7 +208,16 @@ data class Ticket(
     val montoAbonadoCentavos: Long = 0,  // suma de PagoTicket del ticket
     val fechaHoraCobro: Long? = null,    // cuando el saldo llego a cero
     val cobradoPorId: Long? = null,
-    val montoDevueltoCentavos: Long = 0
+    val montoDevueltoCentavos: Long = 0,
+    // Sync fase 2a (v5): identidad global + subida pendiente.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val origenTablet: String = ""
 )
 
 // Saldo pendiente de un POR_COBRAR (total menos abonos).
@@ -222,7 +246,16 @@ data class TicketDetalle(
     val cantidad: Double,                // kg con 3 decimales o piezas
     val unidad: String,
     val precioUnitarioCentavos: Long,    // precio histórico de la línea
-    val subtotalCentavos: Long
+    val subtotalCentavos: Long,
+    // Sync fase 2a (v5): identidad global + subida pendiente.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val origenTablet: String = ""
 )
 
 // Cada pago recibido contra un ticket: el pago completo al cobrar
@@ -256,7 +289,16 @@ data class PagoTicket(
     val usuarioId: Long,                 // quien recibio el pago
     val fechaHora: Long,
     val fechaDia: String,                // dia en que entro el dinero
-    val esAbono: Boolean = false
+    val esAbono: Boolean = false,
+    // Sync fase 2a (v5): identidad global + subida pendiente.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val origenTablet: String = ""
 )
 
 @Entity(
@@ -281,7 +323,16 @@ data class Devolucion(
     val motivo: String,
     val usuarioId: Long,
     val fechaHora: Long,
-    val detalleLineas: String = ""       // ej. "Gorditas 0.500 kg"
+    val detalleLineas: String = "",      // ej. "Gorditas 0.500 kg"
+    // Sync fase 2a (v5): identidad global + subida pendiente.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val origenTablet: String = ""
 )
 
 @Entity(
@@ -301,7 +352,16 @@ data class MovimientoCaja(
     val motivo: String,
     val usuarioId: Long,
     val fechaHora: Long,
-    val fechaDia: String
+    val fechaDia: String,
+    // Sync fase 2a (v5): identidad global + subida pendiente.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val origenTablet: String = ""
 )
 
 // Reservada para el próximo año (empleados/producción). Sin pantalla
@@ -387,7 +447,11 @@ data class Configuracion(
     @androidx.room.ColumnInfo(defaultValue = "0")
     val esTabletAdmin: Boolean = false,
     @androidx.room.ColumnInfo(defaultValue = "0")
-    val ultimaSincronizacion: Long = 0
+    val ultimaSincronizacion: Long = 0,
+    // Nombre de esta caja para la nube (fase 2a): "Caja 1",
+    // "Mostrador", "Admin"... Se pone en Sincronización.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val nombreCaja: String = ""
 )
 
 @Entity(
@@ -423,7 +487,16 @@ data class CierreDia(
     val cerradoPorId: Long,
     val fechaHoraCierre: Long,
     val reabiertoPorId: Long? = null,
-    val fechaHoraReapertura: Long? = null
+    val fechaHoraReapertura: Long? = null,
+    // Sync fase 2a (v5): identidad global + subida pendiente.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val origenTablet: String = ""
 ) {
     // El día está cerrado si existe el registro y nadie lo reabrió.
     val estaCerrado: Boolean get() = reabiertoPorId == null

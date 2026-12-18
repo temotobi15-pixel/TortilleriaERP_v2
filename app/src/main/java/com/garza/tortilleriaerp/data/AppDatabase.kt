@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CierreDia::class,
         CategoriaProducto::class
     ],
-    version = 4,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -45,7 +45,10 @@ abstract class AppDatabase : RoomDatabase() {
                     contexto.applicationContext,
                     AppDatabase::class.java,
                     "garza-erp.db"
-                ).addMigrations(MIGRACION_1_2, MIGRACION_2_3, MIGRACION_3_4)
+                ).addMigrations(
+                    MIGRACION_1_2, MIGRACION_2_3,
+                    MIGRACION_3_4, MIGRACION_4_5, MIGRACION_5_6
+                )
                     .build().also { instancia = it }
             }
     }
@@ -117,6 +120,55 @@ val MIGRACION_3_4 = object : androidx.room.migration.Migration(3, 4) {
         db.execSQL(
             "ALTER TABLE `Configuracion` ADD COLUMN " +
                 "`ultimaSincronizacion` INTEGER NOT NULL DEFAULT 0"
+        )
+    }
+}
+
+// Migración 4 -> 5 (sync fase 2a, paso S6): columnas de subida
+// en ventas/caja/cierre y nombre de caja en Configuracion.
+// Solo agrega columnas con default; no toca ningún dato y el
+// APK se instala encima. pendienteSubir nace en 1: el historial
+// ya guardado sube una vez a la nube en la primera sync.
+val MIGRACION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        for (tabla in listOf(
+            "Ticket", "TicketDetalle", "PagoTicket",
+            "Devolucion", "MovimientoCaja", "CierreDia"
+        )) {
+            db.execSQL(
+                "ALTER TABLE `$tabla` ADD COLUMN " +
+                    "`uuid` TEXT NOT NULL DEFAULT ''"
+            )
+            db.execSQL(
+                "ALTER TABLE `$tabla` ADD COLUMN " +
+                    "`actualizadoEn` INTEGER NOT NULL DEFAULT 0"
+            )
+            db.execSQL(
+                "ALTER TABLE `$tabla` ADD COLUMN " +
+                    "`pendienteSubir` INTEGER NOT NULL DEFAULT 1"
+            )
+            db.execSQL(
+                "ALTER TABLE `$tabla` ADD COLUMN " +
+                    "`origenTablet` TEXT NOT NULL DEFAULT ''"
+            )
+        }
+        db.execSQL(
+            "ALTER TABLE `Configuracion` ADD COLUMN " +
+                "`nombreCaja` TEXT NOT NULL DEFAULT ''"
+        )
+    }
+}
+
+// Migración 5 -> 6 (imagen de producto por URL): solo agrega
+// la columna imagenUrl a Producto. No toca ningún dato; el APK
+// se instala encima sin perder productos, tickets ni ventas.
+// La imagen en sí no vive en la base: se descarga de la URL y
+// se guarda en caché (ver ui/ImagenProducto.kt).
+val MIGRACION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `Producto` ADD COLUMN " +
+                "`imagenUrl` TEXT"
         )
     }
 }

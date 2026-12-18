@@ -687,6 +687,14 @@ private fun PanelProductos(
                 ) { grupo ->
                     val producto = grupo.first()
                     val esGrupo = grupo.size > 1
+                    // Para la foto del botón: la primera variante
+                    // que tenga imagen (URL o foto local), así un
+                    // grupo se ve con foto aunque la primera
+                    // variante no tenga.
+                    val productoFoto = grupo.firstOrNull {
+                        !it.imagenUrl.isNullOrBlank() ||
+                            !it.fotoRuta.isNullOrBlank()
+                    } ?: producto
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -721,7 +729,13 @@ private fun PanelProductos(
                                 horizontalAlignment =
                                     Alignment.CenterHorizontally
                             ) {
-                            FotoProducto(producto, tamano = 72)
+                            FotoProducto(
+                                productoFoto,
+                                tamano = 72,
+                                colorCategoria = coloresCategoria[
+                                    producto.categoria.lowercase()
+                                ] ?: ColorCategoria.GRIS
+                            )
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 producto.nombre,

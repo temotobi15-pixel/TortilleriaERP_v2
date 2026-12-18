@@ -1,10 +1,8 @@
 package com.garza.tortilleriaerp.ui
 
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,8 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -81,7 +77,8 @@ import kotlinx.coroutines.withContext
 /*
  * Pantalla 4 — Alta productos (ficha en 18-fichas-pantallas-pendientes.txt).
  * Lista + formulario: nombre, categoría, variante, precio, unidad
- * KG/PIEZA, foto opcional, activo. Nada se borra: se desactiva.
+ * KG/PIEZA, foto opcional (local o por URL, ver ImagenProducto.kt),
+ * activo. Nada se borra: se desactiva.
  *
  * Acomodo estilo Loyverse (2026-12-18): en horizontal (tablet)
  * dos paneles — menú izquierdo (Artículos / Categorías y la lista
@@ -219,7 +216,12 @@ fun ProductosScreen(
                     }
                     LazyColumn(modifier = Modifier.weight(1f)) {
                         items(productosVisibles, key = { it.id }) { producto ->
-                            FilaProducto(producto) { editando = producto }
+                            FilaProducto(
+                                producto,
+                                coloresCategoria[
+                                    producto.categoria.lowercase()
+                                ] ?: ColorCategoria.GRIS
+                            ) { editando = producto }
                             HorizontalDivider(color = Color(0xFFEEEEEE))
                         }
                     }
@@ -511,7 +513,11 @@ fun ProductosScreen(
 // Fila de producto: foto, nombre, categoría • variante y
 // precio a la derecha. Tocar edita.
 @Composable
-private fun FilaProducto(producto: Producto, onEditar: () -> Unit) {
+private fun FilaProducto(
+    producto: Producto,
+    colorCategoria: String,
+    onEditar: () -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -519,7 +525,7 @@ private fun FilaProducto(producto: Producto, onEditar: () -> Unit) {
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        FotoProducto(producto, tamano = 48)
+        FotoProducto(producto, tamano = 48, colorCategoria)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -702,41 +708,9 @@ fun DialogoCategoria(
     )
 }
 
-// Foto del producto, o un cuadro con la inicial si no tiene foto.
-@Composable
-fun FotoProducto(producto: Producto, tamano: Int) {
-    val ruta = producto.fotoRuta
-    val bitmap = remember(ruta) {
-        if (ruta.isNullOrBlank()) null
-        else try {
-            BitmapFactory.decodeFile(ruta)
-        } catch (e: Exception) {
-            null
-        }
-    }
-    if (bitmap != null) {
-        Image(
-            bitmap = bitmap.asImageBitmap(),
-            contentDescription = producto.nombre,
-            modifier = Modifier.size(tamano.dp),
-            contentScale = ContentScale.Crop
-        )
-    } else {
-        Box(
-            modifier = Modifier
-                .size(tamano.dp)
-                .background(Color(0xFFFFECB3)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                producto.nombre.take(1).uppercase(),
-                fontSize = (tamano / 2).sp,
-                fontWeight = FontWeight.Bold,
-                color = CafeGarza
-            )
-        }
-    }
-}
+// FotoProducto vive en ImagenProducto.kt: imagen por URL con
+// caché en memoria y disco, foto local de respaldo y
+// placeholder con inicial + color de categoría.
 
 @Composable
 private fun FormularioProducto(
@@ -765,6 +739,9 @@ private fun FormularioProducto(
     var unidad by remember { mutableStateOf(productoInicial?.unidad ?: Unidad.KG) }
     var activo by remember { mutableStateOf(productoInicial?.activo ?: true) }
     var fotoRuta by remember { mutableStateOf(productoInicial?.fotoRuta) }
+    var imagenUrl by remember {
+        mutableStateOf(productoInicial?.imagenUrl ?: "")
+    }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmarPrecio by remember { mutableStateOf(false) }
     var creandoCategoria by remember { mutableStateOf(false) }
@@ -806,6 +783,15 @@ private fun FormularioProducto(
             nombre.isBlank() -> error = "Pon el nombre del producto"
             precio == null || precio <= 0 ->
                 error = "Pon un precio mayor que $0"
+            imagenUrl.isNotBlank() &&
+                !imagenUrl.trim().startsWith(
+                    "https://", ignoreCase = true
+                ) &&
+                !imagenUrl.trim().startsWith(
+                    "http://", ignoreCase = true
+                ) ->
+                error = "La URL de imagen debe empezar " +
+                    "con https:// (o http://)"
             else -> alcance.launch {
                 val duplicados = db.productoDao().contarDuplicados(
                     nombre.trim(), categoria,
@@ -833,7 +819,12 @@ private fun FormularioProducto(
                     uuid = productoInicial?.uuid
                         ?.takeIf { it.isNotBlank() }
                         ?: UUID.randomUUID().toString(),
-                    actualizadoEn = System.currentTimeMillis()
+                    actualizadoEn = System.currentTimeMillis(),
+                    // URL pública de la foto (opcional): se
+                    // sincroniza a todas las tablets. Vacío =
+                    // sin imagen (inicial + color categoría).
+                    imagenUrl = imagenUrl.trim()
+                        .takeIf { it.isNotBlank() }
                 )
                 if (productoInicial == null) db.productoDao().insertar(producto)
                 else db.productoDao().actualizar(producto)
@@ -940,6 +931,48 @@ private fun FormularioProducto(
                         }
                     }
                 }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Vista previa: se descarga sola al pegar la
+                    // URL (con una espera corta para no bajar en
+                    // cada tecla). Si falla, se ve la inicial.
+                    FotoProducto(
+                        producto = (productoInicial ?: Producto(
+                            nombre = nombre.ifBlank { "?" },
+                            categoria = categoria,
+                            precioCentavos = 1
+                        )).copy(
+                            nombre = nombre.ifBlank { "?" },
+                            imagenUrl = imagenUrl.trim()
+                                .takeIf { it.isNotBlank() },
+                            fotoRuta = fotoRuta
+                        ),
+                        tamano = 56,
+                        esperaMs = 700
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    OutlinedTextField(
+                        value = imagenUrl,
+                        onValueChange = { imagenUrl = it },
+                        label = { Text("URL de imagen (opcional)") },
+                        placeholder = {
+                            Text("https://ejemplo.com/foto.jpg")
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Text(
+                    "Foto por internet: se ve en Ventas y en " +
+                        "todas las tablets. Déjalo vacío para " +
+                        "ver la inicial con el color de la " +
+                        "categoría.",
+                    fontSize = 13.sp,
+                    color = CafeClaro
+                )
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),

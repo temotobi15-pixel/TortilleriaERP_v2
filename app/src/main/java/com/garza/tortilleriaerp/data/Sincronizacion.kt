@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.ProtocolException
 import java.net.URL
 import java.time.Instant
 import java.util.UUID
@@ -53,6 +54,22 @@ import java.util.UUID
  *   solo actualiza el catálogo en Room; el ticket en curso
  *   no se toca (sus líneas ya traen precio capturado).
  * - "Sincronizar ahora" queda como respaldo manual.
+ *
+ * FASE 2a (paso S6): además del catálogo, cada tablet SUBE
+ * sus ventas a Supabase (ticket, ticket_detalle, pago_ticket,
+ * devolucion, movimiento_caja, cierre_dia) con upsert por
+ * uuid: reintentar nunca duplica. Al guardar venta/abono/
+ * devolución/movimiento/cierre se programa la subida sola;
+ * sin red queda pendienteSubir y se reintenta con las mismas
+ * esperas y al volver la conexión. La bajada a Administración
+ * es el paso S7, todavía no.
+ *
+ * IMAGEN POR URL (2026-12-18): el catálogo también sube/baja
+ * imagen_url (Producto.imagenUrl). La foto local fotoRuta NO
+ * viaja: es de cada tablet y la bajada la conserva. OJO: hay
+ * que correr antes supabase-imagenes.sql (agrega la columna
+ * imagen_url); si la columna no existe, Supabase rechaza la
+ * subida del catálogo completo.
  */
 
 data class ResultadoSync(
@@ -71,7 +88,9 @@ enum class TipoEstadoSync {
 data class EstadoSincronizacion(
     val tipo: TipoEstadoSync = TipoEstadoSync.SIN_CONFIGURAR,
     val ultima: Long = 0,
-    val mensaje: String = ""
+    val mensaje: String = "",
+    // Registros de venta/caja aún sin subir (fase 2a).
+    val pendientesVentas: Int = 0
 )
 
 private val _estadoSync = MutableStateFlow(EstadoSincronizacion())
@@ -116,6 +135,21 @@ fun programarSincronizacionAutomatica(db: AppDatabase) {
     lanzarTrabajoAutomatico(db)
 }
 
+/*
+ * Llamar al guardar venta, abono, devolución, movimiento de
+ * caja o cierre (fase 2a). Todas las tablets suben lo suyo,
+ * no solo la Admin. Nunca bloquea: programa en segundo plano
+ * y si no hay red queda pendiente y se reintenta solo.
+ */
+fun programarSubidaVentas(db: AppDatabase) {
+    subidaPendiente = true
+    _estadoSync.value = _estadoSync.value.copy(
+        tipo = TipoEstadoSync.PENDIENTE,
+        mensaje = "Venta guardada; subiendo sola…"
+    )
+    lanzarTrabajoAutomatico(db)
+}
+
 private fun lanzarTrabajoAutomatico(db: AppDatabase) {
     generacionAuto++
     if (trabajoAuto?.isActive == true) return
@@ -147,8 +181,8 @@ private fun lanzarTrabajoAutomatico(db: AppDatabase) {
                     run {
                         _estadoSync.value = _estadoSync.value.copy(
                             tipo = TipoEstadoSync.PENDIENTE,
-                            mensaje = "Sin conexión: el cambio se " +
-                                "subirá solo al volver internet."
+                            mensaje = "Sin conexión: lo pendiente " +
+                                "se subirá solo al volver internet."
                         )
                     }
                     delay(esperaReintento)
@@ -224,35 +258,81 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
 
                 _estadoSync.value = _estadoSync.value.copy(
                     tipo = TipoEstadoSync.SINCRONIZANDO,
-                    mensaje = "Sincronizando catálogo…"
+                    mensaje = "Sincronizando…"
                 )
-                if (config.esTabletAdmin) subirCatalogo(db, url, llave)
-                val bajados = bajarCatalogo(db, url, llave, config.esTabletAdmin)
+                // Catálogo y ventas van por separado: si uno
+                // falla (p. ej. catálogo aún vacío en la nube)
+                // el otro igual se intenta.
+                var bajados = 0
+                var errorCatalogo: String? = null
+                try {
+                    if (config.esTabletAdmin) {
+                        subirCatalogo(db, url, llave)
+                    }
+                    bajados = bajarCatalogo(
+                        db, url, llave, config.esTabletAdmin
+                    )
+                } catch (e: Exception) {
+                    errorCatalogo = e.message ?: "sin conexión"
+                }
+                var subidos = 0
+                var errorVentas: String? = null
+                try {
+                    subidos = subirVentas(db, url, llave, config)
+                } catch (e: Exception) {
+                    errorVentas = e.message ?: "sin conexión"
+                }
+                val pendientes = contarPendientesVentas(db)
 
-                val ahora = System.currentTimeMillis()
-                db.configuracionDao().actualizar(
-                    config.copy(ultimaSincronizacion = ahora)
-                )
-                _estadoSync.value = EstadoSincronizacion(
-                    tipo = TipoEstadoSync.SINCRONIZADO,
-                    ultima = ahora,
-                    mensaje = "Catálogo al día."
-                )
-                ResultadoSync(
-                    true,
-                    if (config.esTabletAdmin)
-                        "Catálogo subido y confirmado: " +
-                            "$bajados productos en la nube."
-                    else
-                        "Catálogo actualizado: $bajados productos."
-                )
+                if (errorCatalogo == null && errorVentas == null) {
+                    val ahora = System.currentTimeMillis()
+                    db.configuracionDao().actualizar(
+                        config.copy(ultimaSincronizacion = ahora)
+                    )
+                    _estadoSync.value = EstadoSincronizacion(
+                        tipo = TipoEstadoSync.SINCRONIZADO,
+                        ultima = ahora,
+                        mensaje = "Catálogo y ventas al día.",
+                        pendientesVentas = pendientes
+                    )
+                    ResultadoSync(
+                        true,
+                        (if (config.esTabletAdmin)
+                            "Catálogo subido y confirmado: " +
+                                "$bajados productos en la nube."
+                        else
+                            "Catálogo actualizado: " +
+                                "$bajados productos.") +
+                            if (subidos > 0)
+                                " Ventas subidas: $subidos registros."
+                            else " Ventas al día."
+                    )
+                } else {
+                    _estadoSync.value = _estadoSync.value.copy(
+                        tipo = if (pendientes > 0 || subidaPendiente)
+                            TipoEstadoSync.PENDIENTE
+                        else TipoEstadoSync.SIN_CONEXION,
+                        mensaje = "Sin conexión; se vende con lo " +
+                            "local y se reintenta solo.",
+                        pendientesVentas = pendientes
+                    )
+                    ResultadoSync(
+                        false,
+                        "No se pudo sincronizar todo (" +
+                            listOfNotNull(
+                                errorCatalogo?.let { "catálogo: $it" },
+                                errorVentas?.let { "ventas: $it" }
+                            ).joinToString("; ") +
+                            "). La app sigue vendiendo con lo local."
+                    )
+                }
             } catch (e: Exception) {
                 _estadoSync.value = _estadoSync.value.copy(
                     tipo = if (subidaPendiente)
                         TipoEstadoSync.PENDIENTE
                     else TipoEstadoSync.SIN_CONEXION,
-                    mensaje = "Sin conexión; se vende con el " +
-                        "catálogo local y se reintenta solo."
+                    mensaje = "Sin conexión; se vende con lo " +
+                        "local y se reintenta solo."
                 )
                 ResultadoSync(
                     false,
@@ -321,6 +401,11 @@ private suspend fun subirCatalogo(
                 put("precio_centavos", p.precioCentavos)
                 put("unidad", p.unidad)
                 put("activo", p.activo)
+                put(
+                    "imagen_url",
+                    p.imagenUrl?.takeIf { it.isNotBlank() }
+                        ?: JSONObject.NULL
+                )
             })
         }
         peticion(
@@ -395,7 +480,13 @@ private suspend fun bajarCatalogo(
             fotoRuta = existente?.fotoRuta,
             activo = o.optBoolean("activo", true),
             uuid = uuid,
-            actualizadoEn = fechaMillis(o.optString("actualizado_en"))
+            actualizadoEn = fechaMillis(o.optString("actualizado_en")),
+            // La URL manda desde la nube; null/vacío = sin
+            // imagen. Si la columna aún no existe en Supabase,
+            // optString devuelve "" y queda sin imagen.
+            imagenUrl = if (o.isNull("imagen_url")) null
+                else o.optString("imagen_url")
+                    .trim().takeIf { it.isNotBlank() }
         )
         if (existente == null) db.productoDao().insertar(remoto)
         else db.productoDao().actualizar(remoto)
@@ -415,6 +506,378 @@ private suspend fun bajarCatalogo(
     return prodsRemotos.length()
 }
 
+// ---------- Subida de ventas (fase 2a, paso S6) ----------
+
+/*
+ * Sube lo pendiente de esta tablet: ticket, ticket_detalle,
+ * pago_ticket, devolucion, movimiento_caja y cierre_dia.
+ * Upsert por uuid (on_conflict=uuid): reintentar tras un
+ * corte de red nunca duplica. Devuelve cuántos registros
+ * subieron. Si algo falla lanza excepción y lo no marcado
+ * sigue pendiente para el próximo intento.
+ */
+private suspend fun subirVentas(
+    db: AppDatabase, url: String, llave: String,
+    config: Configuracion
+): Int {
+    val ahora = System.currentTimeMillis()
+    val origenDefecto = config.nombreCaja.trim().ifBlank {
+        if (config.esTabletAdmin) "Admin" else "Caja sin nombre"
+    }
+    var subidos = 0
+
+    // Nombre de usuario como foto (Usuario sube en fase 3).
+    val nombresUsuario = mutableMapOf<Long, String>()
+    suspend fun nombreUsuario(id: Long?): String {
+        if (id == null) return ""
+        return nombresUsuario.getOrPut(id) {
+            db.usuarioDao().porId(id)?.nombre ?: ""
+        }
+    }
+
+    // Uuid del ticket padre; lo fija si aún no tenía (p. ej.
+    // historial anterior a la fase 2a).
+    suspend fun uuidDeTicket(ticketId: Long): String? {
+        val ticket = db.ticketDao().porId(ticketId) ?: return null
+        if (ticket.uuid.isNotBlank()) return ticket.uuid
+        val nuevo = UUID.randomUUID().toString()
+        db.ticketDao().fijarUuid(
+            ticketId, nuevo,
+            ticket.origenTablet.ifBlank { origenDefecto }
+        )
+        return nuevo
+    }
+
+    // ----- Tickets -----
+    val tickets = db.ticketDao().pendientesSubir()
+    if (tickets.isNotEmpty()) {
+        val cuerpo = JSONArray()
+        val sellados = tickets.map { t ->
+            val uuid = t.uuid.ifBlank { UUID.randomUUID().toString() }
+            val origen = t.origenTablet.ifBlank { origenDefecto }
+            val actualizado = if (t.actualizadoEn > 0)
+                t.actualizadoEn else ahora
+            cuerpo.put(JSONObject().apply {
+                put("uuid", uuid)
+                put("folio_local", t.id)
+                put("origen_tablet", origen)
+                put("fecha_hora_creacion", iso(t.fechaHoraCreacion))
+                put("fecha_dia", t.fechaDia)
+                put("cliente", t.cliente)
+                put("creado_por_id_local", t.creadoPorId)
+                put("creado_por_nombre", nombreUsuario(t.creadoPorId))
+                put("estado", t.estado)
+                put("forma_pago", t.formaPago ?: JSONObject.NULL)
+                put("total_centavos", t.totalCentavos)
+                put("descuento_centavos", t.descuentoCentavos)
+                put("descuento_motivo", t.descuentoMotivo)
+                put("monto_abonado_centavos", t.montoAbonadoCentavos)
+                put(
+                    "fecha_hora_cobro",
+                    t.fechaHoraCobro?.let { iso(it) } ?: JSONObject.NULL
+                )
+                put(
+                    "cobrado_por_id_local",
+                    t.cobradoPorId ?: JSONObject.NULL
+                )
+                put("cobrado_por_nombre", nombreUsuario(t.cobradoPorId))
+                put("monto_devuelto_centavos", t.montoDevueltoCentavos)
+                put("actualizado_en", iso(actualizado))
+            })
+            Triple(t, uuid, origen) to actualizado
+        }
+        subirLote(url, llave, "ticket", cuerpo)
+        sellados.forEach { (datos, actualizado) ->
+            val (t, uuid, origen) = datos
+            db.ticketDao().marcarSubido(
+                t.id, uuid, origen, actualizado, t.actualizadoEn
+            )
+        }
+        subidos += tickets.size
+    }
+
+    // ----- Líneas de ticket -----
+    val lineas = db.ticketDetalleDao().pendientesSubir()
+    if (lineas.isNotEmpty()) {
+        val uuidProducto = db.productoDao().todosAhora()
+            .associate { it.id to it.uuid }
+        val cuerpo = JSONArray()
+        val selladas = mutableListOf<
+            Pair<TicketDetalle, Triple<String, String, Long>>>()
+        for (l in lineas) {
+            val ticketUuid = uuidDeTicket(l.ticketId) ?: continue
+            val uuid = l.uuid.ifBlank { UUID.randomUUID().toString() }
+            val origen = l.origenTablet.ifBlank { origenDefecto }
+            val actualizado = if (l.actualizadoEn > 0)
+                l.actualizadoEn else ahora
+            cuerpo.put(JSONObject().apply {
+                put("uuid", uuid)
+                put("ticket_uuid", ticketUuid)
+                put(
+                    "producto_uuid",
+                    uuidProducto[l.productoId]
+                        ?.takeIf { it.isNotBlank() }
+                        ?: JSONObject.NULL
+                )
+                put("producto_id_local", l.productoId)
+                put("nombre_producto", l.nombreProducto)
+                put("cantidad", l.cantidad)
+                put("unidad", l.unidad)
+                put("precio_unitario_centavos", l.precioUnitarioCentavos)
+                put("subtotal_centavos", l.subtotalCentavos)
+                put("activo", true)
+                put("origen_tablet", origen)
+                put("actualizado_en", iso(actualizado))
+            })
+            selladas.add(l to Triple(uuid, origen, actualizado))
+        }
+        if (selladas.isNotEmpty()) {
+            subirLote(url, llave, "ticket_detalle", cuerpo)
+            // Al editar un POR_COBRAR las líneas se recrean:
+            // las líneas viejas en la nube se apagan (activo =
+            // false), nunca se borran. Si el equipo no deja
+            // PATCH, se sigue: quedan líneas viejas marcadas
+            // para revisar en S7, pero la venta no se atora.
+            val ticketsTocados = selladas.map { it.first.ticketId }
+                .distinct()
+            for (ticketId in ticketsTocados) {
+                val actuales = db.ticketDetalleDao().deTicket(ticketId)
+                if (actuales.any { it.uuid.isBlank() }) continue
+                val ticketUuid = uuidDeTicket(ticketId) ?: continue
+                val lista = actuales.joinToString(",") { it.uuid }
+                try {
+                    peticion(
+                        "$url/rest/v1/ticket_detalle" +
+                            "?ticket_uuid=eq.$ticketUuid" +
+                            "&uuid=not.in.($lista)",
+                        llave, "PATCH",
+                        JSONObject().put("activo", false).toString(),
+                        retornoMinimo = true
+                    )
+                } catch (e: ProtocolException) {
+                    // Sin PATCH en este Android: no atorar la
+                    // subida por el apagado de líneas viejas.
+                }
+            }
+            selladas.forEach { (l, datos) ->
+                db.ticketDetalleDao().marcarSubido(
+                    l.id, datos.first, datos.second,
+                    datos.third, l.actualizadoEn
+                )
+            }
+            subidos += selladas.size
+        }
+    }
+
+    // ----- Pagos y abonos -----
+    val pagos = db.pagoTicketDao().pendientesSubir()
+    if (pagos.isNotEmpty()) {
+        val cuerpo = JSONArray()
+        val sellados = mutableListOf<
+            Pair<PagoTicket, Triple<String, String, Long>>>()
+        for (pago in pagos) {
+            val ticketUuid = uuidDeTicket(pago.ticketId) ?: continue
+            val uuid = pago.uuid.ifBlank {
+                UUID.randomUUID().toString()
+            }
+            val origen = pago.origenTablet.ifBlank { origenDefecto }
+            val actualizado = if (pago.actualizadoEn > 0)
+                pago.actualizadoEn else ahora
+            cuerpo.put(JSONObject().apply {
+                put("uuid", uuid)
+                put("ticket_uuid", ticketUuid)
+                put("monto_centavos", pago.montoCentavos)
+                put("forma_pago", pago.formaPago)
+                put("usuario_id_local", pago.usuarioId)
+                put("usuario_nombre", nombreUsuario(pago.usuarioId))
+                put("fecha_hora", iso(pago.fechaHora))
+                put("fecha_dia", pago.fechaDia)
+                put("es_abono", pago.esAbono)
+                put("origen_tablet", origen)
+                put("actualizado_en", iso(actualizado))
+            })
+            sellados.add(pago to Triple(uuid, origen, actualizado))
+        }
+        if (sellados.isNotEmpty()) {
+            subirLote(url, llave, "pago_ticket", cuerpo)
+            sellados.forEach { (pago, datos) ->
+                db.pagoTicketDao().marcarSubido(
+                    pago.id, datos.first, datos.second,
+                    datos.third, pago.actualizadoEn
+                )
+            }
+            subidos += sellados.size
+        }
+    }
+
+    // ----- Devoluciones -----
+    val devoluciones = db.devolucionDao().pendientesSubir()
+    if (devoluciones.isNotEmpty()) {
+        val cuerpo = JSONArray()
+        val selladas = mutableListOf<
+            Pair<Devolucion, Triple<String, String, Long>>>()
+        for (d in devoluciones) {
+            val ticketUuid = uuidDeTicket(d.ticketId) ?: continue
+            val uuid = d.uuid.ifBlank { UUID.randomUUID().toString() }
+            val origen = d.origenTablet.ifBlank { origenDefecto }
+            val actualizado = if (d.actualizadoEn > 0)
+                d.actualizadoEn else ahora
+            cuerpo.put(JSONObject().apply {
+                put("uuid", uuid)
+                put("ticket_uuid", ticketUuid)
+                put("tipo", d.tipo)
+                put("monto_centavos", d.montoCentavos)
+                put("motivo", d.motivo)
+                put("usuario_id_local", d.usuarioId)
+                put("usuario_nombre", nombreUsuario(d.usuarioId))
+                put("fecha_hora", iso(d.fechaHora))
+                put("detalle_lineas", d.detalleLineas)
+                put("origen_tablet", origen)
+                put("actualizado_en", iso(actualizado))
+            })
+            selladas.add(d to Triple(uuid, origen, actualizado))
+        }
+        if (selladas.isNotEmpty()) {
+            subirLote(url, llave, "devolucion", cuerpo)
+            selladas.forEach { (d, datos) ->
+                db.devolucionDao().marcarSubido(
+                    d.id, datos.first, datos.second,
+                    datos.third, d.actualizadoEn
+                )
+            }
+            subidos += selladas.size
+        }
+    }
+
+    // ----- Movimientos de caja -----
+    val movimientos = db.movimientoCajaDao().pendientesSubir()
+    if (movimientos.isNotEmpty()) {
+        val cuerpo = JSONArray()
+        val sellados = movimientos.map { m ->
+            val uuid = m.uuid.ifBlank { UUID.randomUUID().toString() }
+            val origen = m.origenTablet.ifBlank { origenDefecto }
+            val actualizado = if (m.actualizadoEn > 0)
+                m.actualizadoEn else ahora
+            cuerpo.put(JSONObject().apply {
+                put("uuid", uuid)
+                put("tipo", m.tipo)
+                put("monto_centavos", m.montoCentavos)
+                put("motivo", m.motivo)
+                put("usuario_id_local", m.usuarioId)
+                put("usuario_nombre", nombreUsuario(m.usuarioId))
+                put("fecha_hora", iso(m.fechaHora))
+                put("fecha_dia", m.fechaDia)
+                put("origen_tablet", origen)
+                put("actualizado_en", iso(actualizado))
+            })
+            Triple(m, uuid, origen) to actualizado
+        }
+        subirLote(url, llave, "movimiento_caja", cuerpo)
+        sellados.forEach { (datos, actualizado) ->
+            val (m, uuid, origen) = datos
+            db.movimientoCajaDao().marcarSubido(
+                m.id, uuid, origen, actualizado, m.actualizadoEn
+            )
+        }
+        subidos += movimientos.size
+    }
+
+    // ----- Cierres de día -----
+    val cierres = db.cierreDiaDao().pendientesSubir()
+    if (cierres.isNotEmpty()) {
+        val cuerpo = JSONArray()
+        val sellados = cierres.map { c ->
+            val uuid = c.uuid.ifBlank { UUID.randomUUID().toString() }
+            val origen = c.origenTablet.ifBlank { origenDefecto }
+            val actualizado = if (c.actualizadoEn > 0)
+                c.actualizadoEn else ahora
+            cuerpo.put(JSONObject().apply {
+                put("uuid", uuid)
+                put("fecha_dia", c.fechaDia)
+                put("origen_tablet", origen)
+                put("fondo_centavos", c.fondoCentavos)
+                put("ventas_efectivo_centavos", c.ventasEfectivoCentavos)
+                put("ventas_tarjeta_centavos", c.ventasTarjetaCentavos)
+                put(
+                    "ventas_transferencia_centavos",
+                    c.ventasTransferenciaCentavos
+                )
+                put("abonos_centavos", c.abonosCentavos)
+                put("descuentos_centavos", c.descuentosCentavos)
+                put(
+                    "devoluciones_efectivo_centavos",
+                    c.devolucionesEfectivoCentavos
+                )
+                put("entradas_centavos", c.entradasCentavos)
+                put("retiros_centavos", c.retirosCentavos)
+                put("dinero_en_caja_centavos", c.dineroEnCajaCentavos)
+                put(
+                    "efectivo_real_centavos",
+                    c.efectivoRealCentavos ?: JSONObject.NULL
+                )
+                put(
+                    "diferencia_centavos",
+                    c.diferenciaCentavos ?: JSONObject.NULL
+                )
+                put(
+                    "por_cobrar_pendientes_centavos",
+                    c.porCobrarPendientesCentavos
+                )
+                put("cerrado_por_id_local", c.cerradoPorId)
+                put("cerrado_por_nombre", nombreUsuario(c.cerradoPorId))
+                put("fecha_hora_cierre", iso(c.fechaHoraCierre))
+                put(
+                    "reabierto_por_id_local",
+                    c.reabiertoPorId ?: JSONObject.NULL
+                )
+                put(
+                    "reabierto_por_nombre",
+                    nombreUsuario(c.reabiertoPorId)
+                )
+                put(
+                    "fecha_hora_reapertura",
+                    c.fechaHoraReapertura?.let { iso(it) }
+                        ?: JSONObject.NULL
+                )
+                put("actualizado_en", iso(actualizado))
+            })
+            Triple(c, uuid, origen) to actualizado
+        }
+        subirLote(url, llave, "cierre_dia", cuerpo)
+        sellados.forEach { (datos, actualizado) ->
+            val (c, uuid, origen) = datos
+            db.cierreDiaDao().marcarSubido(
+                c.fechaDia, uuid, origen,
+                actualizado, c.actualizadoEn
+            )
+        }
+        subidos += cierres.size
+    }
+
+    return subidos
+}
+
+private suspend fun contarPendientesVentas(db: AppDatabase): Int =
+    db.ticketDao().contarPendientesSubir() +
+        db.ticketDetalleDao().contarPendientesSubir() +
+        db.pagoTicketDao().contarPendientesSubir() +
+        db.devolucionDao().contarPendientesSubir() +
+        db.movimientoCajaDao().contarPendientesSubir() +
+        db.cierreDiaDao().contarPendientesSubir()
+
+private fun subirLote(
+    url: String, llave: String, tabla: String, cuerpo: JSONArray
+) {
+    if (cuerpo.length() == 0) return
+    peticion(
+        "$url/rest/v1/$tabla?on_conflict=uuid",
+        llave, "POST", cuerpo.toString(), upsert = true
+    )
+}
+
+private fun iso(millis: Long): String =
+    Instant.ofEpochMilli(millis).toString()
+
 // ---------- HTTP ----------
 
 private fun peticion(
@@ -422,7 +885,8 @@ private fun peticion(
     llave: String,
     metodo: String,
     cuerpo: String?,
-    upsert: Boolean = false
+    upsert: Boolean = false,
+    retornoMinimo: Boolean = false
 ): String {
     val conexion = URL(direccion).openConnection() as HttpURLConnection
     try {
@@ -436,6 +900,8 @@ private fun peticion(
             conexion.setRequestProperty(
                 "Prefer", "resolution=merge-duplicates,return=minimal"
             )
+        } else if (retornoMinimo) {
+            conexion.setRequestProperty("Prefer", "return=minimal")
         }
         if (cuerpo != null) {
             conexion.doOutput = true
