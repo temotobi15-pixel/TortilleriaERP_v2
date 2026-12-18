@@ -44,10 +44,12 @@ import java.util.Date
 import java.util.Locale
 
 /*
- * Sincronización (fase 1): catálogo compartido entre tablets.
- * Aquí se pega la anon key de Supabase una vez por tablet.
- * Solo la tablet Admin sube productos/precios; las demás bajan.
- * Vender nunca depende de internet.
+ * Sincronización (fase 1 + 2a): catálogo compartido y subida
+ * de ventas entre tablets. Aquí se pega la anon key de
+ * Supabase una vez por tablet y se pone el nombre de la caja.
+ * Solo la tablet Admin sube productos/precios; las demás
+ * bajan. Todas suben sus ventas. Vender nunca depende de
+ * internet.
  *
  * AUTOMÁTICA: al guardar un producto/categoría en la tablet
  * Admin se sube solo; las demás bajan solas al abrir Ventas,
@@ -64,9 +66,9 @@ fun IndicadorSincronizacion(modifier: Modifier = Modifier) {
     val estado by estadoSincronizacion.collectAsState()
     val (color, texto) = when (estado.tipo) {
         TipoEstadoSync.SINCRONIZADO ->
-            VerdeGarza to "Catálogo sincronizado"
+            VerdeGarza to "Sincronizado"
         TipoEstadoSync.SINCRONIZANDO ->
-            CafeClaro to "Sincronizando catálogo…"
+            CafeClaro to "Sincronizando…"
         TipoEstadoSync.PENDIENTE ->
             RojoError to "Cambio pendiente de subir; " +
                 "se reintenta solo"
@@ -86,8 +88,13 @@ fun IndicadorSincronizacion(modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.width(6.dp))
         Text(
-            texto + if (estado.ultima > 0)
-                " • ${horaTexto(estado.ultima)}" else "",
+            texto +
+                (if (estado.ultima > 0)
+                    " • ${horaTexto(estado.ultima)}" else "") +
+                (if (estado.pendientesVentas > 0)
+                    " • Ventas pendientes: " +
+                        "${estado.pendientesVentas}"
+                else ""),
             fontSize = 13.sp,
             color = CafeClaro
         )
@@ -103,6 +110,7 @@ fun SincronizacionScreen(
     var url by remember { mutableStateOf("") }
     var llave by remember { mutableStateOf("") }
     var esAdmin by remember { mutableStateOf(false) }
+    var nombreCaja by remember { mutableStateOf("") }
     var ultima by remember { mutableStateOf(0L) }
     var mensaje by remember { mutableStateOf<String?>(null) }
     var sincronizando by remember { mutableStateOf(false) }
@@ -112,6 +120,7 @@ fun SincronizacionScreen(
             url = c.supabaseUrl
             llave = c.supabaseAnonKey
             esAdmin = c.esTabletAdmin
+            nombreCaja = c.nombreCaja
             ultima = c.ultimaSincronizacion
         }
     }
@@ -123,7 +132,8 @@ fun SincronizacionScreen(
                     c.copy(
                         supabaseUrl = url.trim(),
                         supabaseAnonKey = llave.trim(),
-                        esTabletAdmin = esAdmin
+                        esTabletAdmin = esAdmin,
+                        nombreCaja = nombreCaja.trim()
                     )
                 )
             }
@@ -144,7 +154,7 @@ fun SincronizacionScreen(
                 .padding(20.dp)
         ) {
             Text(
-                "Catálogo compartido entre tablets",
+                "Catálogo compartido y ventas a la nube",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 color = CafeGarza
@@ -152,9 +162,11 @@ fun SincronizacionScreen(
             Spacer(Modifier.height(6.dp))
             Text(
                 "Todo es automático: al guardar un producto o " +
-                    "categoría en la tablet Admin se sube solo, y " +
-                    "las demás tablets lo bajan solas. Sin internet " +
-                    "se sigue vendiendo con el catálogo local y se " +
+                    "categoría en la tablet Admin se sube solo, las " +
+                    "demás tablets lo bajan solas, y cada venta, " +
+                    "abono, devolución y movimiento de caja se sube " +
+                    "solo desde la tablet donde se hizo. Sin " +
+                    "internet se sigue vendiendo con lo local y se " +
                     "sincroniza al volver la conexión.",
                 fontSize = 15.sp,
                 color = CafeClaro
@@ -180,6 +192,22 @@ fun SincronizacionScreen(
                 "La llave se saca en Supabase > Project Settings > " +
                     "API Keys > anon public. Se pega una vez en cada " +
                     "tablet y no se comparte fuera del negocio.",
+                fontSize = 13.sp,
+                color = CafeClaro
+            )
+            Spacer(Modifier.height(18.dp))
+
+            OutlinedTextField(
+                value = nombreCaja,
+                onValueChange = { nombreCaja = it },
+                label = { Text("Nombre de esta caja") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                "Ej.: Caja 1, Mostrador, Admin. Así se sabe de " +
+                    "qué tablet salió cada venta en la nube. Pon " +
+                    "un nombre distinto en cada tablet.",
                 fontSize = 13.sp,
                 color = CafeClaro
             )

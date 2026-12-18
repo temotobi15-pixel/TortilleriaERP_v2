@@ -40,6 +40,7 @@ import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.MovimientoCaja
 import com.garza.tortilleriaerp.data.ResumenDia
 import com.garza.tortilleriaerp.data.TipoMovimiento
+import com.garza.tortilleriaerp.data.programarSubidaVentas
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.VentaPorUsuario
 import com.garza.tortilleriaerp.data.resumenDelDia
@@ -49,6 +50,7 @@ import com.garza.tortilleriaerp.util.pesos
 import com.garza.tortilleriaerp.util.rangoDelDia
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 /*
  * Menú de Ventas 5c — Entrada / Retiro de caja y Terminar turno
@@ -192,9 +194,15 @@ fun CajaScreen(
                                         motivo = motivo.trim(),
                                         usuarioId = usuario.id,
                                         fechaHora = System.currentTimeMillis(),
-                                        fechaDia = hoyFechaDia()
+                                        fechaDia = hoyFechaDia(),
+                                        uuid = UUID.randomUUID().toString(),
+                                        actualizadoEn =
+                                            System.currentTimeMillis(),
+                                        pendienteSubir = true
                                     )
                                 )
+                                // Subida automática (2a).
+                                programarSubidaVentas(db)
                                 guardando = false
                                 mensaje = "Registrado: " +
                                     when (tipo) {

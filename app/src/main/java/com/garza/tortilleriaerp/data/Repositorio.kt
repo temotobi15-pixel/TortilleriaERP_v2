@@ -5,6 +5,7 @@ import com.garza.tortilleriaerp.util.fechaDiaDe
 import com.garza.tortilleriaerp.util.hoyFechaDia
 import com.garza.tortilleriaerp.util.rangoDelDia
 import com.garza.tortilleriaerp.util.subtotalCentavos
+import java.util.UUID
 
 // ---------- Ticket en curso (todavía no guardado) ----------
 
@@ -58,8 +59,13 @@ suspend fun guardarTicket(
     usuarioId: Long
 ): Long {
     val ahora = System.currentTimeMillis()
-    return db.withTransaction {
+    val folio = db.withTransaction {
         val existente = borrador.ticketId?.let { db.ticketDao().porId(it) }
+        // Nombre de caja para la nube (fase 2a); si aún no se
+        // pone en Sincronización, la subida lo sella después.
+        val origen = existente?.origenTablet?.takeIf { it.isNotBlank() }
+            ?: db.configuracionDao().obtener()?.nombreCaja?.trim()
+                ?.takeIf { it.isNotBlank() } ?: ""
         val abonadoPrevio = existente?.montoAbonadoCentavos ?: 0
         val esCobrado = estado == EstadoTicket.COBRADO
         val pagosPrevios = existente?.let {
@@ -89,7 +95,15 @@ suspend fun guardarTicket(
                 else existente?.fechaHoraCobro,
             cobradoPorId = if (esCobrado) usuarioId
                 else existente?.cobradoPorId,
-            montoDevueltoCentavos = existente?.montoDevueltoCentavos ?: 0
+            montoDevueltoCentavos = existente?.montoDevueltoCentavos ?: 0,
+            // Fase 2a: nace con uuid y pendiente de subir; al
+            // editar/cobrar vuelve a pendiente para que el
+            // cambio viaje (upsert por uuid, no duplica).
+            uuid = existente?.uuid?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString(),
+            actualizadoEn = ahora,
+            pendienteSubir = true,
+            origenTablet = origen
         )
         val ticketId = if (existente == null) {
             db.ticketDao().insertar(ticket)
@@ -109,7 +123,11 @@ suspend fun guardarTicket(
                         usuarioId = usuarioId,
                         fechaHora = ahora,
                         fechaDia = hoyFechaDia(),
-                        esAbono = abonadoPrevio > 0
+                        esAbono = abonadoPrevio > 0,
+                        uuid = UUID.randomUUID().toString(),
+                        actualizadoEn = ahora,
+                        pendienteSubir = true,
+                        origenTablet = origen
                     )
                 )
             }
@@ -123,12 +141,20 @@ suspend fun guardarTicket(
                     cantidad = linea.cantidad,
                     unidad = linea.unidad,
                     precioUnitarioCentavos = linea.precioUnitarioCentavos,
-                    subtotalCentavos = linea.subtotalCentavos
+                    subtotalCentavos = linea.subtotalCentavos,
+                    uuid = UUID.randomUUID().toString(),
+                    actualizadoEn = ahora,
+                    pendienteSubir = true,
+                    origenTablet = origen
                 )
             }
         )
         ticketId
     }
+    // Subida automática en segundo plano (fase 2a): nunca
+    // bloquea vender/cobrar; sin red queda pendiente.
+    programarSubidaVentas(db)
+    return folio
 }
 
 // Carga un ticket guardado como borrador para seguir editándolo o cobrarlo.
@@ -167,7 +193,7 @@ suspend fun registrarAbono(
     usuarioId: Long
 ): Long {
     if (montoCentavos <= 0) return -1
-    return db.withTransaction {
+    val saldoFinal = db.withTransaction {
         val ticket = db.ticketDao().porId(ticketId)
             ?: return@withTransaction -1L
         if (ticket.estado != EstadoTicket.POR_COBRAR) {
@@ -186,7 +212,11 @@ suspend fun registrarAbono(
                 usuarioId = usuarioId,
                 fechaHora = ahora,
                 fechaDia = hoyFechaDia(),
-                esAbono = true
+                esAbono = true,
+                uuid = UUID.randomUUID().toString(),
+                actualizadoEn = ahora,
+                pendienteSubir = true,
+                origenTablet = ticket.origenTablet
             )
         )
         val nuevoAbonado = ticket.montoAbonadoCentavos + monto
@@ -204,11 +234,18 @@ suspend fun registrarAbono(
                 fechaHoraCobro = if (quedaCobrado) ahora
                     else ticket.fechaHoraCobro,
                 cobradoPorId = if (quedaCobrado) usuarioId
-                    else ticket.cobradoPorId
+                    else ticket.cobradoPorId,
+                // El ticket cambió: vuelve a pendiente (2a).
+                uuid = ticket.uuid.takeIf { it.isNotBlank() }
+                    ?: UUID.randomUUID().toString(),
+                actualizadoEn = ahora,
+                pendienteSubir = true
             )
         )
         nuevoSaldo.coerceAtLeast(0)
     }
+    if (saldoFinal >= 0) programarSubidaVentas(db)
+    return saldoFinal
 }
 
 // ---------- Resumen del día (caja, turno, administración, cierre) ----------

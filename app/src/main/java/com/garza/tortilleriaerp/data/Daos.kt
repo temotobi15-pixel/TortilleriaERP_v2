@@ -164,6 +164,36 @@ interface TicketDao {
 
     @Query("SELECT COUNT(*) FROM Ticket WHERE estado = 'POR_COBRAR'")
     suspend fun contarPorCobrar(): Int
+
+    // Sync fase 2a: pendientes de subir a Supabase.
+    @Query(
+        "SELECT * FROM Ticket WHERE pendienteSubir = 1 " +
+            "ORDER BY fechaHoraCreacion LIMIT 200"
+    )
+    suspend fun pendientesSubir(): List<Ticket>
+
+    @Query("SELECT COUNT(*) FROM Ticket WHERE pendienteSubir = 1")
+    suspend fun contarPendientesSubir(): Int
+
+    // Marca subido solo si nadie lo editó mientras subía
+    // (actualizadoEn igual al enviado); si cambió, sigue
+    // pendiente y se reintenta con el dato nuevo.
+    @Query(
+        "UPDATE Ticket SET pendienteSubir = 0, uuid = :uuid, " +
+            "origenTablet = :origen, " +
+            "actualizadoEn = :actualizadoEnNuevo " +
+            "WHERE id = :id AND actualizadoEn = :actualizadoEnAnterior"
+    )
+    suspend fun marcarSubido(
+        id: Long, uuid: String, origen: String,
+        actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
+    )
+
+    @Query(
+        "UPDATE Ticket SET uuid = :uuid, origenTablet = :origen " +
+            "WHERE id = :id AND uuid = ''"
+    )
+    suspend fun fijarUuid(id: Long, uuid: String, origen: String)
 }
 
 data class VentaPorUsuario(
@@ -182,6 +212,27 @@ interface TicketDetalleDao {
 
     @Query("SELECT * FROM TicketDetalle WHERE ticketId = :ticketId ORDER BY id")
     suspend fun deTicket(ticketId: Long): List<TicketDetalle>
+
+    // Sync fase 2a.
+    @Query(
+        "SELECT * FROM TicketDetalle WHERE pendienteSubir = 1 " +
+            "ORDER BY ticketId, id LIMIT 500"
+    )
+    suspend fun pendientesSubir(): List<TicketDetalle>
+
+    @Query("SELECT COUNT(*) FROM TicketDetalle WHERE pendienteSubir = 1")
+    suspend fun contarPendientesSubir(): Int
+
+    @Query(
+        "UPDATE TicketDetalle SET pendienteSubir = 0, " +
+            "uuid = :uuid, origenTablet = :origen, " +
+            "actualizadoEn = :actualizadoEnNuevo " +
+            "WHERE id = :id AND actualizadoEn = :actualizadoEnAnterior"
+    )
+    suspend fun marcarSubido(
+        id: Long, uuid: String, origen: String,
+        actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
+    )
 }
 
 @Dao
@@ -207,6 +258,27 @@ interface DevolucionDao {
             "WHERE fechaHora BETWEEN :desde AND :hasta"
     )
     suspend fun sumaEntre(desde: Long, hasta: Long): Long
+
+    // Sync fase 2a.
+    @Query(
+        "SELECT * FROM Devolucion WHERE pendienteSubir = 1 " +
+            "ORDER BY fechaHora LIMIT 200"
+    )
+    suspend fun pendientesSubir(): List<Devolucion>
+
+    @Query("SELECT COUNT(*) FROM Devolucion WHERE pendienteSubir = 1")
+    suspend fun contarPendientesSubir(): Int
+
+    @Query(
+        "UPDATE Devolucion SET pendienteSubir = 0, " +
+            "uuid = :uuid, origenTablet = :origen, " +
+            "actualizadoEn = :actualizadoEnNuevo " +
+            "WHERE id = :id AND actualizadoEn = :actualizadoEnAnterior"
+    )
+    suspend fun marcarSubido(
+        id: Long, uuid: String, origen: String,
+        actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
+    )
 }
 
 @Dao
@@ -240,6 +312,27 @@ interface PagoTicketDao {
     suspend fun pagosPorUsuarioEntre(
         desde: Long, hasta: Long
     ): List<VentaPorUsuario>
+
+    // Sync fase 2a.
+    @Query(
+        "SELECT * FROM PagoTicket WHERE pendienteSubir = 1 " +
+            "ORDER BY fechaHora LIMIT 500"
+    )
+    suspend fun pendientesSubir(): List<PagoTicket>
+
+    @Query("SELECT COUNT(*) FROM PagoTicket WHERE pendienteSubir = 1")
+    suspend fun contarPendientesSubir(): Int
+
+    @Query(
+        "UPDATE PagoTicket SET pendienteSubir = 0, " +
+            "uuid = :uuid, origenTablet = :origen, " +
+            "actualizadoEn = :actualizadoEnNuevo " +
+            "WHERE id = :id AND actualizadoEn = :actualizadoEnAnterior"
+    )
+    suspend fun marcarSubido(
+        id: Long, uuid: String, origen: String,
+        actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
+    )
 }
 
 @Dao
@@ -258,6 +351,29 @@ interface MovimientoCajaDao {
             "WHERE fechaDia = :fechaDia AND tipo = :tipo"
     )
     suspend fun sumaPorTipo(fechaDia: String, tipo: String): Long
+
+    // Sync fase 2a.
+    @Query(
+        "SELECT * FROM MovimientoCaja WHERE pendienteSubir = 1 " +
+            "ORDER BY fechaHora LIMIT 200"
+    )
+    suspend fun pendientesSubir(): List<MovimientoCaja>
+
+    @Query(
+        "SELECT COUNT(*) FROM MovimientoCaja WHERE pendienteSubir = 1"
+    )
+    suspend fun contarPendientesSubir(): Int
+
+    @Query(
+        "UPDATE MovimientoCaja SET pendienteSubir = 0, " +
+            "uuid = :uuid, origenTablet = :origen, " +
+            "actualizadoEn = :actualizadoEnNuevo " +
+            "WHERE id = :id AND actualizadoEn = :actualizadoEnAnterior"
+    )
+    suspend fun marcarSubido(
+        id: Long, uuid: String, origen: String,
+        actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
+    )
 }
 
 @Dao
@@ -288,4 +404,26 @@ interface CierreDiaDao {
 
     @Update
     suspend fun actualizar(cierre: CierreDia)
+
+    // Sync fase 2a.
+    @Query(
+        "SELECT * FROM CierreDia WHERE pendienteSubir = 1 " +
+            "ORDER BY fechaDia LIMIT 100"
+    )
+    suspend fun pendientesSubir(): List<CierreDia>
+
+    @Query("SELECT COUNT(*) FROM CierreDia WHERE pendienteSubir = 1")
+    suspend fun contarPendientesSubir(): Int
+
+    @Query(
+        "UPDATE CierreDia SET pendienteSubir = 0, " +
+            "uuid = :uuid, origenTablet = :origen, " +
+            "actualizadoEn = :actualizadoEnNuevo " +
+            "WHERE fechaDia = :fechaDia " +
+            "AND actualizadoEn = :actualizadoEnAnterior"
+    )
+    suspend fun marcarSubido(
+        fechaDia: String, uuid: String, origen: String,
+        actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
+    )
 }

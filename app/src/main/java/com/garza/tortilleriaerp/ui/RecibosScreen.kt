@@ -50,6 +50,7 @@ import com.garza.tortilleriaerp.data.PagoTicket
 import com.garza.tortilleriaerp.data.Ticket
 import com.garza.tortilleriaerp.data.TicketDetalle
 import com.garza.tortilleriaerp.data.Usuario
+import com.garza.tortilleriaerp.data.programarSubidaVentas
 import com.garza.tortilleriaerp.data.registrarAbono
 import com.garza.tortilleriaerp.data.saldoCentavos
 import com.garza.tortilleriaerp.data.textoFormaPago
@@ -61,6 +62,7 @@ import com.garza.tortilleriaerp.util.rangoDelDia
 import com.garza.tortilleriaerp.util.subtotalCentavos
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 /*
  * Menú de Ventas 5c — Recibos (ficha en 18-fichas-pantallas-pendientes.txt).
@@ -276,16 +278,26 @@ private fun DetalleRecibo(
                         motivo = motivo.trim(),
                         usuarioId = usuario.id,
                         fechaHora = System.currentTimeMillis(),
-                        detalleLineas = detalleTexto
+                        detalleLineas = detalleTexto,
+                        uuid = UUID.randomUUID().toString(),
+                        actualizadoEn = System.currentTimeMillis(),
+                        pendienteSubir = true,
+                        origenTablet = ticket.origenTablet
                     )
                 )
                 db.ticketDao().actualizar(
                     ticket.copy(
                         estado = nuevoEstado,
-                        montoDevueltoCentavos = nuevoDevuelto
+                        montoDevueltoCentavos = nuevoDevuelto,
+                        uuid = ticket.uuid.takeIf { it.isNotBlank() }
+                            ?: UUID.randomUUID().toString(),
+                        actualizadoEn = System.currentTimeMillis(),
+                        pendienteSubir = true
                     )
                 )
             }
+            // Subida automática (fase 2a), sin bloquear.
+            programarSubidaVentas(db)
             procesando = false
             motivo = ""
             cantidades.clear()

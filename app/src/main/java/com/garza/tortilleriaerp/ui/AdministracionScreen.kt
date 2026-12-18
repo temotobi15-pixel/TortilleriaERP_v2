@@ -47,6 +47,7 @@ import com.garza.tortilleriaerp.data.TicketBorrador
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.VentaPorUsuario
 import com.garza.tortilleriaerp.data.cargarBorrador
+import com.garza.tortilleriaerp.data.programarSubidaVentas
 import com.garza.tortilleriaerp.data.registrarAbono
 import com.garza.tortilleriaerp.data.resumenDelDia
 import com.garza.tortilleriaerp.data.saldoCentavos
@@ -59,6 +60,7 @@ import com.garza.tortilleriaerp.util.pesos
 import com.garza.tortilleriaerp.util.rangoDelDia
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 /*
  * Pantalla 7 — Administración (ficha en 18-fichas-pantallas-pendientes.txt),
@@ -449,7 +451,18 @@ fun AdministracionScreen(
                             cerradoPorId = usuario.id,
                             fechaHoraCierre = System.currentTimeMillis(),
                             reabiertoPorId = null,
-                            fechaHoraReapertura = null
+                            fechaHoraReapertura = null,
+                            // Fase 2a: si el día se reabrió y se
+                            // vuelve a cerrar, conserva su uuid.
+                            uuid = db.cierreDiaDao()
+                                .porDia(hoyFechaDia())?.uuid
+                                ?.takeIf { it.isNotBlank() }
+                                ?: UUID.randomUUID().toString(),
+                            actualizadoEn = System.currentTimeMillis(),
+                            pendienteSubir = true,
+                            origenTablet = db.cierreDiaDao()
+                                .porDia(hoyFechaDia())?.origenTablet
+                                ?: ""
                         )
                         // Si el día se reabrió antes, se actualiza el registro.
                         if (db.cierreDiaDao().porDia(hoyFechaDia()) == null) {
@@ -457,6 +470,7 @@ fun AdministracionScreen(
                         } else {
                             db.cierreDiaDao().actualizar(cierre)
                         }
+                        programarSubidaVentas(db)
                         procesando = false
                         recargar()
                     }
@@ -490,9 +504,16 @@ fun AdministracionScreen(
                             cierreHoy!!.copy(
                                 reabiertoPorId = usuario.id,
                                 fechaHoraReapertura =
-                                    System.currentTimeMillis()
+                                    System.currentTimeMillis(),
+                                uuid = cierreHoy!!.uuid
+                                    .takeIf { it.isNotBlank() }
+                                    ?: UUID.randomUUID().toString(),
+                                actualizadoEn =
+                                    System.currentTimeMillis(),
+                                pendienteSubir = true
                             )
                         )
+                        programarSubidaVentas(db)
                         procesando = false
                         recargar()
                     }
