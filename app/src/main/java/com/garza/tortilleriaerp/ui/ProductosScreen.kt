@@ -10,9 +10,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,9 +23,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -31,6 +35,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -76,6 +82,14 @@ import kotlinx.coroutines.withContext
  * Pantalla 4 — Alta productos (ficha en 18-fichas-pantallas-pendientes.txt).
  * Lista + formulario: nombre, categoría, variante, precio, unidad
  * KG/PIEZA, foto opcional, activo. Nada se borra: se desactiva.
+ *
+ * Acomodo estilo Loyverse (2026-12-18): en horizontal (tablet)
+ * dos paneles — menú izquierdo (Artículos / Categorías y la lista
+ * de categorías para filtrar) y lista derecha desplazable con los
+ * productos y su precio, botón + verde para nuevo. Antes las
+ * categorías iban arriba y en horizontal los productos quedaban
+ * fuera de la pantalla. En vertical va apilado pero todo
+ * desplazable: la lista de productos siempre se alcanza.
  */
 @Composable
 fun ProductosScreen(
@@ -100,160 +114,346 @@ fun ProductosScreen(
     var creandoCategoria by remember { mutableStateOf(false) }
     var editandoCategoria by remember { mutableStateOf<String?>(null) }
     var mensaje by remember { mutableStateOf<String?>(null) }
+    // Sección del menú izquierdo: "Artículos" o "Categorías".
+    var seccion by remember { mutableStateOf("Artículos") }
+    // Categoría que filtra los artículos; null = todos.
+    var categoriaFiltro by remember { mutableStateOf<String?>(null) }
     val contextoProductos = LocalContext.current
     LaunchedEffect(Unit) {
         iniciarVigilanciaRed(contextoProductos, db)
     }
 
+    val productosVisibles = if (categoriaFiltro == null) productos
+    else productos.filter {
+        it.categoria.equals(categoriaFiltro, ignoreCase = true)
+    }
+
+    // Lista derecha: artículos filtrados o categorías, siempre
+    // desplazable ocupando todo el alto disponible, con el
+    // botón + verde abajo a la derecha como en Loyverse.
+    @Composable
+    fun PanelLista(modifier: Modifier) {
+        Box(modifier = modifier) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        if (seccion == "Categorías") "Categorías"
+                        else categoriaFiltro ?: "Todos los artículos",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CafeGarza
+                    )
+                    IndicadorSincronizacion()
+                }
+                if (mensaje != null) {
+                    Text(
+                        mensaje!!,
+                        color = VerdeOscuro,
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+                if (seccion == "Categorías") {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(categorias, key = { it.lowercase() }) { nombreCat ->
+                            val cuantos = productos.count {
+                                it.categoria.equals(nombreCat, ignoreCase = true)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { editandoCategoria = nombreCat }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .background(
+                                            colorDeCategoria(
+                                                coloresCategoria[
+                                                    nombreCat.lowercase()
+                                                ] ?: ColorCategoria.GRIS
+                                            ),
+                                            CircleShape
+                                        )
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        nombreCat,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CafeGarza
+                                    )
+                                    Text(
+                                        if (cuantos == 1) "1 artículo"
+                                        else "$cuantos artículos",
+                                        fontSize = 13.sp,
+                                        color = CafeClaro
+                                    )
+                                }
+                                Text("Editar", color = VerdeOscuro)
+                            }
+                            HorizontalDivider(color = Color(0xFFEEEEEE))
+                        }
+                    }
+                } else {
+                    if (productosVisibles.isEmpty()) {
+                        Text(
+                            if (productos.isEmpty())
+                                "Todavía no hay productos. Toca + para crear el primero."
+                            else "No hay artículos en esta categoría.",
+                            color = CafeClaro,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                    LazyColumn(modifier = Modifier.weight(1f)) {
+                        items(productosVisibles, key = { it.id }) { producto ->
+                            FilaProducto(producto) { editando = producto }
+                            HorizontalDivider(color = Color(0xFFEEEEEE))
+                        }
+                    }
+                }
+            }
+            FloatingActionButton(
+                onClick = {
+                    if (seccion == "Categorías") creandoCategoria = true
+                    else creandoNuevo = true
+                },
+                containerColor = VerdeGarza,
+                contentColor = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+            ) {
+                Text("+", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    // Opción del menú izquierdo (Artículos / Categorías).
+    @Composable
+    fun OpcionMenu(nombre: String) {
+        val elegida = seccion == nombre
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (elegida) Color(0xFFE8F5E9) else Color.Transparent
+                )
+                .clickable { seccion = nombre }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                nombre,
+                fontSize = 17.sp,
+                fontWeight = if (elegida) FontWeight.Bold
+                else FontWeight.Normal,
+                color = if (elegida) VerdeOscuro else CafeGarza
+            )
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         EncabezadoGarza(titulo = "Productos", onVolver = onVolver)
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp)
-        ) {
-            BotonGrande(
-                texto = "+ Nuevo producto",
-                onClick = { creandoNuevo = true },
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = { creandoCategoria = true },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("+ Nueva categoría")
-            }
-            if (mensaje != null) {
-                Spacer(Modifier.height(8.dp))
-                Text(mensaje!!, color = VerdeOscuro)
-            }
-            Spacer(Modifier.height(8.dp))
-            // Estado de la subida automática (tablet Admin).
-            IndicadorSincronizacion()
-            Spacer(Modifier.height(14.dp))
-
-            // Categorías estilo Loyverse (arreglo 8): círculo de
-            // color, nombre y cuántos artículos tiene. Tocar una
-            // la edita (nombre y color).
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    "Categorías",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = CafeGarza
-                )
-                OutlinedButton(onClick = { creandoCategoria = true }) {
-                    Text("+")
-                }
-            }
-            LazyColumn(
-                modifier = Modifier.heightIn(max = 240.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                items(categorias, key = { it.lowercase() }) { nombreCat ->
-                    val cuantos = productos.count {
-                        it.categoria.equals(nombreCat, ignoreCase = true)
-                    }
-                    Row(
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            if (maxWidth > maxHeight) {
+                // HORIZONTAL (tablet): dos paneles como Loyverse.
+                Row(modifier = Modifier.fillMaxSize()) {
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { editandoCategoria = nombreCat }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .width(260.dp)
+                            .fillMaxHeight()
+                            .background(Color(0xFFFAF3E3))
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .background(
-                                    colorDeCategoria(
-                                        coloresCategoria[
-                                            nombreCat.lowercase()
-                                        ] ?: ColorCategoria.GRIS
-                                    ),
-                                    CircleShape
-                                )
+                        OpcionMenu("Artículos")
+                        OpcionMenu("Categorías")
+                        HorizontalDivider(color = Color(0xFFE0D5C1))
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Filtrar por categoría",
+                            fontSize = 13.sp,
+                            color = CafeClaro,
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         )
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                nombreCat,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = CafeGarza
-                            )
-                            Text(
-                                if (cuantos == 1) "1 artículo"
-                                else "$cuantos artículos",
-                                fontSize = 13.sp,
-                                color = CafeClaro
-                            )
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                "Artículos",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color = CafeGarza
-            )
-            Spacer(Modifier.height(8.dp))
-
-            if (productos.isEmpty()) {
-                Text("Todavía no hay productos.", color = CafeClaro)
-            }
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(productos, key = { it.id }) { producto ->
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { editando = producto },
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (producto.activo)
-                                Color.White else Color(0xFFEEEEEE)
-                        ),
-                        elevation = CardDefaults.cardElevation(2.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FotoProducto(producto, tamano = 56)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    producto.nombre,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = CafeGarza
-                                )
-                                Text(
-                                    "${producto.categoria} • ${producto.variante}" +
-                                        if (producto.activo) "" else " • DESACTIVADO",
-                                    fontSize = 13.sp,
-                                    color = CafeClaro
-                                )
+                        Spacer(Modifier.height(4.dp))
+                        // Categorías desplazables: tocar filtra
+                        // los artículos; ✎ edita nombre y color.
+                        LazyColumn(modifier = Modifier.weight(1f)) {
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            if (categoriaFiltro == null)
+                                                Color(0xFFE8F5E9)
+                                            else Color.Transparent
+                                        )
+                                        .clickable {
+                                            categoriaFiltro = null
+                                            seccion = "Artículos"
+                                        }
+                                        .padding(
+                                            horizontal = 16.dp, vertical = 10.dp
+                                        ),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Todos",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CafeGarza
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "${productos.size}",
+                                        fontSize = 13.sp,
+                                        color = CafeClaro
+                                    )
+                                }
                             }
-                            Text(
-                                pesos(producto.precioCentavos) +
-                                    if (producto.unidad == Unidad.KG) " /kg"
-                                    else " /pieza",
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = VerdeOscuro
-                            )
+                            items(
+                                categorias,
+                                key = { it.lowercase() }
+                            ) { nombreCat ->
+                                val cuantos = productos.count {
+                                    it.categoria.equals(
+                                        nombreCat, ignoreCase = true
+                                    )
+                                }
+                                val elegida = categoriaFiltro?.equals(
+                                    nombreCat, ignoreCase = true
+                                ) == true
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            if (elegida) Color(0xFFE8F5E9)
+                                            else Color.Transparent
+                                        )
+                                        .clickable {
+                                            categoriaFiltro = nombreCat
+                                            seccion = "Artículos"
+                                        }
+                                        .padding(
+                                            horizontal = 16.dp, vertical = 8.dp
+                                        ),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .background(
+                                                colorDeCategoria(
+                                                    coloresCategoria[
+                                                        nombreCat.lowercase()
+                                                    ] ?: ColorCategoria.GRIS
+                                                ),
+                                                CircleShape
+                                            )
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            nombreCat,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = CafeGarza
+                                        )
+                                        Text(
+                                            if (cuantos == 1) "1 artículo"
+                                            else "$cuantos artículos",
+                                            fontSize = 12.sp,
+                                            color = CafeClaro
+                                        )
+                                    }
+                                    Text(
+                                        "✎",
+                                        fontSize = 18.sp,
+                                        color = VerdeOscuro,
+                                        modifier = Modifier
+                                            .clickable {
+                                                editandoCategoria = nombreCat
+                                            }
+                                            .padding(6.dp)
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { creandoCategoria = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp)
+                        ) {
+                            Text("+ Nueva categoría")
                         }
                     }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(Color(0xFFE0D5C1))
+                    )
+                    PanelLista(modifier = Modifier.weight(1f).fillMaxHeight())
+                }
+            } else {
+                // VERTICAL (celular): apilado, pero la lista de
+                // productos siempre se alcanza y se desplaza.
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            OpcionMenu("Artículos")
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                            OpcionMenu("Categorías")
+                        }
+                    }
+                    if (seccion == "Artículos") {
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            item {
+                                ChipCategoria(
+                                    nombre = "Todos",
+                                    elegida = categoriaFiltro == null,
+                                    color = ColorCategoria.GRIS
+                                ) { categoriaFiltro = null }
+                            }
+                            items(
+                                categorias,
+                                key = { it.lowercase() }
+                            ) { nombreCat ->
+                                ChipCategoria(
+                                    nombre = nombreCat,
+                                    elegida = categoriaFiltro?.equals(
+                                        nombreCat, ignoreCase = true
+                                    ) == true,
+                                    color = coloresCategoria[
+                                        nombreCat.lowercase()
+                                    ] ?: ColorCategoria.GRIS
+                                ) { categoriaFiltro = nombreCat }
+                            }
+                        }
+                    }
+                    PanelLista(modifier = Modifier.weight(1f).fillMaxWidth())
                 }
             }
         }
@@ -304,6 +504,85 @@ fun ProductosScreen(
                 editandoCategoria = null
                 mensaje = "Categoría \"$nombre\" guardada."
             }
+        )
+    }
+}
+
+// Fila de producto: foto, nombre, categoría • variante y
+// precio a la derecha. Tocar edita.
+@Composable
+private fun FilaProducto(producto: Producto, onEditar: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onEditar() }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FotoProducto(producto, tamano = 48)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                producto.nombre,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = CafeGarza
+            )
+            Text(
+                "${producto.categoria} • ${producto.variante}" +
+                    if (producto.activo) "" else " • DESACTIVADO",
+                fontSize = 13.sp,
+                color = CafeClaro
+            )
+        }
+        Text(
+            pesos(producto.precioCentavos) +
+                if (producto.unidad == Unidad.KG) " /kg"
+                else " /pieza",
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            color = VerdeOscuro
+        )
+    }
+}
+
+// Lista derecha
+
+// Chip de categoría para la vista vertical.
+@Composable
+private fun ChipCategoria(
+    nombre: String,
+    elegida: Boolean,
+    color: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .background(
+                if (elegida) Color(0xFFE8F5E9) else Color.White,
+                RoundedCornerShape(50)
+            )
+            .border(
+                width = 1.dp,
+                color = if (elegida) VerdeGarza else CafeClaro,
+                shape = RoundedCornerShape(50)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(14.dp)
+                .background(colorDeCategoria(color), CircleShape)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            nombre,
+            fontSize = 14.sp,
+            fontWeight = if (elegida) FontWeight.Bold
+            else FontWeight.Normal,
+            color = CafeGarza
         )
     }
 }

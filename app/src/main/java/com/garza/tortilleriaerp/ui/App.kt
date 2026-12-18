@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.garza.tortilleriaerp.data.AppDatabase
+import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.TicketBorrador
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.sembrarSiHaceFalta
@@ -31,13 +32,15 @@ import kotlinx.coroutines.launch
  *
  * VENTAS v1 COMPLETA: Login, Inicio, Ventas, Cobrar, Productos,
  * Recibos, Caja, Turno, Administración y Diseño del ticket con
- * impresión térmica Bluetooth de 58 mm.
- * Empleados y Producción se agregan el próximo año.
+ * impresión térmica Bluetooth de 58 mm. Usuarios se agregó el
+ * 2026-12-18 (solo Admin; usuarios locales por tablet, la
+ * sincronización de usuarios es la fase 3). Producción se
+ * agrega el próximo año.
  */
 enum class Pantalla {
     LOGIN, INICIO, VENTAS, COBRAR, PRODUCTOS,
     RECIBOS, CAJA, TURNO, ADMINISTRACION, DISENO_TICKET,
-    SINCRONIZACION
+    SINCRONIZACION, USUARIOS
 }
 
 @Composable
@@ -174,6 +177,14 @@ fun GarzaApp(db: AppDatabase) {
                 onVolver = { pantalla = Pantalla.INICIO }
             )
         }
+        pantalla == Pantalla.USUARIOS && usuario.rol == Rol.ADMIN -> {
+            BackHandler { pantalla = Pantalla.INICIO }
+            UsuariosScreen(
+                db = db,
+                usuarioActual = usuario,
+                onVolver = { pantalla = Pantalla.INICIO }
+            )
+        }
         pantalla == Pantalla.DISENO_TICKET -> {
             BackHandler { pantalla = Pantalla.INICIO }
             DisenoTicketScreen(
@@ -189,6 +200,7 @@ fun GarzaApp(db: AppDatabase) {
                 onAdministracion = { pantalla = Pantalla.ADMINISTRACION },
                 onDisenoTicket = { pantalla = Pantalla.DISENO_TICKET },
                 onSincronizacion = { pantalla = Pantalla.SINCRONIZACION },
+                onUsuarios = { pantalla = Pantalla.USUARIOS },
                 onCerrarSesion = {
                     sesion = null
                     borrador = TicketBorrador()

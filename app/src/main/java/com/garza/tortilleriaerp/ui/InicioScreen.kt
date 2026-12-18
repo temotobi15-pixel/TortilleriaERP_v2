@@ -17,13 +17,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.Usuario
 
 /*
  * Pantalla 2 — Inicio (aprobada, recortada a Ventas v1).
- * Empleados y Producción se agregan el próximo año; por ahora
- * solo módulos de ventas. Botones grandes, 2 o 3 por fila según
- * el ancho (tablet horizontal primero, vertical también funciona).
+ * Módulos según rol (2026-12-18): Admin ve todo, incluida la
+ * sección Usuarios; Mostrador y Repartidor solo Ventas;
+ * Tortillera espera Producción (próximo año). Botones grandes,
+ * 2 o 3 por fila según el ancho (tablet horizontal primero,
+ * vertical también funciona).
  */
 @Composable
 fun InicioScreen(
@@ -33,15 +36,23 @@ fun InicioScreen(
     onAdministracion: () -> Unit,
     onDisenoTicket: () -> Unit,
     onSincronizacion: () -> Unit,
+    onUsuarios: () -> Unit,
     onCerrarSesion: () -> Unit
 ) {
-    val modulos = listOf(
-        "Ventas" to onVentas,
-        "Productos" to onProductos,
-        "Administración" to onAdministracion,
-        "Diseño del ticket" to onDisenoTicket,
-        "Sincronización" to onSincronizacion
-    )
+    val modulos = when (usuario.rol) {
+        Rol.ADMIN -> listOf(
+            "Ventas" to onVentas,
+            "Productos" to onProductos,
+            "Administración" to onAdministracion,
+            "Usuarios" to onUsuarios,
+            "Diseño del ticket" to onDisenoTicket,
+            "Sincronización" to onSincronizacion
+        )
+        Rol.MOSTRADOR, Rol.REPARTIDOR -> listOf(
+            "Ventas" to onVentas
+        )
+        else -> emptyList() // Tortillera: Producción, próximo año
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         EncabezadoGarza(titulo = "Inicio")
@@ -56,7 +67,21 @@ fun InicioScreen(
                 fontWeight = FontWeight.Bold,
                 color = CafeGarza
             )
+            Text(
+                textoRol(usuario.rol),
+                fontSize = 15.sp,
+                color = CafeClaro
+            )
             Spacer(Modifier.height(16.dp))
+            if (modulos.isEmpty()) {
+                Text(
+                    "Tu módulo de Producción llega el próximo año. " +
+                        "Por ahora no hay nada que hacer aquí.",
+                    fontSize = 16.sp,
+                    color = CafeClaro
+                )
+                Spacer(Modifier.height(16.dp))
+            }
 
             BoxWithConstraints(modifier = Modifier.weight(1f)) {
                 val columnas = if (maxWidth > 600.dp) 3 else 2
