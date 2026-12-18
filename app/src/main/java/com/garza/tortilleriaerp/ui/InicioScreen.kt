@@ -23,7 +23,7 @@ import com.garza.tortilleriaerp.data.Usuario
 /*
  * Pantalla 2 — Inicio (aprobada, recortada a Ventas v1).
  * Módulos según rol (2026-12-18): Admin ve todo, incluida la
- * sección Usuarios; Mostrador y Repartidor solo Ventas;
+ * secciones Usuarios y Apariencia; Mostrador y Repartidor solo Ventas;
  * Tortillera espera Producción (próximo año). Botones grandes,
  * 2 o 3 por fila según el ancho (tablet horizontal primero,
  * vertical también funciona).
@@ -37,6 +37,7 @@ fun InicioScreen(
     onDisenoTicket: () -> Unit,
     onSincronizacion: () -> Unit,
     onUsuarios: () -> Unit,
+    onApariencia: () -> Unit,
     onCerrarSesion: () -> Unit
 ) {
     val modulos = when (usuario.rol) {
@@ -46,7 +47,8 @@ fun InicioScreen(
             "Administración" to onAdministracion,
             "Usuarios" to onUsuarios,
             "Diseño del ticket" to onDisenoTicket,
-            "Sincronización" to onSincronizacion
+            "Sincronización" to onSincronizacion,
+            "Apariencia" to onApariencia
         )
         Rol.MOSTRADOR, Rol.REPARTIDOR -> listOf(
             "Ventas" to onVentas

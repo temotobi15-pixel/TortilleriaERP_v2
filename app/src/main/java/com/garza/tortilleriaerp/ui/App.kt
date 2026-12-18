@@ -32,7 +32,7 @@ import kotlinx.coroutines.launch
  *
  * VENTAS v1 COMPLETA: Login, Inicio, Ventas, Cobrar, Productos,
  * Recibos, Caja, Turno, Administración y Diseño del ticket con
- * impresión térmica Bluetooth de 58 mm. Usuarios se agregó el
+ * impresión térmica Bluetooth de 58 mm. Usuarios y Apariencia se agregaron el
  * 2026-12-18 (solo Admin; usuarios locales por tablet, la
  * sincronización de usuarios es la fase 3). Producción se
  * agrega el próximo año.
@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
 enum class Pantalla {
     LOGIN, INICIO, VENTAS, COBRAR, PRODUCTOS,
     RECIBOS, CAJA, TURNO, ADMINISTRACION, DISENO_TICKET,
-    SINCRONIZACION, USUARIOS
+    SINCRONIZACION, USUARIOS, APARIENCIA
 }
 
 @Composable
@@ -59,6 +59,13 @@ fun GarzaApp(db: AppDatabase) {
         listo = true
     }
 
+    val configuracion by db.configuracionDao().observar()
+        .collectAsState(initial = null)
+    // Apariencia: el tema guardado se aplica en toda la app.
+    LaunchedEffect(configuracion?.colorPrincipal) {
+        EstadoTema.aplicar(configuracion?.colorPrincipal)
+    }
+
     if (!listo) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = VerdeGarza)
@@ -69,9 +76,6 @@ fun GarzaApp(db: AppDatabase) {
     val cierreHoy by db.cierreDiaDao().observar(hoyFechaDia())
         .collectAsState(initial = null)
     val diaCerrado = cierreHoy?.estaCerrado == true
-    val configuracion by db.configuracionDao().observar()
-        .collectAsState(initial = null)
-
     val usuario = sesion
     when {
         usuario == null || pantalla == Pantalla.LOGIN -> {
@@ -185,6 +189,13 @@ fun GarzaApp(db: AppDatabase) {
                 onVolver = { pantalla = Pantalla.INICIO }
             )
         }
+        pantalla == Pantalla.APARIENCIA && usuario.rol == Rol.ADMIN -> {
+            BackHandler { pantalla = Pantalla.INICIO }
+            AparienciaScreen(
+                db = db,
+                onVolver = { pantalla = Pantalla.INICIO }
+            )
+        }
         pantalla == Pantalla.DISENO_TICKET -> {
             BackHandler { pantalla = Pantalla.INICIO }
             DisenoTicketScreen(
@@ -201,6 +212,7 @@ fun GarzaApp(db: AppDatabase) {
                 onDisenoTicket = { pantalla = Pantalla.DISENO_TICKET },
                 onSincronizacion = { pantalla = Pantalla.SINCRONIZACION },
                 onUsuarios = { pantalla = Pantalla.USUARIOS },
+                onApariencia = { pantalla = Pantalla.APARIENCIA },
                 onCerrarSesion = {
                     sesion = null
                     borrador = TicketBorrador()
