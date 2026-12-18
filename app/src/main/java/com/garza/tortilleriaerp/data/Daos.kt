@@ -61,6 +61,14 @@ interface ProductoDao {
         nombre: String, categoria: String, variante: String, excluirId: Long
     ): Int
 
+
+    // Sincronización: foto completa del catálogo (suspend).
+    @Query("SELECT * FROM Producto ORDER BY categoria, nombre")
+    suspend fun todosAhora(): List<Producto>
+
+    @Query("SELECT * FROM Producto WHERE uuid = :uuid LIMIT 1")
+    suspend fun porUuid(uuid: String): Producto?
+
     @Insert
     suspend fun insertar(producto: Producto): Long
 
@@ -73,6 +81,14 @@ interface CategoriaDao {
     // Categorías dadas de alta, con su color (arreglo 8).
     @Query("SELECT * FROM CategoriaProducto ORDER BY nombre")
     fun todas(): Flow<List<CategoriaProducto>>
+
+
+    // Sincronización: foto completa de categorías (suspend).
+    @Query("SELECT * FROM CategoriaProducto ORDER BY nombre")
+    suspend fun todasAhora(): List<CategoriaProducto>
+
+    @Query("SELECT * FROM CategoriaProducto WHERE nombre = :nombre LIMIT 1")
+    suspend fun porNombre(nombre: String): CategoriaProducto?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertar(categoria: CategoriaProducto)
