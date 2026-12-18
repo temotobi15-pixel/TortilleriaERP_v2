@@ -60,10 +60,13 @@ import com.garza.tortilleriaerp.data.CategoriaProducto
 import com.garza.tortilleriaerp.data.ColorCategoria
 import com.garza.tortilleriaerp.data.Producto
 import com.garza.tortilleriaerp.data.Unidad
+import com.garza.tortilleriaerp.data.iniciarVigilanciaRed
+import com.garza.tortilleriaerp.data.programarSubidaAutomatica
 import com.garza.tortilleriaerp.data.Variante
 import com.garza.tortilleriaerp.util.pesos
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
 import java.io.File
+import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,6 +99,10 @@ fun ProductosScreen(
     var creandoCategoria by remember { mutableStateOf(false) }
     var editandoCategoria by remember { mutableStateOf<String?>(null) }
     var mensaje by remember { mutableStateOf<String?>(null) }
+    val contextoProductos = LocalContext.current
+    LaunchedEffect(Unit) {
+        iniciarVigilanciaRed(contextoProductos, db)
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         EncabezadoGarza(titulo = "Productos", onVolver = onVolver)
@@ -121,6 +128,9 @@ fun ProductosScreen(
                 Spacer(Modifier.height(8.dp))
                 Text(mensaje!!, color = VerdeOscuro)
             }
+            Spacer(Modifier.height(8.dp))
+            // Estado de la subida automática (tablet Admin).
+            IndicadorSincronizacion()
             Spacer(Modifier.height(14.dp))
 
             // Categorías estilo Loyverse (arreglo 8): círculo de
@@ -398,6 +408,9 @@ fun DialogoCategoria(
                                 activo = true
                             )
                         )
+                        // Subida automática en segundo plano
+                        // (solo tablet Admin; no bloquea).
+                        programarSubidaAutomatica(db)
                         onGuardada(limpio)
                     }
                 }
@@ -540,6 +553,10 @@ private fun FormularioProducto(
                 )
                 if (productoInicial == null) db.productoDao().insertar(producto)
                 else db.productoDao().actualizar(producto)
+                // Subida automática en segundo plano (solo
+                // tablet Admin; si no hay red queda pendiente
+                // y se reintenta sola).
+                programarSubidaAutomatica(db)
                 onCerrar()
             }
         }

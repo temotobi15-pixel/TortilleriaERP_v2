@@ -58,8 +58,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
+import com.garza.tortilleriaerp.data.iniciarVigilanciaRed
 import com.garza.tortilleriaerp.data.sincronizarCatalogo
 import com.garza.tortilleriaerp.data.Categoria
 import com.garza.tortilleriaerp.data.ColorCategoria
@@ -76,6 +78,7 @@ import com.garza.tortilleriaerp.util.fechaHoraTexto
 import com.garza.tortilleriaerp.util.pesos
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
 import kotlin.math.roundToLong
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /*
@@ -106,11 +109,18 @@ fun VentasScreen(
     val alcance = rememberCoroutineScope()
     val estadoMenu = rememberDrawerState(DrawerValue.Closed)
 
-    // Sync fase 1: al abrir Ventas se baja el catálogo de la
-    // nube en silencio. Si no hay internet o llave, no pasa
-    // nada: se vende con el catálogo local.
+    // Sync automática: al abrir Ventas se baja el catálogo y
+    // se revisa cada 45 s mientras Ventas esté abierta; la
+    // vigilancia de red sincroniza en cuanto vuelve internet.
+    // La bajada solo actualiza el catálogo en Room: el ticket
+    // en curso no se toca. Sin internet se vende con lo local.
+    val contextoVentas = LocalContext.current
     LaunchedEffect(Unit) {
-        sincronizarCatalogo(db)
+        iniciarVigilanciaRed(contextoVentas, db)
+        while (true) {
+            sincronizarCatalogo(db)
+            delay(45_000)
+        }
     }
     var categoria by remember { mutableStateOf(Categoria.FRITURA) }
     var mensaje by remember { mutableStateOf<String?>(null) }
@@ -209,7 +219,9 @@ fun VentasScreen(
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 NavigationDrawerItem(
-                    label = { Text("Sincronizar catálogo ahora") },
+                    label = {
+                        Text("Sincronizar catálogo ahora (respaldo)")
+                    },
                     selected = false,
                     onClick = {
                         alcance.launch {
@@ -244,6 +256,12 @@ fun VentasScreen(
                         )
                     }
                 }
+            )
+
+            IndicadorSincronizacion(
+                modifier = Modifier.padding(
+                    horizontal = 16.dp, vertical = 4.dp
+                )
             )
 
             if (diaCerrado) {

@@ -1,10 +1,15 @@
 package com.garza.tortilleriaerp.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -14,6 +19,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,7 +33,11 @@ import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.Usuario
+import com.garza.tortilleriaerp.data.TipoEstadoSync
+import com.garza.tortilleriaerp.data.estadoSincronizacion
+import com.garza.tortilleriaerp.data.programarSincronizacionAutomatica
 import com.garza.tortilleriaerp.data.sincronizarCatalogo
+import com.garza.tortilleriaerp.util.horaTexto
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -38,7 +48,51 @@ import java.util.Locale
  * Aquí se pega la anon key de Supabase una vez por tablet.
  * Solo la tablet Admin sube productos/precios; las demás bajan.
  * Vender nunca depende de internet.
+ *
+ * AUTOMÁTICA: al guardar un producto/categoría en la tablet
+ * Admin se sube solo; las demás bajan solas al abrir Ventas,
+ * cada 45 s con Ventas abierta y al volver la conexión.
+ * "Sincronizar ahora" queda solo como respaldo manual.
  */
+
+/*
+ * Indicador discreto de estado, para Ventas, Productos y
+ * esta pantalla: punto de color + texto corto + última hora.
+ */
+@Composable
+fun IndicadorSincronizacion(modifier: Modifier = Modifier) {
+    val estado by estadoSincronizacion.collectAsState()
+    val (color, texto) = when (estado.tipo) {
+        TipoEstadoSync.SINCRONIZADO ->
+            VerdeGarza to "Catálogo sincronizado"
+        TipoEstadoSync.SINCRONIZANDO ->
+            CafeClaro to "Sincronizando catálogo…"
+        TipoEstadoSync.PENDIENTE ->
+            RojoError to "Cambio pendiente de subir; " +
+                "se reintenta solo"
+        TipoEstadoSync.SIN_CONEXION ->
+            RojoError to "Sin conexión; catálogo local"
+        TipoEstadoSync.SIN_CONFIGURAR ->
+            CafeClaro to "Sincronización sin configurar"
+    }
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .background(color, CircleShape)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            texto + if (estado.ultima > 0)
+                " • ${horaTexto(estado.ultima)}" else "",
+            fontSize = 13.sp,
+            color = CafeClaro
+        )
+    }
+}
 @Composable
 fun SincronizacionScreen(
     db: AppDatabase,
@@ -74,6 +128,9 @@ fun SincronizacionScreen(
                 )
             }
             mensaje = "Datos guardados en esta tablet."
+            // Con datos nuevos, sincronizar solo de una vez
+            // (y subir lo que hubiera quedado pendiente).
+            programarSincronizacionAutomatica(db)
             alTerminar?.invoke()
         }
     }
@@ -94,9 +151,11 @@ fun SincronizacionScreen(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "La tablet Admin sube productos, categorías y precios; " +
-                    "las demás los bajan al abrir Ventas. Sin internet " +
-                    "se sigue vendiendo con el catálogo local.",
+                "Todo es automático: al guardar un producto o " +
+                    "categoría en la tablet Admin se sube solo, y " +
+                    "las demás tablets lo bajan solas. Sin internet " +
+                    "se sigue vendiendo con el catálogo local y se " +
+                    "sincroniza al volver la conexión.",
                 fontSize = 15.sp,
                 color = CafeClaro
             )
@@ -161,7 +220,7 @@ fun SincronizacionScreen(
             Spacer(Modifier.height(12.dp))
             BotonGrande(
                 texto = if (sincronizando) "Sincronizando..."
-                else "Sincronizar ahora",
+                else "Sincronizar ahora (respaldo manual)",
                 onClick = {
                     if (!sincronizando) {
                         sincronizando = true
@@ -180,6 +239,8 @@ fun SincronizacionScreen(
                 habilitado = !sincronizando
             )
             Spacer(Modifier.height(14.dp))
+            IndicadorSincronizacion()
+            Spacer(Modifier.height(8.dp))
 
             if (ultima > 0) {
                 val formato = SimpleDateFormat(

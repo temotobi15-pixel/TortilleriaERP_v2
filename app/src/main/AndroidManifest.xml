@@ -13,6 +13,9 @@
          Vender nunca depende de internet: sin conexión la app
          sigue con el catálogo local. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Para sincronizar solo en cuanto vuelve la conexión. -->
+    <uses-permission
+        android:name="android.permission.ACCESS_NETWORK_STATE" />
 
 
     <application
