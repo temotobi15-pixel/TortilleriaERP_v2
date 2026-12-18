@@ -9,6 +9,14 @@
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- La impresora es opcional: sin Bluetooth la app igual instala
+         y vende. Sin estas líneas, el permiso de Bluetooth hace que
+         Android exija Bluetooth para dejar instalar. -->
+    <uses-feature android:name="android.hardware.bluetooth"
+        android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le"
+        android:required="false" />
+
     <!-- Sincronización del catálogo con Supabase (fase 1).
          Vender nunca depende de internet: sin conexión la app
          sigue con el catálogo local. -->

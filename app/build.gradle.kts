@@ -13,8 +13,33 @@ android {
         applicationId = "com.garza.tortilleriaerp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0-ventas"
+        // Cada compilación de Actions es una versión más nueva que la
+        // anterior (el workflow pasa el número de corrida). Así Android
+        // nunca la rechaza por "versión igual o menor" y en
+        // Ajustes > Apps > Garza ERP se ve qué compilación tiene
+        // instalada cada tablet, por ejemplo 1.0-ventas-61.
+        val numeroCompilacion =
+            System.getenv("GARZA_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionCode = numeroCompilacion
+        versionName = "1.0-ventas-$numeroCompilacion"
+
+        // Tablets de mostrador: algunas económicas (Android Go) corren
+        // sistema de 32 bits aunque el procesador sea de 64. Se incluyen
+        // las dos arquitecturas ARM para que el mismo APK instale en
+        // todas; sin esto una tablet de 32 bits puede decir
+        // "No se instaló la app" aunque en el celular sí instale.
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Extraer las librerías nativas al instalar, como hacían
+            // las versiones anteriores de Android: es lo más compatible
+            // con tablets económicas.
+            useLegacyPackaging = true
+        }
     }
 
     // Firma fija de Garza: en GitHub Actions el workflow restaura

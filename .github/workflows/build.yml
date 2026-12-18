@@ -36,10 +36,22 @@ jobs:
           echo "Firma fija restaurada: todas las compilaciones se firman con la misma llave."
 
       - name: Compilar APK de prueba
+        env:
+          # Número de corrida = versión del APK (1.0-ventas-<número>).
+          GARZA_VERSION_CODE: ${{ github.run_number }}
         run: gradle assembleDebug --stacktrace
+
+      - name: Datos del APK compilado
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          echo "Versión: 1.0-ventas-${{ github.run_number }}"
+          ls -lh "$APK"
+          sha256sum "$APK"
+          echo "Arquitecturas incluidas:"
+          unzip -l "$APK" | grep -o 'lib/[^/]*' | sort -u || echo "(sin librerías nativas)"
 
       - name: Guardar el APK para descargar
         uses: actions/upload-artifact@v4
         with:
-          name: garza-erp-apk
+          name: garza-erp-apk-${{ github.run_number }}
           path: app/build/outputs/apk/debug/app-debug.apk
