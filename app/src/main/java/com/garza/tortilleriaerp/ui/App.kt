@@ -36,7 +36,8 @@ import kotlinx.coroutines.launch
  */
 enum class Pantalla {
     LOGIN, INICIO, VENTAS, COBRAR, PRODUCTOS,
-    RECIBOS, CAJA, TURNO, ADMINISTRACION, DISENO_TICKET
+    RECIBOS, CAJA, TURNO, ADMINISTRACION, DISENO_TICKET,
+    SINCRONIZACION
 }
 
 @Composable
@@ -165,6 +166,14 @@ fun GarzaApp(db: AppDatabase) {
                 }
             )
         }
+        pantalla == Pantalla.SINCRONIZACION -> {
+            BackHandler { pantalla = Pantalla.INICIO }
+            SincronizacionScreen(
+                db = db,
+                usuario = usuario,
+                onVolver = { pantalla = Pantalla.INICIO }
+            )
+        }
         pantalla == Pantalla.DISENO_TICKET -> {
             BackHandler { pantalla = Pantalla.INICIO }
             DisenoTicketScreen(
@@ -179,6 +188,7 @@ fun GarzaApp(db: AppDatabase) {
                 onProductos = { pantalla = Pantalla.PRODUCTOS },
                 onAdministracion = { pantalla = Pantalla.ADMINISTRACION },
                 onDisenoTicket = { pantalla = Pantalla.DISENO_TICKET },
+                onSincronizacion = { pantalla = Pantalla.SINCRONIZACION },
                 onCerrarSesion = {
                     sesion = null
                     borrador = TicketBorrador()

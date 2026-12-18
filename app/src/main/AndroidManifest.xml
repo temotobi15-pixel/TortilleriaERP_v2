@@ -9,6 +9,11 @@
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- Sincronización del catálogo con Supabase (fase 1).
+         Vender nunca depende de internet: sin conexión la app
+         sigue con el catálogo local. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
 
     <application
         android:allowBackup="true"

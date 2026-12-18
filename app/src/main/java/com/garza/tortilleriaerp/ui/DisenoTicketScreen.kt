@@ -416,7 +416,14 @@ fun DisenoTicketScreen(
                                 direccion = c.direccion,
                                 impresoraActiva = c.impresoraActiva,
                                 impresoraMetodo = c.impresoraMetodo,
-                                impresoraMac = c.impresoraMac
+                                impresoraMac = c.impresoraMac,
+                                // Restaurar diseño NO borra la
+                                // sincronización (sync fase 1).
+                                supabaseUrl = c.supabaseUrl,
+                                supabaseAnonKey = c.supabaseAnonKey,
+                                esTabletAdmin = c.esTabletAdmin,
+                                ultimaSincronizacion =
+                                    c.ultimaSincronizacion
                             )
                             mensaje = "Diseño restaurado (falta Guardar)."
                         },

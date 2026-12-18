@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
+import com.garza.tortilleriaerp.data.sincronizarCatalogo
 import com.garza.tortilleriaerp.data.Categoria
 import com.garza.tortilleriaerp.data.ColorCategoria
 import com.garza.tortilleriaerp.data.EstadoTicket
@@ -103,6 +105,13 @@ fun VentasScreen(
 ) {
     val alcance = rememberCoroutineScope()
     val estadoMenu = rememberDrawerState(DrawerValue.Closed)
+
+    // Sync fase 1: al abrir Ventas se baja el catálogo de la
+    // nube en silencio. Si no hay internet o llave, no pasa
+    // nada: se vende con el catálogo local.
+    LaunchedEffect(Unit) {
+        sincronizarCatalogo(db)
+    }
     var categoria by remember { mutableStateOf(Categoria.FRITURA) }
     var mensaje by remember { mutableStateOf<String?>(null) }
     var productoCantidad by remember { mutableStateOf<Producto?>(null) }
@@ -122,7 +131,7 @@ fun VentasScreen(
     val categoriasEnUso by db.productoDao().categoriasEnUso()
         .collectAsState(initial = emptyList())
     val categorias = (Categoria.TODAS +
-        categoriasGuardadas.map { it.nombre } +
+        categoriasGuardadas.filter { it.activo }.map { it.nombre } +
         categoriasEnUso).distinctBy { it.lowercase() }
     val categoriaActual =
         if (categoria in categorias) categoria else categorias.first()
@@ -199,6 +208,16 @@ fun VentasScreen(
                     }
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                NavigationDrawerItem(
+                    label = { Text("Sincronizar catálogo ahora") },
+                    selected = false,
+                    onClick = {
+                        alcance.launch {
+                            estadoMenu.close()
+                            mensaje = sincronizarCatalogo(db).mensaje
+                        }
+                    }
+                )
                 NavigationDrawerItem(
                     label = { Text("Volver a Inicio") },
                     selected = false,

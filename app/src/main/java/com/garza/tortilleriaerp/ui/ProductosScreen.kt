@@ -88,7 +88,7 @@ fun ProductosScreen(
     }
     // Base + dadas de alta + las que ya usan los productos.
     val categorias = (Categoria.TODAS +
-        categoriasGuardadas.map { it.nombre } +
+        categoriasGuardadas.filter { it.activo }.map { it.nombre } +
         productos.map { it.categoria })
         .distinctBy { it.lowercase() }
     var editando by remember { mutableStateOf<Producto?>(null) }
@@ -377,6 +377,11 @@ fun DialogoCategoria(
                             !it.equals(nombreInicial, ignoreCase = true)
                     } -> error = "Esa categoría ya existe"
                     else -> alcance.launch {
+                        // Conservar uuid al renombrar (sync fase 1):
+                        // la categoría sigue siendo la misma en la nube.
+                        val anterior = nombreInicial?.let {
+                            db.categoriaDao().porNombre(it)
+                        }
                         if (nombreInicial != null &&
                             !nombreInicial.equals(limpio, ignoreCase = true)
                         ) {
@@ -385,7 +390,13 @@ fun DialogoCategoria(
                             db.categoriaDao().borrar(nombreInicial)
                         }
                         db.categoriaDao().guardar(
-                            CategoriaProducto(limpio, color)
+                            CategoriaProducto(
+                                nombre = limpio,
+                                color = color,
+                                uuid = anterior?.uuid ?: "",
+                                actualizadoEn = System.currentTimeMillis(),
+                                activo = true
+                            )
                         )
                         onGuardada(limpio)
                     }
@@ -520,7 +531,12 @@ private fun FormularioProducto(
                     precioCentavos = precio,
                     unidad = unidad,
                     fotoRuta = fotoRuta,
-                    activo = activo
+                    activo = activo,
+                    // Conservar identidad en la nube al editar
+                    // (sync fase 1); nuevo = uuid vacío, se le
+                    // asigna al subir desde la tablet Admin.
+                    uuid = productoInicial?.uuid ?: "",
+                    actualizadoEn = System.currentTimeMillis()
                 )
                 if (productoInicial == null) db.productoDao().insertar(producto)
                 else db.productoDao().actualizar(producto)

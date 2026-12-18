@@ -59,6 +59,13 @@ interface ProductoDao {
 
     @Update
     suspend fun actualizar(producto: Producto)
+
+    // Sincronización: buscar por identidad global.
+    @Query("SELECT * FROM Producto WHERE uuid = :uuid LIMIT 1")
+    suspend fun porUuid(uuid: String): Producto?
+
+    @Query("SELECT * FROM Producto")
+    suspend fun todosAhora(): List<Producto>
 }
 
 @Dao
@@ -83,6 +90,13 @@ interface CategoriaDao {
             "WHERE categoria = :viejo"
     )
     suspend fun renombrarEnProductos(viejo: String, nuevo: String)
+
+    // Sincronización.
+    @Query("SELECT * FROM CategoriaProducto")
+    suspend fun todasAhora(): List<CategoriaProducto>
+
+    @Query("SELECT * FROM CategoriaProducto WHERE nombre = :nombre LIMIT 1")
+    suspend fun porNombre(nombre: String): CategoriaProducto?
 }
 
 @Dao

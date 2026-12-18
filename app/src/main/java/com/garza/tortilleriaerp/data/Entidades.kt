@@ -11,6 +11,10 @@ import androidx.room.PrimaryKey
  * de alta categorías nuevas; migración segura, sin tocar datos.
  * v3 (arreglo 8): CategoriaProducto gana la columna color
  * (estilo Loyverse); migración segura 2->3 con default GRIS.
+ * v4 (sync fase 1): Producto y CategoriaProducto ganan uuid +
+ * actualizadoEn (identidad global entre tablets) y
+ * Configuracion gana los datos de Supabase; migración 3->4
+ * solo agrega columnas con default, sin tocar datos.
  * Reglas: dinero en CENTAVOS enteros; nada se borra físicamente
  * (activo = false); cada línea guarda su precio histórico.
  * Incluye Produccion y campos de empleado aunque Ventas v1 no los
@@ -44,7 +48,15 @@ data class CategoriaProducto(
     // Color estilo Loyverse (arreglo 8): nombre de la paleta
     // ColorCategoria. Default GRIS para las ya existentes.
     @androidx.room.ColumnInfo(defaultValue = "'GRIS'")
-    val color: String = ColorCategoria.GRIS
+    val color: String = ColorCategoria.GRIS,
+    // Identidad global para sincronizar (v4). Vacio = aun no
+    // se le asigna; se asigna al subir el catalogo.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val activo: Boolean = true
 )
 
 // Paleta de colores de categoría, igual que Loyverse.
@@ -137,7 +149,13 @@ data class Producto(
     val precioCentavos: Long,
     val unidad: String = Unidad.KG,
     val fotoRuta: String? = null,
-    val activo: Boolean = true
+    val activo: Boolean = true,
+    // Identidad global para sincronizar (v4); el id Long sigue
+    // siendo local de cada tablet.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0
 )
 
 @Entity(
@@ -355,7 +373,21 @@ data class Configuracion(
     // del ticket al capturar su dirección MAC.
     val impresoraActiva: Boolean = false,
     val impresoraMetodo: String = "BLUETOOTH", // fijo: solo Bluetooth
-    val impresoraMac: String = ""        // dirección Bluetooth, ej. 00:11:22:33:44:55
+    val impresoraMac: String = "",       // dirección Bluetooth, ej. 00:11:22:33:44:55
+    // Sincronización Supabase (v4, fase 1: catálogo compartido).
+    // La anon key se pega en la pantalla Sincronización de cada
+    // tablet; nunca va escrita en el código.
+    @androidx.room.ColumnInfo(
+        defaultValue = "'https://hihjodefjekrvbwgamkc.supabase.co'"
+    )
+    val supabaseUrl: String = "https://hihjodefjekrvbwgamkc.supabase.co",
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val supabaseAnonKey: String = "",
+    // Solo la tablet Admin sube el catálogo; las demás bajan.
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val esTabletAdmin: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val ultimaSincronizacion: Long = 0
 )
 
 @Entity(

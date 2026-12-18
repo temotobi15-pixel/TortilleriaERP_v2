@@ -32,13 +32,15 @@ fun InicioScreen(
     onProductos: () -> Unit,
     onAdministracion: () -> Unit,
     onDisenoTicket: () -> Unit,
+    onSincronizacion: () -> Unit,
     onCerrarSesion: () -> Unit
 ) {
     val modulos = listOf(
         "Ventas" to onVentas,
         "Productos" to onProductos,
         "Administración" to onAdministracion,
-        "Diseño del ticket" to onDisenoTicket
+        "Diseño del ticket" to onDisenoTicket,
+        "Sincronización" to onSincronizacion
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
