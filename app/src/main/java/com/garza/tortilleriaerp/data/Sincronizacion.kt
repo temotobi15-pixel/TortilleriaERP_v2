@@ -70,6 +70,14 @@ import java.util.UUID
  * que correr antes supabase-imagenes.sql (agrega la columna
  * imagen_url); si la columna no existe, Supabase rechaza la
  * subida del catálogo completo.
+ *
+ * LO MÁS FRECUENTE (2026-12-19): el catálogo también sube/baja
+ * frecuente y frecuente_orden (favoritos de Ventas). Hay que
+ * correr supabase-frecuentes.sql en Supabase; si las columnas
+ * aún no existen, la subida reintenta sin esos campos para
+ * que el catálogo nunca se atore, y la bajada conserva lo
+ * local. Eliminar una categoría viaja como activo=false y
+ * sus productos ya van movidos a "Sin categoría".
  */
 
 data class ResultadoSync(
@@ -391,27 +399,45 @@ private suspend fun subirCatalogo(
         } else p
     }
     if (productos.isNotEmpty()) {
-        val cuerpo = JSONArray()
-        productos.forEach { p ->
-            cuerpo.put(JSONObject().apply {
-                put("uuid", p.uuid)
-                put("nombre", p.nombre)
-                put("categoria", p.categoria)
-                put("variante", p.variante)
-                put("precio_centavos", p.precioCentavos)
-                put("unidad", p.unidad)
-                put("activo", p.activo)
-                put(
-                    "imagen_url",
-                    p.imagenUrl?.takeIf { it.isNotBlank() }
-                        ?: JSONObject.NULL
-                )
-            })
+        fun cuerpoProductos(conFrecuentes: Boolean): String {
+            val cuerpo = JSONArray()
+            productos.forEach { p ->
+                cuerpo.put(JSONObject().apply {
+                    put("uuid", p.uuid)
+                    put("nombre", p.nombre)
+                    put("categoria", p.categoria)
+                    put("variante", p.variante)
+                    put("precio_centavos", p.precioCentavos)
+                    put("unidad", p.unidad)
+                    put("activo", p.activo)
+                    put(
+                        "imagen_url",
+                        p.imagenUrl?.takeIf { it.isNotBlank() }
+                            ?: JSONObject.NULL
+                    )
+                    if (conFrecuentes) {
+                        put("frecuente", p.frecuente)
+                        put("frecuente_orden", p.frecuenteOrden)
+                    }
+                })
+            }
+            return cuerpo.toString()
         }
-        peticion(
-            "$url/rest/v1/productos?on_conflict=uuid",
-            llave, "POST", cuerpo.toString(), upsert = true
-        )
+        try {
+            peticion(
+                "$url/rest/v1/productos?on_conflict=uuid",
+                llave, "POST", cuerpoProductos(true), upsert = true
+            )
+        } catch (e: Exception) {
+            // Si supabase-frecuentes.sql aún no se corre, las
+            // columnas no existen y Supabase rechaza todo: se
+            // reintenta sin frecuentes para que precios y
+            // productos sigan subiendo igual.
+            peticion(
+                "$url/rest/v1/productos?on_conflict=uuid",
+                llave, "POST", cuerpoProductos(false), upsert = true
+            )
+        }
     }
 }
 
@@ -486,7 +512,15 @@ private suspend fun bajarCatalogo(
             // optString devuelve "" y queda sin imagen.
             imagenUrl = if (o.isNull("imagen_url")) null
                 else o.optString("imagen_url")
-                    .trim().takeIf { it.isNotBlank() }
+                    .trim().takeIf { it.isNotBlank() },
+            // Favoritos: la nube manda; si la columna aún no
+            // existe en Supabase se conserva lo local.
+            frecuente = if (o.has("frecuente"))
+                o.optBoolean("frecuente", false)
+            else existente?.frecuente ?: false,
+            frecuenteOrden = if (o.has("frecuente_orden"))
+                o.optInt("frecuente_orden", 0)
+            else existente?.frecuenteOrden ?: 0
         )
         if (existente == null) db.productoDao().insertar(remoto)
         else db.productoDao().actualizar(remoto)

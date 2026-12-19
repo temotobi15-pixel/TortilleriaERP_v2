@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CierreDia::class,
         CategoriaProducto::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -47,7 +47,8 @@ abstract class AppDatabase : RoomDatabase() {
                     "garza-erp.db"
                 ).addMigrations(
                     MIGRACION_1_2, MIGRACION_2_3,
-                    MIGRACION_3_4, MIGRACION_4_5, MIGRACION_5_6
+                    MIGRACION_3_4, MIGRACION_4_5, MIGRACION_5_6,
+                    MIGRACION_6_7
                 )
                     .build().also { instancia = it }
             }
@@ -169,6 +170,27 @@ val MIGRACION_5_6 = object : androidx.room.migration.Migration(5, 6) {
         db.execSQL(
             "ALTER TABLE `Producto` ADD COLUMN " +
                 "`imagenUrl` TEXT"
+        )
+    }
+}
+
+// Migración 6 -> 7 (Lo más frecuente): frecuente y
+// frecuenteOrden en Producto y frecuentesPrecargados en
+// Configuracion. Solo agrega columnas con default; no toca
+// ningún dato y el APK se instala encima sin perder nada.
+val MIGRACION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `Producto` ADD COLUMN " +
+                "`frecuente` INTEGER NOT NULL DEFAULT 0"
+        )
+        db.execSQL(
+            "ALTER TABLE `Producto` ADD COLUMN " +
+                "`frecuenteOrden` INTEGER NOT NULL DEFAULT 0"
+        )
+        db.execSQL(
+            "ALTER TABLE `Configuracion` ADD COLUMN " +
+                "`frecuentesPrecargados` INTEGER NOT NULL DEFAULT 0"
         )
     }
 }

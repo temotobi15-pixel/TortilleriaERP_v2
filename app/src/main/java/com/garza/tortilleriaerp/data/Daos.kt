@@ -43,6 +43,27 @@ interface ProductoDao {
     @Query("SELECT * FROM Producto ORDER BY categoria, nombre")
     fun todos(): Flow<List<Producto>>
 
+    // Lo más frecuente: favoritos activos de cualquier
+    // categoría, en el orden de la cuadrícula.
+    @Query(
+        "SELECT * FROM Producto WHERE activo = 1 AND frecuente = 1 " +
+            "ORDER BY frecuenteOrden, nombre"
+    )
+    fun frecuentes(): Flow<List<Producto>>
+
+    // Todos los activos (para elegir favoritos en Ventas).
+    @Query(
+        "SELECT * FROM Producto WHERE activo = 1 " +
+            "ORDER BY categoria, nombre"
+    )
+    fun activosTodos(): Flow<List<Producto>>
+
+    @Query(
+        "UPDATE Producto SET frecuente = :frecuente, " +
+            "frecuenteOrden = :orden WHERE id = :id"
+    )
+    suspend fun marcarFrecuente(id: Long, frecuente: Boolean, orden: Int)
+
     // Categorías que ya usan los productos (por si alguna no está
     // en la tabla de categorías dadas de alta).
     @Query(
@@ -106,6 +127,15 @@ interface CategoriaDao {
             "WHERE categoria = :viejo"
     )
     suspend fun renombrarEnProductos(viejo: String, nuevo: String)
+
+    // Al eliminar una categoría sus productos NO se borran:
+    // se mueven a "Sin categoría" (sin importar mayúsculas
+    // ni espacios en el nombre guardado).
+    @Query(
+        "UPDATE Producto SET categoria = :nuevo " +
+            "WHERE LOWER(TRIM(categoria)) = LOWER(TRIM(:viejo))"
+    )
+    suspend fun moverProductosDeCategoria(viejo: String, nuevo: String)
 }
 
 @Dao

@@ -158,7 +158,11 @@ fun GarzaApp(db: AppDatabase) {
         }
         pantalla == Pantalla.PRODUCTOS -> {
             BackHandler { pantalla = Pantalla.INICIO }
-            ProductosScreen(db = db, onVolver = { pantalla = Pantalla.INICIO })
+            ProductosScreen(
+                db = db,
+                onVolver = { pantalla = Pantalla.INICIO },
+                esAdmin = usuario.rol == Rol.ADMIN
+            )
         }
         pantalla == Pantalla.ADMINISTRACION -> {
             BackHandler { pantalla = Pantalla.INICIO }

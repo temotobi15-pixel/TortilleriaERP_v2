@@ -26,6 +26,12 @@ import androidx.room.PrimaryKey
  * Loyverse no trae imágenes); migración 5->6 solo agrega la
  * columna, sin tocar datos. fotoRuta sigue siendo la foto
  * local de cada tablet y no se sincroniza.
+ * v7 (Lo más frecuente): Producto gana frecuente +
+ * frecuenteOrden (pestaña de favoritos estilo Loyverse, se
+ * sincroniza como frecuente/frecuente_orden en Supabase) y
+ * Configuracion gana frecuentesPrecargados (la precarga de
+ * favoritos se hace una sola vez); migración 6->7 solo agrega
+ * columnas con default.
  * Reglas: dinero en CENTAVOS enteros; nada se borra físicamente
  * (activo = false); cada línea guarda su precio histórico.
  * Incluye Produccion y campos de empleado aunque Ventas v1 no los
@@ -170,7 +176,14 @@ data class Producto(
     // Foto por URL pública (v6): se sincroniza entre tablets
     // (imagen_url en Supabase). Null = sin imagen, se ve la
     // inicial con el color de la categoría.
-    val imagenUrl: String? = null
+    val imagenUrl: String? = null,
+    // Lo más frecuente (v7): favorito en la primera pestaña
+    // de Ventas, aunque sea de otra categoría. El orden es el
+    // de la cuadrícula (menor primero).
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val frecuente: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val frecuenteOrden: Int = 0
 )
 
 @Entity(
@@ -451,7 +464,12 @@ data class Configuracion(
     // Nombre de esta caja para la nube (fase 2a): "Caja 1",
     // "Mostrador", "Admin"... Se pone en Sincronización.
     @androidx.room.ColumnInfo(defaultValue = "''")
-    val nombreCaja: String = ""
+    val nombreCaja: String = "",
+    // La precarga de "Lo más frecuente" (los favoritos de
+    // Loyverse) se hace una sola vez; si el Admin quita todos
+    // los favoritos, no vuelven solos (v7).
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val frecuentesPrecargados: Boolean = false
 )
 
 @Entity(

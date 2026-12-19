@@ -91,7 +91,10 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ProductosScreen(
     db: AppDatabase,
-    onVolver: () -> Unit
+    onVolver: () -> Unit,
+    // Solo el Admin elimina categorías (y en Inicio Productos
+    // ya es solo para Admin; esto es el candado extra).
+    esAdmin: Boolean = false
 ) {
     val productos by db.productoDao().todos()
         .collectAsState(initial = emptyList())
@@ -102,10 +105,23 @@ fun ProductosScreen(
         it.nombre.lowercase() to it.color
     }
     // Base + dadas de alta + las que ya usan los productos.
+    // Una categoría eliminada (activo = false) ya no aparece,
+    // salvo que todavía tenga productos (p. ej. las base
+    // Tortilla/Masa/Fritura apagadas en la nube): esos no se
+    // quedan sin pestaña hasta que el Admin la elimine aquí
+    // y se muevan a "Sin categoría".
+    val eliminadas = categoriasGuardadas.filter { !it.activo }
+        .map { it.nombre.lowercase() }.toSet()
     val categorias = (Categoria.TODAS +
         categoriasGuardadas.filter { it.activo }.map { it.nombre } +
         productos.map { it.categoria })
         .distinctBy { it.lowercase() }
+        .filterNot { nombreCat ->
+            nombreCat.lowercase() in eliminadas &&
+                productos.none {
+                    it.categoria.equals(nombreCat, ignoreCase = true)
+                }
+        }
     var editando by remember { mutableStateOf<Producto?>(null) }
     var creandoNuevo by remember { mutableStateOf(false) }
     var creandoCategoria by remember { mutableStateOf(false) }
@@ -505,6 +521,22 @@ fun ProductosScreen(
             onGuardada = { nombre ->
                 editandoCategoria = null
                 mensaje = "Categoría \"$nombre\" guardada."
+            },
+            esAdmin = esAdmin,
+            cuantosProductos = productos.count {
+                it.categoria.equals(
+                    categoriaEnEdicion, ignoreCase = true
+                )
+            },
+            onEliminada = { nombre ->
+                editandoCategoria = null
+                if (categoriaFiltro?.equals(
+                        nombre, ignoreCase = true
+                    ) == true
+                ) categoriaFiltro = null
+                mensaje = "Categoría \"$nombre\" eliminada. " +
+                    "Sus productos quedaron en \"Sin categoría\" " +
+                    "y el cambio se sincroniza a las demás tablets."
             }
         )
     }
@@ -604,22 +636,50 @@ fun DialogoCategoria(
     nombreInicial: String?,
     colorInicial: String,
     onCerrar: () -> Unit,
-    onGuardada: (String) -> Unit
+    onGuardada: (String) -> Unit,
+    // Eliminar (solo Admin, solo al editar): los productos no
+    // se borran, se mueven a "Sin categoría".
+    esAdmin: Boolean = false,
+    cuantosProductos: Int = 0,
+    onEliminada: (String) -> Unit = {}
 ) {
     val alcance = rememberCoroutineScope()
     var nombre by remember { mutableStateOf(nombreInicial ?: "") }
     var color by remember { mutableStateOf(colorInicial) }
     var error by remember { mutableStateOf<String?>(null) }
+    var confirmandoEliminar by remember { mutableStateOf(false) }
+    val puedeEliminar = esAdmin && nombreInicial != null &&
+        !nombreInicial.equals("Sin categoría", ignoreCase = true)
     AlertDialog(
         onDismissRequest = onCerrar,
         title = {
             Text(
-                if (nombreInicial == null) "Crear categoría"
-                else "Editar categoría"
+                when {
+                    confirmandoEliminar -> "Eliminar categoría"
+                    nombreInicial == null -> "Crear categoría"
+                    else -> "Editar categoría"
+                }
             )
         },
         text = {
-            Column {
+            if (confirmandoEliminar) {
+                Text(
+                    "¿Eliminar la categoría \"$nombreInicial\"?\n\n" +
+                        if (cuantosProductos == 0)
+                            "No tiene productos. Desaparece de " +
+                                "Ventas y de Productos en todas " +
+                                "las tablets."
+                        else
+                            "Tiene $cuantosProductos " +
+                                (if (cuantosProductos == 1)
+                                    "artículo" else "artículos") +
+                                ": NO se borran, se mueven a " +
+                                "\"Sin categoría\" para que los " +
+                                "reacomodes cuando quieras. La " +
+                                "categoría desaparece de Ventas " +
+                                "y de Productos en todas las tablets."
+                )
+            } else Column {
                 OutlinedTextField(
                     value = nombre,
                     onValueChange = { nombre = it },
@@ -660,10 +720,73 @@ fun DialogoCategoria(
                     Spacer(Modifier.height(8.dp))
                     Text(error!!, color = RojoError)
                 }
+                if (puedeEliminar) {
+                    Spacer(Modifier.height(16.dp))
+                    TextButton(
+                        onClick = { confirmandoEliminar = true }
+                    ) {
+                        Text(
+                            "Eliminar categoría",
+                            color = RojoError,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            if (confirmandoEliminar) {
+                TextButton(onClick = {
+                    val aEliminar = nombreInicial ?: return@TextButton
+                    alcance.launch {
+                        val ahora = System.currentTimeMillis()
+                        // "Sin categoría" debe existir y estar
+                        // activa para recibir los productos.
+                        val sinCategoria = db.categoriaDao()
+                            .porNombre("Sin categoría")
+                        if (sinCategoria == null || !sinCategoria.activo) {
+                            db.categoriaDao().guardar(
+                                CategoriaProducto(
+                                    nombre = "Sin categoría",
+                                    color = ColorCategoria.GRIS,
+                                    uuid = sinCategoria?.uuid ?: "",
+                                    actualizadoEn = ahora,
+                                    activo = true
+                                )
+                            )
+                        }
+                        if (cuantosProductos > 0) {
+                            db.categoriaDao()
+                                .moverProductosDeCategoria(
+                                    aEliminar, "Sin categoría"
+                                )
+                        }
+                        // Baja lógica con el mismo uuid: viaja
+                        // activo=false a la nube y a las demás
+                        // tablets, y no resucita (la semilla ya
+                        // no la vuelve a crear).
+                        val anterior = db.categoriaDao()
+                            .porNombre(aEliminar)
+                        db.categoriaDao().guardar(
+                            CategoriaProducto(
+                                nombre = aEliminar,
+                                color = anterior?.color ?: color,
+                                uuid = anterior?.uuid ?: "",
+                                actualizadoEn = ahora,
+                                activo = false
+                            )
+                        )
+                        programarSubidaAutomatica(db)
+                        onEliminada(aEliminar)
+                    }
+                }) {
+                    Text(
+                        "Sí, eliminar",
+                        color = RojoError,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            } else TextButton(onClick = {
                 val limpio = nombre.trim()
                 when {
                     limpio.isBlank() ->
@@ -703,7 +826,10 @@ fun DialogoCategoria(
             }) { Text("Guardar") }
         },
         dismissButton = {
-            TextButton(onClick = onCerrar) { Text("Cancelar") }
+            TextButton(onClick = {
+                if (confirmandoEliminar) confirmandoEliminar = false
+                else onCerrar()
+            }) { Text("Cancelar") }
         }
     )
 }
@@ -824,7 +950,12 @@ private fun FormularioProducto(
                     // sincroniza a todas las tablets. Vacío =
                     // sin imagen (inicial + color categoría).
                     imagenUrl = imagenUrl.trim()
-                        .takeIf { it.isNotBlank() }
+                        .takeIf { it.isNotBlank() },
+                    // Editar el producto no le quita lo
+                    // frecuente ni su lugar en la cuadrícula.
+                    frecuente = productoInicial?.frecuente ?: false,
+                    frecuenteOrden =
+                        productoInicial?.frecuenteOrden ?: 0
                 )
                 if (productoInicial == null) db.productoDao().insertar(producto)
                 else db.productoDao().actualizar(producto)

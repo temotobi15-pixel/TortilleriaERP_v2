@@ -1,6 +1,7 @@
 package com.garza.tortilleriaerp.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -23,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
@@ -64,6 +67,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.iniciarVigilanciaRed
+import com.garza.tortilleriaerp.data.programarSubidaAutomatica
+import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.sincronizarCatalogo
 import com.garza.tortilleriaerp.data.Categoria
 import com.garza.tortilleriaerp.data.ColorCategoria
@@ -93,7 +98,26 @@ import kotlinx.coroutines.launch
  *
  * El ticket en curso vive en App (borrador) para no perderse al ir
  * a Cobrar y volver.
+ *
+ * LO MÁS FRECUENTE (2026-12-19, estilo Loyverse): primera
+ * pestaña con los favoritos elegidos aunque sean de categorías
+ * diferentes. El Admin entra a "Editar frecuentes": la X de un
+ * cuadro lo quita y un cuadro vacío agrega cualquier producto
+ * (buscador); "Hecho" sale. Se sincroniza a todas las tablets
+ * (frecuente/frecuente_orden en Supabase). Precargados una sola
+ * vez con los favoritos que temotobi tenía en Loyverse.
  */
+
+const val PESTANA_FRECUENTES = "Lo más frecuente"
+
+// Favoritos de su pantalla de Loyverse (foto 2026-12-19), en
+// ese orden. Solo se precargan los que existan en el catálogo.
+val FRECUENTES_PRECARGA = listOf(
+    "\$1 de Tortillas", "Tortillas", "Papel/Bolsa", "Masa",
+    "Frijol Cocido", "Salsas", "Plato Sopa", "Queso Fresco",
+    "1/4kg Queso Oaxaca", "Tortillas de Harina", "Sope normal",
+    "Plato de Pozole", "1 Peso", "1L Atole Blanco", "Totopos"
+)
 @Composable
 fun VentasScreen(
     db: AppDatabase,
@@ -124,7 +148,41 @@ fun VentasScreen(
             delay(45_000)
         }
     }
-    var categoria by remember { mutableStateOf(Categoria.FRITURA) }
+    var categoria by remember { mutableStateOf(PESTANA_FRECUENTES) }
+    // Modo edición de favoritos (solo Admin, estilo Loyverse).
+    var editandoFrecuentes by remember { mutableStateOf(false) }
+    var eligiendoFrecuente by remember { mutableStateOf(false) }
+
+    // Precarga de favoritos, una sola vez y solo desde la
+    // tablet Admin (que es la que sube el catálogo): marca los
+    // de la foto de Loyverse que existan. Si el Admin luego
+    // quita todos, no vuelven solos.
+    LaunchedEffect(Unit) {
+        val config = db.configuracionDao().obtener()
+        if (config != null && config.esTabletAdmin &&
+            !config.frecuentesPrecargados
+        ) {
+            val todos = db.productoDao().todosAhora()
+            if (todos.isNotEmpty()) {
+                if (todos.none { it.frecuente }) {
+                    FRECUENTES_PRECARGA.forEachIndexed { orden, nombre ->
+                        todos.filter {
+                            it.activo && nombreNormalizado(it.nombre) ==
+                                nombreNormalizado(nombre)
+                        }.forEach {
+                            db.productoDao().marcarFrecuente(
+                                it.id, true, orden
+                            )
+                        }
+                    }
+                    programarSubidaAutomatica(db)
+                }
+                db.configuracionDao().actualizar(
+                    config.copy(frecuentesPrecargados = true)
+                )
+            }
+        }
+    }
     var mensaje by remember { mutableStateOf<String?>(null) }
     var productoCantidad by remember { mutableStateOf<Producto?>(null) }
     // Grupo con variantes (estilo Loyverse): un solo boton en
@@ -151,19 +209,36 @@ fun VentasScreen(
     }
     val categoriasEnUso by flujoCategoriasEnUso
         .collectAsState(initial = emptyList())
-    val categorias = (Categoria.TODAS +
+    // Categoría eliminada (activo=false) sin productos en uso:
+    // ya no sale como pestaña en ninguna tablet.
+    val eliminadas = categoriasGuardadas.filter { !it.activo }
+        .map { it.nombre.lowercase() }.toSet()
+    val categorias = (listOf(PESTANA_FRECUENTES) + Categoria.TODAS +
         categoriasGuardadas.filter { it.activo }.map { it.nombre } +
         categoriasEnUso).distinctBy { it.lowercase() }
+        .filterNot { nombreCat ->
+            nombreCat.lowercase() in eliminadas &&
+                categoriasEnUso.none {
+                    it.equals(nombreCat, ignoreCase = true)
+                }
+        }
     val categoriaActual =
         if (categoria in categorias) categoria else categorias.first()
+    val esFrecuentes = categoriaActual == PESTANA_FRECUENTES
 
     // Room avisa solo cuando cambia la tabla: un producto nuevo
     // activo aparece en su pestaña sin reiniciar la app, venga
     // del alta en esta tablet o de la bajada automática.
     val flujoProductos = remember(categoriaActual) {
-        db.productoDao().activosPorCategoria(categoriaActual)
+        if (categoriaActual == PESTANA_FRECUENTES)
+            db.productoDao().frecuentes()
+        else db.productoDao().activosPorCategoria(categoriaActual)
     }
     val productos by flujoProductos
+        .collectAsState(initial = emptyList())
+    // Para el buscador de favoritos (solo se usa al agregar).
+    val flujoActivos = remember { db.productoDao().activosTodos() }
+    val productosActivos by flujoActivos
         .collectAsState(initial = emptyList())
 
     // Cobrar al momento NO exige cliente (ventas rápidas del día:
@@ -306,6 +381,26 @@ fun VentasScreen(
                             productos = productos,
                             onProducto = { productoCantidad = it },
                             onGrupo = { grupoVariantes = it },
+                            esFrecuentes = esFrecuentes,
+                            esAdmin = usuario.rol == Rol.ADMIN,
+                            editandoFrecuentes = editandoFrecuentes,
+                            onEditarFrecuentes = {
+                                editandoFrecuentes = it
+                            },
+                            onQuitarFrecuente = { grupo ->
+                                alcance.launch {
+                                    grupo.forEach {
+                                        db.productoDao()
+                                            .marcarFrecuente(
+                                                it.id, false, 0
+                                            )
+                                    }
+                                    programarSubidaAutomatica(db)
+                                }
+                            },
+                            onAgregarFrecuente = {
+                                eligiendoFrecuente = true
+                            },
                             modifier = Modifier
                                 .weight(1.4f)
                                 .fillMaxHeight()
@@ -374,6 +469,26 @@ fun VentasScreen(
                             productos = productos,
                             onProducto = { productoCantidad = it },
                             onGrupo = { grupoVariantes = it },
+                            esFrecuentes = esFrecuentes,
+                            esAdmin = usuario.rol == Rol.ADMIN,
+                            editandoFrecuentes = editandoFrecuentes,
+                            onEditarFrecuentes = {
+                                editandoFrecuentes = it
+                            },
+                            onQuitarFrecuente = { grupo ->
+                                alcance.launch {
+                                    grupo.forEach {
+                                        db.productoDao()
+                                            .marcarFrecuente(
+                                                it.id, false, 0
+                                            )
+                                    }
+                                    programarSubidaAutomatica(db)
+                                }
+                            },
+                            onAgregarFrecuente = {
+                                eligiendoFrecuente = true
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -486,6 +601,27 @@ fun VentasScreen(
                 )
                 grupoVariantes = null
                 mensaje = null
+            }
+        )
+    }
+
+    // Agregar un favorito desde un cuadro vacío (solo Admin).
+    if (eligiendoFrecuente) {
+        DialogoAgregarFrecuente(
+            productosActivos = productosActivos,
+            onCancelar = { eligiendoFrecuente = false },
+            onElegir = { grupo ->
+                eligiendoFrecuente = false
+                alcance.launch {
+                    val orden = (productosActivos
+                        .filter { it.frecuente }
+                        .maxOfOrNull { it.frecuenteOrden } ?: -1) + 1
+                    grupo.forEach {
+                        db.productoDao()
+                            .marcarFrecuente(it.id, true, orden)
+                    }
+                    programarSubidaAutomatica(db)
+                }
             }
         )
     }
@@ -616,14 +752,28 @@ private fun PanelProductos(
     productos: List<Producto>,
     onProducto: (Producto) -> Unit,
     onGrupo: (List<Producto>) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // Lo más frecuente: favoritos de cualquier categoría; el
+    // Admin los acomoda con Editar (X quita, cuadro vacío
+    // agrega, Hecho sale), como en Loyverse.
+    esFrecuentes: Boolean = false,
+    esAdmin: Boolean = false,
+    editandoFrecuentes: Boolean = false,
+    onEditarFrecuentes: (Boolean) -> Unit = {},
+    onQuitarFrecuente: (List<Producto>) -> Unit = {},
+    onAgregarFrecuente: () -> Unit = {}
 ) {
-    // Agrupar por nombre normalizado dentro de la categoria:
-    // "tortilla $32" y "tortilla $40" dejan de ser dos botones
-    // duplicados y pasan a un solo boton con variantes, como
-    // en Loyverse. El orden es el de primera aparicion.
-    val grupos = productos.groupBy { nombreNormalizado(it.nombre) }
-        .values.toList()
+    // Agrupar por nombre normalizado + categoría: "tortilla
+    // $32" y "tortilla $40" dejan de ser dos botones duplicados
+    // y pasan a un solo boton con variantes, como en Loyverse.
+    // La categoría va en la llave para que en Lo más frecuente
+    // no se mezclen productos homónimos de categorías distintas.
+    // El orden es el de primera aparicion (en frecuentes, el
+    // orden guardado de la cuadrícula).
+    val grupos = productos.groupBy {
+        nombreNormalizado(it.nombre) + "|" + it.categoria.lowercase()
+    }.values.toList()
+    val editando = esFrecuentes && esAdmin && editandoFrecuentes
     Column(modifier = modifier) {
         ScrollableTabRow(
             selectedTabIndex = categorias.indexOf(categoria)
@@ -637,7 +787,9 @@ private fun PanelProductos(
                     onClick = { onCategoria(cat) },
                     text = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
+                            if (cat == PESTANA_FRECUENTES) {
+                                Text("★", color = VerdeOscuro)
+                            } else Box(
                                 modifier = Modifier
                                     .size(12.dp)
                                     .background(
@@ -662,16 +814,51 @@ private fun PanelProductos(
                 )
             }
         }
+        if (esFrecuentes && esAdmin) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                if (editando) {
+                    Text(
+                        "Toca la X para quitar un favorito o un " +
+                            "cuadro vacío para agregar otro",
+                        color = CafeClaro,
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    )
+                }
+                OutlinedButton(
+                    onClick = { onEditarFrecuentes(!editando) }
+                ) {
+                    Text(
+                        if (editando) "Hecho"
+                        else "Editar frecuentes"
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(10.dp))
-        if (productos.isEmpty()) {
+        if (productos.isEmpty() && !editando) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "Sin productos en esta categoría",
+                    if (esFrecuentes)
+                        "Todavía no hay favoritos. " +
+                            if (esAdmin)
+                                "Toca Editar frecuentes para agregar."
+                            else "El Admin los elige en su tablet."
+                    else "Sin productos en esta categoría",
                     color = CafeClaro,
-                    fontSize = 16.sp
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(16.dp)
                 )
             }
         } else {
@@ -683,7 +870,10 @@ private fun PanelProductos(
             ) {
                 items(
                     grupos,
-                    key = { nombreNormalizado(it.first().nombre) }
+                    key = {
+                        nombreNormalizado(it.first().nombre) + "|" +
+                            it.first().categoria.lowercase()
+                    }
                 ) { grupo ->
                     val producto = grupo.first()
                     val esGrupo = grupo.size > 1
@@ -698,7 +888,7 @@ private fun PanelProductos(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .clickable(enabled = !editando) {
                                 if (esGrupo) onGrupo(grupo)
                                 else onProducto(producto)
                             },
@@ -707,6 +897,7 @@ private fun PanelProductos(
                         ),
                         elevation = CardDefaults.cardElevation(2.dp)
                     ) {
+                        Box {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
@@ -772,6 +963,59 @@ private fun PanelProductos(
                                 )
                             }
                             }
+                        }
+                        if (editando) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(4.dp)
+                                    .size(30.dp)
+                                    .background(
+                                        Color.White, CircleShape
+                                    )
+                                    .border(
+                                        1.dp, CafeClaro, CircleShape
+                                    )
+                                    .clickable {
+                                        onQuitarFrecuente(grupo)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "✕",
+                                    color = RojoError,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        }
+                    }
+                }
+                if (editando) {
+                    // Cuadros vacíos para agregar, como en
+                    // Loyverse: se completa la cuadrícula de 20
+                    // (5 x 4 de su foto) y siempre queda al
+                    // menos uno.
+                    val vacios = (20 - grupos.size)
+                        .coerceIn(1, 20)
+                    items(vacios) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 150.dp)
+                                .border(
+                                    2.dp, CafeClaro,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable { onAgregarFrecuente() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "+",
+                                fontSize = 34.sp,
+                                color = CafeClaro,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -1383,6 +1627,103 @@ private fun DialogoVariantes(
                 }
             }) { Text("Agregar al ticket") }
         },
+        dismissButton = {
+            TextButton(onClick = onCancelar) { Text("Cancelar") }
+        }
+    )
+}
+
+// Buscador para agregar un favorito: cualquier producto activo
+// que todavía no esté en Lo más frecuente, agrupado por nombre
+// + categoría (las variantes entran juntas, como en Loyverse).
+@Composable
+private fun DialogoAgregarFrecuente(
+    productosActivos: List<Producto>,
+    onCancelar: () -> Unit,
+    onElegir: (List<Producto>) -> Unit
+) {
+    var busqueda by remember { mutableStateOf("") }
+    val grupos = productosActivos
+        .groupBy {
+            nombreNormalizado(it.nombre) + "|" +
+                it.categoria.lowercase()
+        }
+        .values
+        .filter { grupo -> grupo.none { it.frecuente } }
+        .filter { grupo ->
+            val texto = busqueda.trim()
+            texto.isBlank() ||
+                grupo.first().nombre.contains(texto, ignoreCase = true) ||
+                grupo.first().categoria.contains(texto, ignoreCase = true)
+        }
+        .sortedBy { it.first().nombre.lowercase() }
+    AlertDialog(
+        onDismissRequest = onCancelar,
+        title = { Text("Agregar a Lo más frecuente") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = busqueda,
+                    onValueChange = { busqueda = it },
+                    label = { Text("Buscar producto o categoría") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                if (grupos.isEmpty()) {
+                    Text(
+                        "No hay productos para agregar con ese nombre.",
+                        color = CafeClaro
+                    )
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                ) {
+                    items(
+                        grupos,
+                        key = {
+                            nombreNormalizado(it.first().nombre) +
+                                "|" + it.first().categoria.lowercase()
+                        }
+                    ) { grupo ->
+                        val producto = grupo.first()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onElegir(grupo) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    producto.nombre,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CafeGarza
+                                )
+                                Text(
+                                    producto.categoria +
+                                        if (grupo.size > 1)
+                                            " • ${grupo.size} variantes"
+                                        else "",
+                                    color = CafeClaro,
+                                    fontSize = 13.sp
+                                )
+                            }
+                            Text(
+                                "desde " +
+                                    pesos(grupo.minOf { it.precioCentavos }),
+                                color = VerdeOscuro,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        HorizontalDivider(color = Color(0xFFEEEEEE))
+                    }
+                }
+            }
+        },
+        confirmButton = {},
         dismissButton = {
             TextButton(onClick = onCancelar) { Text("Cancelar") }
         }

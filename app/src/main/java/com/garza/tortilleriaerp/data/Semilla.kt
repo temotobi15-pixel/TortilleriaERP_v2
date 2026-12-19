@@ -14,9 +14,9 @@ import kotlinx.coroutines.flow.first
  */
 suspend fun sembrarSiHaceFalta(db: AppDatabase) {
     // Categorías reales de Garza en Loyverse (arreglo 8), con su
-    // color. Se siembran una sola vez (arreglo 9): solo si
-    // ninguna de las seis existe todavía. Así, si el usuario
-    // renombra o borra una, no reaparece vacía al reiniciar.
+    // color. Se siembran SOLO en el primer arranque (sin
+    // usuarios todavía y tabla vacía): si el Admin elimina una
+    // categoría, o todas, no resucita al reiniciar.
     val categoriasReales = listOf(
         CategoriaProducto("Bebidas", ColorCategoria.GRIS),
         CategoriaProducto("Dulces y Botanas", ColorCategoria.ROSA),
@@ -26,8 +26,7 @@ suspend fun sembrarSiHaceFalta(db: AppDatabase) {
         CategoriaProducto("Tortillería", ColorCategoria.AMARILLO)
     )
     val existentes = db.categoriaDao().todas().first()
-        .map { it.nombre }.toSet()
-    if (categoriasReales.none { it.nombre in existentes }) {
+    if (existentes.isEmpty() && db.usuarioDao().contar() == 0) {
         categoriasReales.forEach { db.categoriaDao().insertar(it) }
     }
 
