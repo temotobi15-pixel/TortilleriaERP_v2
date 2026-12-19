@@ -959,7 +959,7 @@ private fun PanelProductos(
             // sin scroll (columnas fijas y alto de celda según
             // filas). Las demás categorías siguen adaptativas.
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val columnasFijas = if (maxWidth > 640.dp) 5 else 4
+            val columnasFijas = if (maxWidth > 520.dp) 5 else 4
             val celdas = grupos.size +
                 if (editando) (20 - grupos.size).coerceIn(1, 20) else 0
             val filas = if (esFrecuentes)
@@ -967,6 +967,13 @@ private fun PanelProductos(
                     .coerceAtLeast(1) else 1
             val altoCelda = if (esFrecuentes)
                 (maxHeight - 10.dp * (filas - 1)) / filas else 0.dp
+            // En frecuentes la foto se achica segun el alto de
+            // la celda: nombre (2 lineas) y precio siempre
+            // visibles, como en las demas categorias, sin
+            // scroll. Antes el contenido se recortaba y solo
+            // se veia la imagen.
+            val tamanoFotoFrecuentes =
+                ((altoCelda.value - 82f).toInt()).coerceIn(26, 54)
             LazyVerticalGrid(
                 columns = if (esFrecuentes)
                     GridCells.Fixed(columnasFijas)
@@ -1029,29 +1036,39 @@ private fun PanelProductos(
                                     )
                             )
                             Column(
-                                modifier = Modifier.padding(10.dp),
+                                modifier = Modifier.padding(
+                                    if (esFrecuentes) 5.dp else 10.dp
+                                ),
                                 horizontalAlignment =
                                     Alignment.CenterHorizontally
                             ) {
                             FotoProducto(
                                 productoFoto,
-                                tamano = if (esFrecuentes) 42 else 72,
+                                tamano = if (esFrecuentes)
+                                    tamanoFotoFrecuentes else 72,
                                 colorCategoria = coloresCategoria[
                                     producto.categoria.lowercase()
                                 ] ?: ColorCategoria.GRIS
                             )
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(
+                                if (esFrecuentes) 3.dp else 6.dp
+                            ))
                             Text(
                                 producto.nombre,
                                 fontWeight = FontWeight.Bold,
                                 color = CafeGarza,
                                 textAlign = TextAlign.Center,
                                 fontSize = if (esFrecuentes)
-                                    14.sp else 16.sp,
-                                maxLines = 2
+                                    13.sp else 16.sp,
+                                lineHeight = if (esFrecuentes)
+                                    15.sp else 19.sp,
+                                maxLines = 2,
+                                overflow =
+                                    androidx.compose.ui.text.style
+                                        .TextOverflow.Ellipsis
                             )
                             if (esGrupo) {
-                                Text(
+                                if (!esFrecuentes) Text(
                                     "${grupo.size} variantes",
                                     color = CafeClaro,
                                     fontSize = 13.sp
@@ -1062,12 +1079,18 @@ private fun PanelProductos(
                                 val mismaUnidad =
                                     grupo.all { it.unidad == producto.unidad }
                                 Text(
-                                    "desde " + pesos(desde) +
+                                    (if (esFrecuentes)
+                                        "${grupo.size} var. · "
+                                    else "") +
+                                        "desde " + pesos(desde) +
                                         if (!mismaUnidad) ""
                                         else if (producto.unidad == Unidad.KG)
                                             " /kg" else " /pieza",
                                     color = VerdeOscuro,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = if (esFrecuentes)
+                                        13.sp else 15.sp,
+                                    maxLines = 1
                                 )
                             } else {
                                 Text(
@@ -1075,7 +1098,10 @@ private fun PanelProductos(
                                         if (producto.unidad == Unidad.KG)
                                             " /kg" else " /pieza",
                                     color = VerdeOscuro,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = if (esFrecuentes)
+                                        13.sp else 15.sp,
+                                    maxLines = 1
                                 )
                             }
                             }
@@ -1290,7 +1316,9 @@ private fun PanelTicket(
             }
 
             if (mensaje != null) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(
+                                if (esFrecuentes) 3.dp else 6.dp
+                            ))
                 Text(mensaje, color = VerdeOscuro, fontSize = 14.sp)
             }
 
@@ -1340,7 +1368,9 @@ private fun PanelTicket(
                     }
                 }
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(
+                                if (esFrecuentes) 3.dp else 6.dp
+                            ))
             BotonGrande(
                 texto = if (borrador.montoAbonadoCentavos > 0)
                     "Cobrar saldo ${pesos(borrador.saldoCentavos)}"
