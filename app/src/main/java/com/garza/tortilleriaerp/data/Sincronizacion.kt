@@ -78,6 +78,23 @@ import java.util.UUID
  * que el catálogo nunca se atore, y la bajada conserva lo
  * local. Eliminar una categoría viaja como activo=false y
  * sus productos ya van movidos a "Sin categoría".
+ *
+ * TICKETS GUARDADOS COMPARTIDOS (2026-12-19): además de subir
+ * ventas, cada tablet BAJA los tickets POR_COBRAR de la nube
+ * (con líneas y abonos), así un ticket guardado sin cobrar en
+ * una tablet se ve y se puede cobrar/abonar en cualquiera.
+ * Al cobrarlo en una, las demás lo ven COBRADO y deja de
+ * aparecer como pendiente en la siguiente sincronización
+ * (al abrir Ventas, cada 45 s, al abrir Tickets guardados y
+ * al volver internet). Empareja por uuid: nunca duplica. Un
+ * cambio local aún sin subir y más nuevo que el de la nube
+ * NO se pisa. Los pagos que bajan van marcados remoto: se
+ * ven en el historial pero no entran a la caja de esta
+ * tablet. Requiere las tablas de supabase-fase2.sql; el
+ * script supabase-tickets-compartidos.sql las crea si faltan
+ * (si no existen, la subida queda pendiente y se reintenta
+ * sola, pero nunca sube: ese era el "Ventas pendientes"
+ * atorado de la prueba real).
  */
 
 data class ResultadoSync(
@@ -290,9 +307,24 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 } catch (e: Exception) {
                     errorVentas = e.message ?: "sin conexión"
                 }
+                // Tickets guardados compartidos: bajar los
+                // POR_COBRAR de las demás tablets (y el nuevo
+                // estado de los propios ya cobrados fuera).
+                // Va aparte: si la subida falló, igual se baja.
+                var compartidos = 0
+                var errorTickets: String? = null
+                try {
+                    compartidos = bajarTicketsCompartidos(
+                        db, url, llave
+                    )
+                } catch (e: Exception) {
+                    errorTickets = e.message ?: "sin conexión"
+                }
                 val pendientes = contarPendientesVentas(db)
 
-                if (errorCatalogo == null && errorVentas == null) {
+                if (errorCatalogo == null && errorVentas == null &&
+                    errorTickets == null
+                ) {
                     val ahora = System.currentTimeMillis()
                     db.configuracionDao().actualizar(
                         config.copy(ultimaSincronizacion = ahora)
@@ -311,16 +343,33 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                         else
                             "Catálogo actualizado: " +
                                 "$bajados productos.") +
-                            if (subidos > 0)
+                            (if (subidos > 0)
                                 " Ventas subidas: $subidos registros."
-                            else " Ventas al día."
+                            else " Ventas al día.") +
+                            if (compartidos > 0)
+                                " Tickets guardados compartidos " +
+                                    "al día: $compartidos."
+                            else ""
                     )
                 } else {
+                    val faltanTablas = listOfNotNull(
+                        errorVentas, errorTickets
+                    ).any {
+                        it.contains("404") ||
+                            it.contains("PGRST205") ||
+                            it.contains("does not exist") ||
+                            it.contains("Could not find the table")
+                    }
                     _estadoSync.value = _estadoSync.value.copy(
                         tipo = if (pendientes > 0 || subidaPendiente)
                             TipoEstadoSync.PENDIENTE
                         else TipoEstadoSync.SIN_CONEXION,
-                        mensaje = "Sin conexión; se vende con lo " +
+                        mensaje = if (faltanTablas)
+                            "Faltan las tablas de tickets en " +
+                                "Supabase: corre el script " +
+                                "supabase-tickets-compartidos.sql " +
+                                "y lo pendiente sube solo."
+                        else "Sin conexión; se vende con lo " +
                             "local y se reintenta solo.",
                         pendientesVentas = pendientes
                     )
@@ -329,9 +378,14 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                         "No se pudo sincronizar todo (" +
                             listOfNotNull(
                                 errorCatalogo?.let { "catálogo: $it" },
-                                errorVentas?.let { "ventas: $it" }
+                                errorVentas?.let { "ventas: $it" },
+                                errorTickets?.let { "tickets: $it" }
                             ).joinToString("; ") +
-                            "). La app sigue vendiendo con lo local."
+                            "). La app sigue vendiendo con lo local." +
+                            if (faltanTablas)
+                                " Corre en Supabase el script " +
+                                    "supabase-tickets-compartidos.sql."
+                            else ""
                     )
                 }
             } catch (e: Exception) {
@@ -688,9 +742,12 @@ private suspend fun subirVentas(
                         JSONObject().put("activo", false).toString(),
                         retornoMinimo = true
                     )
-                } catch (e: ProtocolException) {
-                    // Sin PATCH en este Android: no atorar la
-                    // subida por el apagado de líneas viejas.
+                } catch (e: Exception) {
+                    // Sin PATCH en este Android u otro fallo:
+                    // no atorar la subida por el apagado de
+                    // líneas viejas (antes esto dejaba las
+                    // ventas pendientes para siempre, porque
+                    // nunca se marcaban como subidas).
                 }
             }
             selladas.forEach { (l, datos) ->
@@ -889,6 +946,269 @@ private suspend fun subirVentas(
     }
 
     return subidos
+}
+
+// ---------- Bajada de tickets guardados compartidos ----------
+
+/*
+ * Baja de la nube los tickets POR_COBRAR (de cualquier
+ * tablet) con sus líneas y abonos, y el estado nuevo de los
+ * POR_COBRAR locales que ya se cobraron en otra tablet.
+ * Empareja por uuid: reintentar nunca duplica. Reglas:
+ * - Cambio local sin subir y más nuevo que el de la nube:
+ *   no se pisa (la subida lo manda en cuanto haya red).
+ * - Líneas: se reemplazan solo si el conjunto de uuids
+ *   cambió y ninguna línea local está pendiente de subir.
+ * - Pagos que bajan: remoto = true, no entran a esta caja.
+ * - Usuario/producto de otra tablet se empareja por nombre
+ *   o uuid; los id locales no coinciden entre tablets.
+ * Devuelve cuántos tickets compartidos quedaron al día.
+ */
+private suspend fun bajarTicketsCompartidos(
+    db: AppDatabase, url: String, llave: String
+): Int {
+    val remotos = mutableListOf<JSONObject>()
+    val porCobrarNube = JSONArray(
+        peticion(
+            "$url/rest/v1/ticket?select=*&estado=eq.POR_COBRAR" +
+                "&order=actualizado_en.desc&limit=500",
+            llave, "GET", null
+        )
+    )
+    for (i in 0 until porCobrarNube.length()) {
+        remotos.add(porCobrarNube.getJSONObject(i))
+    }
+    val uuidsNube = remotos.map { it.optString("uuid") }.toSet()
+
+    // POR_COBRAR locales que ya no están pendientes en la
+    // nube: preguntar su estado (cobrado/abonado fuera).
+    val faltantes = db.ticketDao().porCobrarAhora()
+        .map { it.uuid }
+        .filter { it.isNotBlank() && it !in uuidsNube }
+    for (lote in faltantes.chunked(50)) {
+        val lista = lote.joinToString(",")
+        val respuesta = JSONArray(
+            peticion(
+                "$url/rest/v1/ticket?select=*&uuid=in.($lista)",
+                llave, "GET", null
+            )
+        )
+        for (i in 0 until respuesta.length()) {
+            remotos.add(respuesta.getJSONObject(i))
+        }
+    }
+    if (remotos.isEmpty()) return 0
+
+    val uuids = remotos.map { it.optString("uuid") }
+        .filter { it.isNotBlank() }
+    if (uuids.isEmpty()) return 0
+
+    // Líneas activas y pagos de esos tickets, en lotes.
+    val lineasPorTicket = mutableMapOf<String, List<JSONObject>>()
+    val pagosPorTicket = mutableMapOf<String, List<JSONObject>>()
+    for (lote in uuids.chunked(50)) {
+        val lista = lote.joinToString(",")
+        val lineas = JSONArray(
+            peticion(
+                "$url/rest/v1/ticket_detalle?select=*" +
+                    "&activo=eq.true&ticket_uuid=in.($lista)",
+                llave, "GET", null
+            )
+        )
+        val agrupadas = mutableMapOf<String, MutableList<JSONObject>>()
+        for (i in 0 until lineas.length()) {
+            val o = lineas.getJSONObject(i)
+            agrupadas.getOrPut(o.optString("ticket_uuid")) {
+                mutableListOf()
+            }.add(o)
+        }
+        lineasPorTicket.putAll(agrupadas)
+        val pagos = JSONArray(
+            peticion(
+                "$url/rest/v1/pago_ticket?select=*" +
+                    "&ticket_uuid=in.($lista)",
+                llave, "GET", null
+            )
+        )
+        val agrupados = mutableMapOf<String, MutableList<JSONObject>>()
+        for (i in 0 until pagos.length()) {
+            val o = pagos.getJSONObject(i)
+            agrupados.getOrPut(o.optString("ticket_uuid")) {
+                mutableListOf()
+            }.add(o)
+        }
+        pagosPorTicket.putAll(agrupados)
+    }
+
+    val usuarios = db.usuarioDao().todosAhora()
+    fun usuarioLocal(nombre: String, idLocalRemoto: Long): Long {
+        usuarios.firstOrNull {
+            it.nombre.equals(nombre.trim(), ignoreCase = true)
+        }?.let { return it.id }
+        usuarios.firstOrNull { it.id == idLocalRemoto }
+            ?.let { return it.id }
+        return usuarios.firstOrNull { it.rol == Rol.ADMIN }?.id
+            ?: usuarios.firstOrNull()?.id ?: 1L
+    }
+    val productos = db.productoDao().todosAhora()
+    val productoPorUuid = productos
+        .filter { it.uuid.isNotBlank() }
+        .associate { it.uuid to it.id }
+    fun productoLocal(o: JSONObject): Long? {
+        if (!o.isNull("producto_uuid")) {
+            productoPorUuid[o.optString("producto_uuid")]
+                ?.let { return it }
+        }
+        val nombre = o.optString("nombre_producto")
+        productos.firstOrNull {
+            nombre.equals(it.nombre, ignoreCase = true) ||
+                nombre.startsWith(
+                    it.nombre + " ", ignoreCase = true
+                )
+        }?.let { return it.id }
+        return productos.firstOrNull()?.id
+    }
+
+    var alDia = 0
+    for (o in remotos) {
+        val uuid = o.optString("uuid")
+        if (uuid.isBlank()) continue
+        val existente = db.ticketDao().porUuid(uuid)
+        val actualizadoRemoto =
+            fechaMillis(o.optString("actualizado_en"))
+        // Lo local sin subir y más nuevo manda: no pisarlo.
+        if (existente != null && existente.pendienteSubir &&
+            existente.actualizadoEn > actualizadoRemoto
+        ) continue
+        val ahora = System.currentTimeMillis()
+        val creadoRemoto =
+            fechaMillis(o.optString("fecha_hora_creacion"))
+        val ticket = Ticket(
+            id = existente?.id ?: 0,
+            fechaHoraCreacion = if (creadoRemoto > 0) creadoRemoto
+                else existente?.fechaHoraCreacion ?: ahora,
+            fechaDia = o.optString("fecha_dia")
+                .ifBlank { existente?.fechaDia ?: "" },
+            cliente = o.optString("cliente"),
+            creadoPorId = existente?.creadoPorId ?: usuarioLocal(
+                o.optString("creado_por_nombre"),
+                o.optLong("creado_por_id_local")
+            ),
+            estado = o.optString(
+                "estado", EstadoTicket.POR_COBRAR
+            ),
+            formaPago = if (o.isNull("forma_pago")) null
+                else o.optString("forma_pago")
+                    .takeIf { it.isNotBlank() },
+            totalCentavos = o.optLong("total_centavos"),
+            descuentoCentavos = o.optLong("descuento_centavos"),
+            descuentoMotivo = o.optString("descuento_motivo"),
+            montoAbonadoCentavos =
+                o.optLong("monto_abonado_centavos"),
+            fechaHoraCobro = if (o.isNull("fecha_hora_cobro")) null
+                else fechaMillis(o.optString("fecha_hora_cobro"))
+                    .takeIf { it > 0 },
+            cobradoPorId = if (o.isNull("cobrado_por_id_local"))
+                existente?.cobradoPorId
+            else existente?.cobradoPorId ?: usuarioLocal(
+                o.optString("cobrado_por_nombre"),
+                o.optLong("cobrado_por_id_local")
+            ),
+            montoDevueltoCentavos =
+                o.optLong("monto_devuelto_centavos"),
+            uuid = uuid,
+            actualizadoEn = if (actualizadoRemoto > 0)
+                actualizadoRemoto else ahora,
+            pendienteSubir = false,
+            origenTablet = o.optString("origen_tablet"),
+            remoto = existente?.remoto ?: true
+        )
+        val ticketId = if (existente == null) {
+            db.ticketDao().insertar(ticket)
+        } else {
+            db.ticketDao().actualizar(ticket)
+            ticket.id
+        }
+
+        // Líneas: reemplazar solo si cambiaron en la nube y
+        // ninguna local espera subir (edición en curso aquí).
+        val lineasRemotas = lineasPorTicket[uuid].orEmpty()
+        if (lineasRemotas.isNotEmpty()) {
+            val lineasLocales =
+                db.ticketDetalleDao().deTicket(ticketId)
+            val uuidsLocales = lineasLocales.map { it.uuid }.toSet()
+            val uuidsRemotos = lineasRemotas
+                .map { it.optString("uuid") }.toSet()
+            if (uuidsLocales != uuidsRemotos &&
+                lineasLocales.none { it.pendienteSubir }
+            ) {
+                val nuevas = lineasRemotas.mapNotNull { l ->
+                    val productoId = productoLocal(l)
+                        ?: return@mapNotNull null
+                    TicketDetalle(
+                        ticketId = ticketId,
+                        productoId = productoId,
+                        nombreProducto =
+                            l.optString("nombre_producto"),
+                        cantidad = l.optDouble("cantidad"),
+                        unidad = l.optString("unidad", Unidad.KG),
+                        precioUnitarioCentavos =
+                            l.optLong("precio_unitario_centavos"),
+                        subtotalCentavos =
+                            l.optLong("subtotal_centavos"),
+                        uuid = l.optString("uuid"),
+                        actualizadoEn = fechaMillis(
+                            l.optString("actualizado_en")
+                        ),
+                        pendienteSubir = false,
+                        origenTablet =
+                            l.optString("origen_tablet")
+                    )
+                }
+                if (nuevas.isNotEmpty()) {
+                    db.ticketDetalleDao().borrarDeTicket(ticketId)
+                    db.ticketDetalleDao().insertarTodas(nuevas)
+                }
+            }
+        }
+
+        // Abonos/pagos de otras tablets: historial visible,
+        // fuera de la caja de esta tablet (remoto = true).
+        for (pago in pagosPorTicket[uuid].orEmpty()) {
+            val pagoUuid = pago.optString("uuid")
+            if (pagoUuid.isBlank()) continue
+            if (db.pagoTicketDao().porUuid(pagoUuid) != null) {
+                continue
+            }
+            val fechaPago = fechaMillis(pago.optString("fecha_hora"))
+            db.pagoTicketDao().insertar(
+                PagoTicket(
+                    ticketId = ticketId,
+                    montoCentavos = pago.optLong("monto_centavos"),
+                    formaPago = pago.optString(
+                        "forma_pago", FormaPago.EFECTIVO
+                    ),
+                    usuarioId = usuarioLocal(
+                        pago.optString("usuario_nombre"),
+                        pago.optLong("usuario_id_local")
+                    ),
+                    fechaHora = if (fechaPago > 0) fechaPago
+                        else ahora,
+                    fechaDia = pago.optString("fecha_dia"),
+                    esAbono = pago.optBoolean("es_abono", false),
+                    uuid = pagoUuid,
+                    actualizadoEn = fechaMillis(
+                        pago.optString("actualizado_en")
+                    ),
+                    pendienteSubir = false,
+                    origenTablet = pago.optString("origen_tablet"),
+                    remoto = true
+                )
+            )
+        }
+        alDia++
+    }
+    return alDia
 }
 
 private suspend fun contarPendientesVentas(db: AppDatabase): Int =

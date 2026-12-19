@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CierreDia::class,
         CategoriaProducto::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -48,7 +48,7 @@ abstract class AppDatabase : RoomDatabase() {
                 ).addMigrations(
                     MIGRACION_1_2, MIGRACION_2_3,
                     MIGRACION_3_4, MIGRACION_4_5, MIGRACION_5_6,
-                    MIGRACION_6_7
+                    MIGRACION_6_7, MIGRACION_7_8
                 )
                     .build().also { instancia = it }
             }
@@ -191,6 +191,24 @@ val MIGRACION_6_7 = object : androidx.room.migration.Migration(6, 7) {
         db.execSQL(
             "ALTER TABLE `Configuracion` ADD COLUMN " +
                 "`frecuentesPrecargados` INTEGER NOT NULL DEFAULT 0"
+        )
+    }
+}
+
+// Migración 7 -> 8 (tickets guardados compartidos): remoto en
+// Ticket y PagoTicket. Un ticket POR_COBRAR guardado en otra
+// tablet baja de Supabase y se ve/cobra en todas; sus pagos
+// remotos no entran a la caja de esta tablet. Solo agrega
+// columnas con default; no toca ningún dato.
+val MIGRACION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `Ticket` ADD COLUMN " +
+                "`remoto` INTEGER NOT NULL DEFAULT 0"
+        )
+        db.execSQL(
+            "ALTER TABLE `PagoTicket` ADD COLUMN " +
+                "`remoto` INTEGER NOT NULL DEFAULT 0"
         )
     }
 }

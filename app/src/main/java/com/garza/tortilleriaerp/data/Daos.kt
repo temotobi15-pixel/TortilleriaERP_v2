@@ -18,6 +18,11 @@ interface UsuarioDao {
     @Query("SELECT * FROM Usuario ORDER BY nombre")
     fun todos(): Flow<List<Usuario>>
 
+    // Tickets compartidos: emparejar el usuario de otra
+    // tablet por nombre (los id locales no coinciden).
+    @Query("SELECT * FROM Usuario ORDER BY nombre")
+    suspend fun todosAhora(): List<Usuario>
+
     @Query("SELECT COUNT(*) FROM Usuario")
     suspend fun contar(): Int
 
@@ -155,6 +160,16 @@ interface TicketDao {
     )
     fun porCobrar(): Flow<List<Ticket>>
 
+    // Tickets compartidos (bajada de POR_COBRAR de la nube).
+    @Query(
+        "SELECT * FROM Ticket WHERE estado = 'POR_COBRAR' " +
+            "ORDER BY fechaHoraCreacion DESC"
+    )
+    suspend fun porCobrarAhora(): List<Ticket>
+
+    @Query("SELECT * FROM Ticket WHERE uuid = :uuid LIMIT 1")
+    suspend fun porUuid(uuid: String): Ticket?
+
     // Recibos con movimiento en un rango (hoy): cobrados hoy o con
     // un pago/abono recibido hoy aunque sigan POR_COBRAR.
     @Query(
@@ -181,7 +196,8 @@ interface TicketDao {
     // Descuentos de los tickets que se terminaron de cobrar en el rango.
     @Query(
         "SELECT COALESCE(SUM(descuentoCentavos), 0) FROM Ticket " +
-            "WHERE fechaHoraCobro BETWEEN :desde AND :hasta"
+            "WHERE remoto = 0 AND " +
+            "fechaHoraCobro BETWEEN :desde AND :hasta"
     )
     suspend fun sumaDescuentosEntre(desde: Long, hasta: Long): Long
 
@@ -319,17 +335,22 @@ interface PagoTicketDao {
     @Query("SELECT * FROM PagoTicket WHERE ticketId = :ticketId ORDER BY fechaHora")
     suspend fun deTicket(ticketId: Long): List<PagoTicket>
 
+    @Query("SELECT * FROM PagoTicket WHERE uuid = :uuid LIMIT 1")
+    suspend fun porUuid(uuid: String): PagoTicket?
+
     // Cobrado en un rango por forma de pago (pagos completos + abonos).
     @Query(
         "SELECT COALESCE(SUM(montoCentavos), 0) FROM PagoTicket " +
-            "WHERE fechaHora BETWEEN :desde AND :hasta AND formaPago = :formaPago"
+            "WHERE remoto = 0 AND fechaHora BETWEEN :desde AND :hasta " +
+            "AND formaPago = :formaPago"
     )
     suspend fun sumaEntre(desde: Long, hasta: Long, formaPago: String): Long
 
     // De lo cobrado en el rango, cuanto fueron abonos a POR_COBRAR.
     @Query(
         "SELECT COALESCE(SUM(montoCentavos), 0) FROM PagoTicket " +
-            "WHERE fechaHora BETWEEN :desde AND :hasta AND esAbono = 1"
+            "WHERE remoto = 0 AND fechaHora BETWEEN :desde AND :hasta " +
+            "AND esAbono = 1"
     )
     suspend fun sumaAbonosEntre(desde: Long, hasta: Long): Long
 
@@ -337,7 +358,8 @@ interface PagoTicketDao {
     @Query(
         "SELECT usuarioId, COUNT(DISTINCT ticketId) AS tickets, " +
             "COALESCE(SUM(montoCentavos), 0) AS totalCentavos FROM PagoTicket " +
-            "WHERE fechaHora BETWEEN :desde AND :hasta GROUP BY usuarioId"
+            "WHERE remoto = 0 AND fechaHora BETWEEN :desde AND :hasta " +
+            "GROUP BY usuarioId"
     )
     suspend fun pagosPorUsuarioEntre(
         desde: Long, hasta: Long

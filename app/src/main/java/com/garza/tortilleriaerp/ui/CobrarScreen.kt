@@ -5,12 +5,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -58,6 +59,14 @@ import kotlinx.coroutines.launch
  * el saldo. El efectivo recibido y el cambio NO se guardan.
  * Al cobrar SIEMPRE se pregunta si se imprime el ticket
  * (decisión de temotobi, 2026-12-15). Doble toque no cobra dos veces.
+ *
+ * SIN SCROLL EN HORIZONTAL (2026-12-19, prueba real): en la
+ * tablet acostada la pantalla cabe completa en dos columnas:
+ * izquierda cliente + líneas (área pequeña desplazable si son
+ * muchas) + total; derecha método de pago, efectivo recibido,
+ * montos rápidos, cambio, Confirmar y Volver, siempre
+ * visibles sin desplazar. En vertical se compacta igual y
+ * solo desplaza si el teléfono es muy bajo.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -120,214 +129,75 @@ fun CobrarScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             val horizontal = maxWidth > maxHeight
-            val contenido: @Composable () -> Unit = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 560.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Text(
-                        "Cliente: ${borrador.cliente}",
-                        fontSize = 17.sp,
-                        color = CafeGarza
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    borrador.lineas.forEach { linea ->
-                        FilaMonto(
-                            etiqueta = "${linea.nombre} — " +
-                                "${cantidadTexto(linea.cantidad, linea.unidad)}" +
-                                " x ${pesos(linea.precioUnitarioCentavos)}",
-                            monto = pesos(linea.subtotalCentavos)
-                        )
-                    }
-                    if (borrador.descuentoAplicadoCentavos > 0 ||
-                        borrador.montoAbonadoCentavos > 0
-                    ) {
-                        Spacer(Modifier.height(8.dp))
-                        FilaMonto(
-                            "Subtotal", pesos(borrador.subtotalCentavos)
-                        )
-                        if (borrador.descuentoAplicadoCentavos > 0) {
-                            FilaMonto(
-                                "Descuento" +
-                                    if (borrador.descuentoMotivo.isNotBlank())
-                                        " (${borrador.descuentoMotivo})"
-                                    else "",
-                                "-" + pesos(
-                                    borrador.descuentoAplicadoCentavos
-                                ),
-                                color = RojoError
-                            )
-                        }
-                        FilaMonto(
-                            "Total del ticket",
-                            pesos(borrador.totalCentavos)
-                        )
-                        if (borrador.montoAbonadoCentavos > 0) {
-                            FilaMonto(
-                                "Ya abonado",
-                                "-" + pesos(borrador.montoAbonadoCentavos)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = Color.White
-                        ),
-                        elevation = CardDefaults.cardElevation(2.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                if (borrador.montoAbonadoCentavos > 0)
-                                    "Saldo a cobrar" else "Total a cobrar",
-                                color = CafeClaro
-                            )
-                            Text(
-                                pesos(total),
-                                fontSize = 42.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = VerdeOscuro
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(16.dp))
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = formaPago == FormaPago.EFECTIVO,
-                            onClick = { formaPago = FormaPago.EFECTIVO },
-                            label = { Text("Efectivo", fontSize = 16.sp) }
-                        )
-                        FilterChip(
-                            selected = formaPago == FormaPago.TARJETA,
-                            onClick = { formaPago = FormaPago.TARJETA },
-                            label = { Text("Tarjeta", fontSize = 16.sp) }
-                        )
-                        FilterChip(
-                            selected = formaPago == FormaPago.TRANSFERENCIA,
-                            onClick = {
-                                formaPago = FormaPago.TRANSFERENCIA
-                            },
-                            label = {
-                                Text("Transferencia", fontSize = 16.sp)
-                            }
-                        )
-                    }
-                    Spacer(Modifier.height(14.dp))
-
-                    if (esEfectivo) {
-                        OutlinedTextField(
-                            value = recibidoTexto,
-                            onValueChange = { recibidoTexto = it },
-                            label = { Text("Efectivo recibido ($)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    recibidoTexto = String.format(
-                                        java.util.Locale.US, "%.2f", total / 100.0
-                                    )
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Exacto") }
-                            rapidas.forEach { monto ->
-                                OutlinedButton(
-                                    onClick = {
-                                        recibidoTexto = (monto / 100).toString()
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text(pesos(monto).removeSuffix(".00")) }
-                            }
-                        }
-                        Spacer(Modifier.height(16.dp))
-                        when {
-                            recibido == null -> Text(
-                                "Cambio: —",
-                                fontSize = 22.sp,
-                                color = CafeClaro
-                            )
-                            cambio!! < 0 -> Text(
-                                "Faltan ${pesos(-cambio)}",
-                                fontSize = 28.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = RojoError
-                            )
-                            cambio == 0L -> Text(
-                                "Exacto, sin cambio",
-                                fontSize = 28.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = VerdeOscuro
-                            )
-                            else -> Text(
-                                "Cambio: ${pesos(cambio)}",
-                                fontSize = 32.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = VerdeOscuro
-                            )
-                        }
-                    } else {
-                        Text(
-                            if (formaPago == FormaPago.TRANSFERENCIA)
-                                "Pago por transferencia: no entra a caja " +
-                                    "ni se da cambio."
-                            else "Pago con tarjeta: no se da cambio.",
-                            fontSize = 17.sp,
-                            color = CafeClaro
-                        )
-                    }
-
-                    if (diaCerrado) {
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            "El día ya está cerrado. No se puede cobrar hoy.",
-                            color = RojoError,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Spacer(Modifier.height(20.dp))
-                    BotonGrande(
-                        texto = if (procesando) "Cobrando..."
-                        else "Confirmar cobro ${pesos(total)}",
-                        onClick = { confirmar() },
-                        modifier = Modifier.fillMaxWidth(),
-                        habilitado = puedeConfirmar
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = onVolver,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                    ) {
-                        Text("Volver a Ventas (no se borra el ticket)")
-                    }
-                    Spacer(Modifier.width(0.dp))
-                }
-            }
-
             if (horizontal) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.Center
-                ) { contenido() }
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    DetalleCobro(
+                        borrador = borrador,
+                        total = total,
+                        conAlturaFija = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                    ControlesCobro(
+                        formaPago = formaPago,
+                        onFormaPago = { formaPago = it },
+                        esEfectivo = esEfectivo,
+                        recibidoTexto = recibidoTexto,
+                        onRecibido = { recibidoTexto = it },
+                        total = total,
+                        rapidas = rapidas,
+                        recibido = recibido,
+                        cambio = cambio,
+                        diaCerrado = diaCerrado,
+                        procesando = procesando,
+                        puedeConfirmar = puedeConfirmar,
+                        onConfirmar = { confirmar() },
+                        onVolver = onVolver,
+                        conAlturaFija = true,
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .fillMaxHeight()
+                    )
+                }
             } else {
-                contenido()
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    DetalleCobro(
+                        borrador = borrador,
+                        total = total,
+                        conAlturaFija = false,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    ControlesCobro(
+                        formaPago = formaPago,
+                        onFormaPago = { formaPago = it },
+                        esEfectivo = esEfectivo,
+                        recibidoTexto = recibidoTexto,
+                        onRecibido = { recibidoTexto = it },
+                        total = total,
+                        rapidas = rapidas,
+                        recibido = recibido,
+                        cambio = cambio,
+                        diaCerrado = diaCerrado,
+                        procesando = procesando,
+                        puedeConfirmar = puedeConfirmar,
+                        onConfirmar = { confirmar() },
+                        onVolver = onVolver,
+                        conAlturaFija = false,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
     }
@@ -374,5 +244,246 @@ fun CobrarScreen(
                 }) { Text("No") }
             }
         )
+    }
+}
+
+// Columna izquierda: cliente, líneas y total. En horizontal
+// las líneas van en área desplazable propia y el total queda
+// fijo abajo; la pantalla completa nunca desplaza.
+@Composable
+private fun DetalleCobro(
+    borrador: TicketBorrador,
+    total: Long,
+    conAlturaFija: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Text(
+            "Cliente: ${borrador.cliente}",
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            color = CafeGarza
+        )
+        Spacer(Modifier.height(6.dp))
+        if (conAlturaFija) {
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                items(borrador.lineas) { linea ->
+                    FilaMonto(
+                        etiqueta = "${linea.nombre} — " +
+                            "${cantidadTexto(linea.cantidad, linea.unidad)}" +
+                            " x ${pesos(linea.precioUnitarioCentavos)}",
+                        monto = pesos(linea.subtotalCentavos)
+                    )
+                }
+                item { ResumenCobro(borrador) }
+            }
+        } else {
+            borrador.lineas.forEach { linea ->
+                FilaMonto(
+                    etiqueta = "${linea.nombre} — " +
+                        "${cantidadTexto(linea.cantidad, linea.unidad)}" +
+                        " x ${pesos(linea.precioUnitarioCentavos)}",
+                    monto = pesos(linea.subtotalCentavos)
+                )
+            }
+            ResumenCobro(borrador)
+        }
+        Spacer(Modifier.height(8.dp))
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = Color.White
+            ),
+            elevation = CardDefaults.cardElevation(2.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(
+                    horizontal = 16.dp, vertical = 8.dp
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    if (borrador.montoAbonadoCentavos > 0)
+                        "Saldo a cobrar" else "Total a cobrar",
+                    color = CafeClaro,
+                    fontSize = 16.sp
+                )
+                Text(
+                    pesos(total),
+                    fontSize = 36.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VerdeOscuro
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResumenCobro(borrador: TicketBorrador) {
+    if (borrador.descuentoAplicadoCentavos > 0 ||
+        borrador.montoAbonadoCentavos > 0
+    ) {
+        Spacer(Modifier.height(6.dp))
+        FilaMonto("Subtotal", pesos(borrador.subtotalCentavos))
+        if (borrador.descuentoAplicadoCentavos > 0) {
+            FilaMonto(
+                "Descuento" +
+                    if (borrador.descuentoMotivo.isNotBlank())
+                        " (${borrador.descuentoMotivo})" else "",
+                "-" + pesos(borrador.descuentoAplicadoCentavos),
+                color = RojoError
+            )
+        }
+        FilaMonto("Total del ticket", pesos(borrador.totalCentavos))
+        if (borrador.montoAbonadoCentavos > 0) {
+            FilaMonto(
+                "Ya abonado",
+                "-" + pesos(borrador.montoAbonadoCentavos)
+            )
+        }
+    }
+}
+
+// Columna derecha: método, efectivo, montos rápidos, cambio
+// y botones. Todo visible sin desplazar en horizontal.
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ControlesCobro(
+    formaPago: String,
+    onFormaPago: (String) -> Unit,
+    esEfectivo: Boolean,
+    recibidoTexto: String,
+    onRecibido: (String) -> Unit,
+    total: Long,
+    rapidas: List<Long>,
+    recibido: Long?,
+    cambio: Long?,
+    diaCerrado: Boolean,
+    procesando: Boolean,
+    puedeConfirmar: Boolean,
+    onConfirmar: () -> Unit,
+    onVolver: () -> Unit,
+    conAlturaFija: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = formaPago == FormaPago.EFECTIVO,
+                onClick = { onFormaPago(FormaPago.EFECTIVO) },
+                label = { Text("Efectivo", fontSize = 16.sp) }
+            )
+            FilterChip(
+                selected = formaPago == FormaPago.TARJETA,
+                onClick = { onFormaPago(FormaPago.TARJETA) },
+                label = { Text("Tarjeta", fontSize = 16.sp) }
+            )
+            FilterChip(
+                selected = formaPago == FormaPago.TRANSFERENCIA,
+                onClick = { onFormaPago(FormaPago.TRANSFERENCIA) },
+                label = { Text("Transferencia", fontSize = 16.sp) }
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+
+        if (esEfectivo) {
+            OutlinedTextField(
+                value = recibidoTexto,
+                onValueChange = onRecibido,
+                label = { Text("Efectivo recibido ($)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        onRecibido(
+                            String.format(
+                                java.util.Locale.US, "%.2f",
+                                total / 100.0
+                            )
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Exacto") }
+                rapidas.forEach { monto ->
+                    OutlinedButton(
+                        onClick = {
+                            onRecibido((monto / 100).toString())
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text(pesos(monto).removeSuffix(".00")) }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            when {
+                recibido == null -> Text(
+                    "Cambio: —",
+                    fontSize = 22.sp,
+                    color = CafeClaro
+                )
+                cambio!! < 0 -> Text(
+                    "Faltan ${pesos(-cambio)}",
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = RojoError
+                )
+                cambio == 0L -> Text(
+                    "Exacto, sin cambio",
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VerdeOscuro
+                )
+                else -> Text(
+                    "Cambio: ${pesos(cambio)}",
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VerdeOscuro
+                )
+            }
+        } else {
+            Text(
+                if (formaPago == FormaPago.TRANSFERENCIA)
+                    "Pago por transferencia: no entra a caja " +
+                        "ni se da cambio."
+                else "Pago con tarjeta: no se da cambio.",
+                fontSize = 16.sp,
+                color = CafeClaro
+            )
+        }
+
+        if (diaCerrado) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "El día ya está cerrado. No se puede cobrar hoy.",
+                color = RojoError,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (conAlturaFija) Spacer(Modifier.weight(1f))
+        else Spacer(Modifier.height(16.dp))
+        BotonGrande(
+            texto = if (procesando) "Cobrando..."
+            else "Confirmar cobro ${pesos(total)}",
+            onClick = onConfirmar,
+            modifier = Modifier.fillMaxWidth(),
+            habilitado = puedeConfirmar
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = onVolver,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            Text("Volver a Ventas (no se borra el ticket)")
+        }
     }
 }

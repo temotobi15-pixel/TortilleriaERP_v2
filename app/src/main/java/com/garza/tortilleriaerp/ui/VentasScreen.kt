@@ -649,8 +649,11 @@ fun VentasScreen(
         )
     }
 
-    // Tickets guardados (POR_COBRAR).
+    // Tickets guardados (POR_COBRAR), compartidos entre
+    // tablets: al abrir se sincroniza para ver también los
+    // guardados en las demás y quitar los ya cobrados fuera.
     if (mostrarGuardados) {
+        LaunchedEffect(Unit) { sincronizarCatalogo(db) }
         val guardados by db.ticketDao().porCobrar()
             .collectAsState(initial = emptyList())
         AlertDialog(
@@ -667,11 +670,23 @@ fun VentasScreen(
                                     .fillMaxWidth()
                                     .clickable {
                                         alcance.launch {
-                                            onBorradorChange(
+                                            val cargado =
                                                 cargarBorrador(db, ticket)
-                                            )
-                                            mostrarGuardados = false
-                                            mensaje = null
+                                            if (cargado.lineas.isEmpty()) {
+                                                // Ticket de otra tablet
+                                                // cuyas líneas aún no
+                                                // bajan: no abrirlo con
+                                                // total en cero.
+                                                mensaje = "Ese ticket aún " +
+                                                    "se está sincronizando; " +
+                                                    "espera unos segundos " +
+                                                    "y vuelve a abrirlo."
+                                                mostrarGuardados = false
+                                            } else {
+                                                onBorradorChange(cargado)
+                                                mostrarGuardados = false
+                                                mensaje = null
+                                            }
                                         }
                                     }
                                     .padding(vertical = 10.dp),
@@ -684,7 +699,10 @@ fun VentasScreen(
                                         color = CafeGarza
                                     )
                                     Text(
-                                        fechaHoraTexto(ticket.fechaHoraCreacion),
+                                        fechaHoraTexto(ticket.fechaHoraCreacion) +
+                                            if (ticket.origenTablet.isNotBlank())
+                                                " • " + ticket.origenTablet
+                                            else "",
                                         fontSize = 13.sp,
                                         color = CafeClaro
                                     )

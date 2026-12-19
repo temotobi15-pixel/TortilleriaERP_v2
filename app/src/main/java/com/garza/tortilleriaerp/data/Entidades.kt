@@ -230,7 +230,12 @@ data class Ticket(
     @androidx.room.ColumnInfo(defaultValue = "1")
     val pendienteSubir: Boolean = true,
     @androidx.room.ColumnInfo(defaultValue = "''")
-    val origenTablet: String = ""
+    val origenTablet: String = "",
+    // Ticket guardado que nació en otra tablet y bajó de la
+    // nube (v8): se ve y se cobra aquí, pero su descuento no
+    // cuenta en el corte de esta tablet.
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val remoto: Boolean = false
 )
 
 // Saldo pendiente de un POR_COBRAR (total menos abonos).
@@ -311,7 +316,12 @@ data class PagoTicket(
     @androidx.room.ColumnInfo(defaultValue = "1")
     val pendienteSubir: Boolean = true,
     @androidx.room.ColumnInfo(defaultValue = "''")
-    val origenTablet: String = ""
+    val origenTablet: String = "",
+    // Pago recibido en otra tablet y bajado de la nube (v8):
+    // se ve en el historial, pero NO entra a la caja ni al
+    // corte de esta tablet (el dinero entró en la otra).
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val remoto: Boolean = false
 )
 
 @Entity(

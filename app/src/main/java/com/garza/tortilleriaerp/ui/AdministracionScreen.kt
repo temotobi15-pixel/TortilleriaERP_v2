@@ -276,6 +276,9 @@ fun AdministracionScreen(
                                 )
                                 Text(
                                     fechaHoraTexto(ticket.fechaHoraCreacion) +
+                                        (if (ticket.origenTablet.isNotBlank())
+                                            " • " + ticket.origenTablet
+                                        else "") +
                                         if (ticket.montoAbonadoCentavos > 0)
                                             " • abonado " + pesos(
                                                 ticket.montoAbonadoCentavos
