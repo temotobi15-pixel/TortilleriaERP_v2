@@ -110,6 +110,10 @@ object TicketTexto {
             fila("Total", pesos(ticket.totalCentavos))
         }
         fila("Forma de pago", textoFormaPago(ticket.formaPago))
+        if (ticket.recibidoCentavos > 0) {
+            fila("Pagaron con", pesos(ticket.recibidoCentavos))
+            fila("Cambio", pesos(ticket.cambioCentavos))
+        }
         if (ticket.montoAbonadoCentavos > 0) {
             fila("Abonado", pesos(ticket.montoAbonadoCentavos))
         }

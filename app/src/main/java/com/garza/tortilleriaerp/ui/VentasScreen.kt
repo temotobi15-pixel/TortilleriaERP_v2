@@ -28,7 +28,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -79,6 +81,7 @@ import com.garza.tortilleriaerp.data.TicketBorrador
 import com.garza.tortilleriaerp.data.Unidad
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.cargarBorrador
+import com.garza.tortilleriaerp.data.eliminarTicketGuardado
 import com.garza.tortilleriaerp.data.guardarTicket
 import com.garza.tortilleriaerp.util.cantidadTexto
 import com.garza.tortilleriaerp.util.fechaHoraTexto
@@ -152,6 +155,8 @@ fun VentasScreen(
     // Modo edición de favoritos (solo Admin, estilo Loyverse).
     var editandoFrecuentes by remember { mutableStateOf(false) }
     var eligiendoFrecuente by remember { mutableStateOf(false) }
+    // Lupa de búsqueda rápida de productos (fin de día 19 dic).
+    var buscando by remember { mutableStateOf(false) }
 
     // Precarga de favoritos, una sola vez y solo desde la
     // tablet Admin (que es la que sube el catálogo): marca los
@@ -213,15 +218,14 @@ fun VentasScreen(
     // ya no sale como pestaña en ninguna tablet.
     val eliminadas = categoriasGuardadas.filter { !it.activo }
         .map { it.nombre.lowercase() }.toSet()
-    val categorias = (listOf(PESTANA_FRECUENTES) + Categoria.TODAS +
+    // Categoría eliminada NO aparece en Ventas, aunque queden
+    // productos con ese texto o sea una base (Tortilla/Masa/
+    // Fritura): antes la excepción de "en uso" y las base fijas
+    // la hacían seguir saliendo tras borrarla.
+    val categorias = (listOf(PESTANA_FRECUENTES) +
         categoriasGuardadas.filter { it.activo }.map { it.nombre } +
         categoriasEnUso).distinctBy { it.lowercase() }
-        .filterNot { nombreCat ->
-            nombreCat.lowercase() in eliminadas &&
-                categoriasEnUso.none {
-                    it.equals(nombreCat, ignoreCase = true)
-                }
-        }
+        .filterNot { it.lowercase() in eliminadas }
     val categoriaActual =
         if (categoria in categorias) categoria else categorias.first()
     val esFrecuentes = categoriaActual == PESTANA_FRECUENTES
@@ -241,9 +245,9 @@ fun VentasScreen(
     val productosActivos by flujoActivos
         .collectAsState(initial = emptyList())
 
-    // Cobrar al momento NO exige cliente (ventas rápidas del día:
-    // si el campo queda vacío va "Público en general"). Guardar sin
-    // cobrar SÍ pide nombre, porque es una cuenta por cobrar.
+    // Ni cobrar ni guardar exigen cliente: al cobrar va
+    // "Público en general" y al guardar sin cobrar se identifica
+    // con folio + fecha/hora (ver guardarTicket).
     fun validar(exigirCliente: Boolean): Boolean {
         if (diaCerrado) {
             mensaje = "El día ya está cerrado. No se pueden registrar ventas hoy."
@@ -251,10 +255,6 @@ fun VentasScreen(
         }
         if (borrador.lineas.isEmpty()) {
             mensaje = "Falta un producto"
-            return false
-        }
-        if (exigirCliente && borrador.cliente.isBlank()) {
-            mensaje = "Pon el nombre del cliente para guardar sin cobrar"
             return false
         }
         if (borrador.totalCentavos < borrador.montoAbonadoCentavos) {
@@ -338,6 +338,14 @@ fun VentasScreen(
                 titulo = "Ventas • Tickets",
                 onVolver = onVolver,
                 accionDerecha = {
+                    Row {
+                    IconButton(onClick = { buscando = true }) {
+                        Icon(
+                            Icons.Filled.Search,
+                            contentDescription = "Buscar producto",
+                            tint = Color.White
+                        )
+                    }
                     IconButton(onClick = {
                         alcance.launch { estadoMenu.open() }
                     }) {
@@ -346,6 +354,7 @@ fun VentasScreen(
                             contentDescription = "Menú de Ventas",
                             tint = Color.White
                         )
+                    }
                     }
                 }
             )
@@ -605,6 +614,20 @@ fun VentasScreen(
         )
     }
 
+    // Lupa: buscar cualquier producto activo y agregarlo al
+    // ticket sin cambiar de pestaña.
+    if (buscando) {
+        DialogoBuscarProducto(
+            productosActivos = productosActivos,
+            onCancelar = { buscando = false },
+            onElegir = { grupo ->
+                buscando = false
+                if (grupo.size > 1) grupoVariantes = grupo
+                else productoCantidad = grupo.first()
+            }
+        )
+    }
+
     // Agregar un favorito desde un cuadro vacío (solo Admin).
     if (eligiendoFrecuente) {
         DialogoAgregarFrecuente(
@@ -652,6 +675,9 @@ fun VentasScreen(
     // Tickets guardados (POR_COBRAR), compartidos entre
     // tablets: al abrir se sincroniza para ver también los
     // guardados en las demás y quitar los ya cobrados fuera.
+    var ticketAEliminar by remember {
+        mutableStateOf<com.garza.tortilleriaerp.data.Ticket?>(null)
+    }
     if (mostrarGuardados) {
         LaunchedEffect(Unit) { sincronizarCatalogo(db) }
         val guardados by db.ticketDao().porCobrar()
@@ -707,6 +733,18 @@ fun VentasScreen(
                                         color = CafeClaro
                                     )
                                 }
+                                if (ticket.montoAbonadoCentavos == 0L) {
+                                    IconButton(onClick = {
+                                        ticketAEliminar = ticket
+                                    }) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription =
+                                                "Eliminar ticket guardado",
+                                            tint = RojoError
+                                        )
+                                    }
+                                }
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
                                         pesos(
@@ -734,6 +772,43 @@ fun VentasScreen(
             confirmButton = {
                 TextButton(onClick = { mostrarGuardados = false }) {
                     Text("Cerrar")
+                }
+            }
+        )
+    }
+
+    // Confirmar eliminar ticket guardado: desaparece en todas
+    // las tablets (baja lógica sincronizada).
+    val aEliminar = ticketAEliminar
+    if (aEliminar != null) {
+        AlertDialog(
+            onDismissRequest = { ticketAEliminar = null },
+            title = { Text("Eliminar ticket guardado") },
+            text = {
+                Text(
+                    "¿Eliminar el ticket #${aEliminar.id} de " +
+                        "${aEliminar.cliente} por " +
+                        pesos(aEliminar.totalCentavos) +
+                        "? Desaparecerá en todas las tablets."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    ticketAEliminar = null
+                    alcance.launch {
+                        if (eliminarTicketGuardado(db, aEliminar.id)) {
+                            mensaje = "Ticket #${aEliminar.id} eliminado"
+                            sincronizarCatalogo(db)
+                        } else {
+                            mensaje = "Ese ticket ya tiene abonos; " +
+                                "no se puede eliminar"
+                        }
+                    }
+                }) { Text("Sí, eliminar", color = RojoError) }
+            },
+            dismissButton = {
+                TextButton(onClick = { ticketAEliminar = null }) {
+                    Text("Cancelar")
                 }
             }
         )
@@ -796,7 +871,7 @@ private fun PanelProductos(
         ScrollableTabRow(
             selectedTabIndex = categorias.indexOf(categoria)
                 .coerceAtLeast(0),
-            containerColor = Color.White,
+            containerColor = SuperficieGarza,
             edgePadding = 0.dp
         ) {
             categorias.forEach { cat ->
@@ -880,10 +955,25 @@ private fun PanelProductos(
                 )
             }
         } else {
+            // Lo más frecuente: áreas definidas que caben todas
+            // sin scroll (columnas fijas y alto de celda según
+            // filas). Las demás categorías siguen adaptativas.
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val columnasFijas = if (maxWidth > 640.dp) 5 else 4
+            val celdas = grupos.size +
+                if (editando) (20 - grupos.size).coerceIn(1, 20) else 0
+            val filas = if (esFrecuentes)
+                ((celdas + columnasFijas - 1) / columnasFijas)
+                    .coerceAtLeast(1) else 1
+            val altoCelda = if (esFrecuentes)
+                (maxHeight - 10.dp * (filas - 1)) / filas else 0.dp
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 130.dp),
+                columns = if (esFrecuentes)
+                    GridCells.Fixed(columnasFijas)
+                else GridCells.Adaptive(minSize = 130.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
+                userScrollEnabled = !esFrecuentes,
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(
@@ -906,12 +996,17 @@ private fun PanelProductos(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (esFrecuentes)
+                                    Modifier.height(altoCelda)
+                                else Modifier
+                            )
                             .clickable(enabled = !editando) {
                                 if (esGrupo) onGrupo(grupo)
                                 else onProducto(producto)
                             },
                         colors = CardDefaults.cardColors(
-                            containerColor = Color.White
+                            containerColor = SuperficieGarza
                         ),
                         elevation = CardDefaults.cardElevation(2.dp)
                     ) {
@@ -940,7 +1035,7 @@ private fun PanelProductos(
                             ) {
                             FotoProducto(
                                 productoFoto,
-                                tamano = 72,
+                                tamano = if (esFrecuentes) 42 else 72,
                                 colorCategoria = coloresCategoria[
                                     producto.categoria.lowercase()
                                 ] ?: ColorCategoria.GRIS
@@ -950,7 +1045,10 @@ private fun PanelProductos(
                                 producto.nombre,
                                 fontWeight = FontWeight.Bold,
                                 color = CafeGarza,
-                                textAlign = TextAlign.Center
+                                textAlign = TextAlign.Center,
+                                fontSize = if (esFrecuentes)
+                                    14.sp else 16.sp,
+                                maxLines = 2
                             )
                             if (esGrupo) {
                                 Text(
@@ -989,7 +1087,7 @@ private fun PanelProductos(
                                     .padding(4.dp)
                                     .size(30.dp)
                                     .background(
-                                        Color.White, CircleShape
+                                        SuperficieGarza, CircleShape
                                     )
                                     .border(
                                         1.dp, CafeClaro, CircleShape
@@ -1020,7 +1118,11 @@ private fun PanelProductos(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 150.dp)
+                                .then(
+                                    if (esFrecuentes)
+                                        Modifier.height(altoCelda)
+                                    else Modifier.heightIn(min = 150.dp)
+                                )
                                 .border(
                                     2.dp, CafeClaro,
                                     RoundedCornerShape(12.dp)
@@ -1037,6 +1139,7 @@ private fun PanelProductos(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -1069,7 +1172,7 @@ private fun PanelTicket(
     }
     Card(
         modifier = modifier,
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = SuperficieGarza),
         elevation = CardDefaults.cardElevation(2.dp)
     ) {
         Column(
@@ -1549,7 +1652,7 @@ private fun DialogoVariantes(
                             .clickable { elegido = opcion },
                         colors = CardDefaults.cardColors(
                             containerColor = if (seleccionado)
-                                Color(0xFFDFF2E3) else Color.White
+                                Color(0xFFDFF2E3) else SuperficieGarza
                         ),
                         elevation = CardDefaults.cardElevation(1.dp)
                     ) {
@@ -1737,6 +1840,115 @@ private fun DialogoAgregarFrecuente(
                             )
                         }
                         HorizontalDivider(color = Color(0xFFEEEEEE))
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onCancelar) { Text("Cancelar") }
+        }
+    )
+}
+
+// Lupa de búsqueda rápida: cualquier producto activo, sin
+// importar acentos ni categoría; al tocarlo sigue el flujo
+// normal (cantidad o variantes).
+@Composable
+private fun DialogoBuscarProducto(
+    productosActivos: List<Producto>,
+    onCancelar: () -> Unit,
+    onElegir: (List<Producto>) -> Unit
+) {
+    var busqueda by remember { mutableStateOf("") }
+    fun sinAcentos(s: String): String =
+        java.text.Normalizer.normalize(
+            s.lowercase(), java.text.Normalizer.Form.NFD
+        ).replace(Regex("\\p{Mn}+"), "")
+    val grupos = productosActivos
+        .groupBy {
+            nombreNormalizado(it.nombre) + "|" +
+                it.categoria.lowercase()
+        }
+        .values
+        .filter { grupo ->
+            val texto = sinAcentos(busqueda.trim())
+            texto.isBlank() || grupo.any {
+                sinAcentos(it.nombre).contains(texto) ||
+                    sinAcentos(it.variante).contains(texto) ||
+                    sinAcentos(it.categoria).contains(texto)
+            }
+        }
+        .sortedBy { it.first().nombre.lowercase() }
+    AlertDialog(
+        onDismissRequest = onCancelar,
+        title = { Text("Buscar producto") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = busqueda,
+                    onValueChange = { busqueda = it },
+                    label = { Text("Nombre del producto") },
+                    singleLine = true,
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.Search,
+                            contentDescription = null
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                if (grupos.isEmpty()) {
+                    Text(
+                        "Sin productos con ese nombre.",
+                        color = CafeClaro
+                    )
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                ) {
+                    items(
+                        grupos,
+                        key = {
+                            nombreNormalizado(it.first().nombre) +
+                                "|" + it.first().categoria.lowercase()
+                        }
+                    ) { grupo ->
+                        val producto = grupo.first()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onElegir(grupo) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    producto.nombre,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CafeGarza
+                                )
+                                Text(
+                                    producto.categoria +
+                                        if (grupo.size > 1)
+                                            " • ${grupo.size} variantes"
+                                        else "",
+                                    color = CafeClaro,
+                                    fontSize = 13.sp
+                                )
+                            }
+                            Text(
+                                "desde " + pesos(
+                                    grupo.minOf { it.precioCentavos }
+                                ),
+                                color = VerdeOscuro,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        HorizontalDivider()
                     }
                 }
             }

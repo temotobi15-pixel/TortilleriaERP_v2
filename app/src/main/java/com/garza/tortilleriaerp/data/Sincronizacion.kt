@@ -291,12 +291,17 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 var bajados = 0
                 var errorCatalogo: String? = null
                 try {
-                    if (config.esTabletAdmin) {
-                        subirCatalogo(db, url, llave)
-                    }
+                    // Bajar ANTES de subir: correcciones hechas
+                    // en la nube (p. ej. imágenes por SQL) no se
+                    // pisan con lo viejo de esta tablet; lo local
+                    // más nuevo se conserva en la bajada y sube
+                    // enseguida.
                     bajados = bajarCatalogo(
                         db, url, llave, config.esTabletAdmin
                     )
+                    if (config.esTabletAdmin) {
+                        subirCatalogo(db, url, llave)
+                    }
                 } catch (e: Exception) {
                     errorCatalogo = e.message ?: "sin conexión"
                 }
@@ -521,6 +526,13 @@ private suspend fun bajarCatalogo(
         val o = catsRemotas.getJSONObject(i)
         val uuid = o.optString("uuid")
         uuidsCats.add(uuid)
+        // Borrada aquí y aún sin subir (local más nuevo que la
+        // nube): no resucitarla con la bajada.
+        val localCat = db.categoriaDao().todasAhora()
+            .firstOrNull { it.uuid == uuid }
+        if (localCat != null && localCat.actualizadoEn >
+            fechaMillis(o.optString("actualizado_en"))
+        ) continue
         db.categoriaDao().guardar(
             CategoriaProducto(
                 nombre = o.optString("nombre"),
@@ -550,6 +562,10 @@ private suspend fun bajarCatalogo(
         val uuid = o.optString("uuid")
         uuidsProds.add(uuid)
         val existente = db.productoDao().porUuid(uuid)
+        if (existente != null && existente.actualizadoEn >
+            fechaMillis(o.optString("actualizado_en")) &&
+            existente.actualizadoEn > 0
+        ) continue
         val remoto = Producto(
             id = existente?.id ?: 0,
             nombre = o.optString("nombre"),
@@ -670,11 +686,24 @@ private suspend fun subirVentas(
                 )
                 put("cobrado_por_nombre", nombreUsuario(t.cobradoPorId))
                 put("monto_devuelto_centavos", t.montoDevueltoCentavos)
+                put("recibido_centavos", t.recibidoCentavos)
+                put("cambio_centavos", t.cambioCentavos)
                 put("actualizado_en", iso(actualizado))
             })
             Triple(t, uuid, origen) to actualizado
         }
-        subirLote(url, llave, "ticket", cuerpo)
+        try {
+            subirLote(url, llave, "ticket", cuerpo)
+        } catch (e: Exception) {
+            // Si el SQL de fin de día aún no se corre, las
+            // columnas recibido/cambio no existen: reintentar
+            // sin ellas para que las ventas sigan subiendo.
+            for (i in 0 until cuerpo.length()) {
+                cuerpo.getJSONObject(i).remove("recibido_centavos")
+                cuerpo.getJSONObject(i).remove("cambio_centavos")
+            }
+            subirLote(url, llave, "ticket", cuerpo)
+        }
         sellados.forEach { (datos, actualizado) ->
             val (t, uuid, origen) = datos
             db.ticketDao().marcarSubido(
@@ -1121,7 +1150,13 @@ private suspend fun bajarTicketsCompartidos(
                 actualizadoRemoto else ahora,
             pendienteSubir = false,
             origenTablet = o.optString("origen_tablet"),
-            remoto = existente?.remoto ?: true
+            remoto = existente?.remoto ?: true,
+            recibidoCentavos = if (o.has("recibido_centavos"))
+                o.optLong("recibido_centavos")
+            else existente?.recibidoCentavos ?: 0,
+            cambioCentavos = if (o.has("cambio_centavos"))
+                o.optLong("cambio_centavos")
+            else existente?.cambioCentavos ?: 0
         )
         val ticketId = if (existente == null) {
             db.ticketDao().insertar(ticket)

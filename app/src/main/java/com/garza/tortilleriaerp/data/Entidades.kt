@@ -107,6 +107,10 @@ object EstadoTicket {
     const val POR_COBRAR = "POR_COBRAR"
     const val DEVUELTO = "DEVUELTO"
     const val DEVUELTO_PARCIAL = "DEVUELTO_PARCIAL"
+    // Ticket guardado eliminado por el vendedor (v9): baja
+    // lógica que viaja a todas las tablets; no se borra el
+    // registro ni cuenta en caja/administración.
+    const val ELIMINADO = "ELIMINADO"
 }
 
 object FormaPago {
@@ -235,7 +239,14 @@ data class Ticket(
     // nube (v8): se ve y se cobra aquí, pero su descuento no
     // cuenta en el corte de esta tablet.
     @androidx.room.ColumnInfo(defaultValue = "0")
-    val remoto: Boolean = false
+    val remoto: Boolean = false,
+    // Con cuánto pagaron al cobrar (v9, efectivo): se muestra
+    // en pantalla e impreso junto con el cambio. 0 = no aplica
+    // (tarjeta/transferencia o ticket anterior a v9).
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val recibidoCentavos: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val cambioCentavos: Long = 0
 )
 
 // Saldo pendiente de un POR_COBRAR (total menos abonos).

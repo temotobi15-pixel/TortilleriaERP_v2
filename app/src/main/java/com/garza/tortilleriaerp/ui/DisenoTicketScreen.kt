@@ -446,7 +446,7 @@ fun DisenoTicketScreen(
                     Spacer(Modifier.height(8.dp))
                     Card(
                         colors = CardDefaults.cardColors(
-                            containerColor = Color.White
+                            containerColor = SuperficieGarza
                         ),
                         elevation = CardDefaults.cardElevation(2.dp),
                         modifier = Modifier.fillMaxWidth()

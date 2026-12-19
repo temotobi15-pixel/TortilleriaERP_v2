@@ -3,6 +3,7 @@ package com.garza.tortilleriaerp.ui
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,7 +35,12 @@ data class TemaColores(
     val encabezado: Color,  // barra GARZA y texto principal
     val textoSuave: Color,  // texto secundario
     val fondo: Color,       // fondo general de las pantallas
-    val acento: Color       // detalles y la muestra del tema
+    val acento: Color,      // detalles y la muestra del tema
+    // Superficie de tarjetas y texto sobre el principal. Los
+    // temas claros usan blanco; el de alto contraste, negro.
+    val superficie: Color = Color.White,
+    val sobrePrincipal: Color = Color.White,
+    val esOscuro: Boolean = false
 )
 
 val TEMAS_GARZA: List<TemaColores> = listOf(
@@ -147,6 +153,24 @@ val TEMAS_GARZA: List<TemaColores> = listOf(
         textoSuave = Color(0xFF6E6486),
         fondo = Color(0xFFF4F1FA),
         acento = Color(0xFFB39DDB)
+    ),
+    // Alto contraste (2026-12-19): fondo negro y letras
+    // blancas para que la pantalla brillante no canse la vista
+    // en jornadas largas. Como el logo nuevo: líneas blancas
+    // sobre negro.
+    TemaColores(
+        id = "alto-contraste",
+        nombre = "Alto contraste negro",
+        descripcion = "Fondo negro y letras blancas, para jornadas largas sin que brille la pantalla.",
+        principal = Color(0xFFFFFFFF),
+        oscuro = Color(0xFFFFFFFF),
+        encabezado = Color(0xFFFFFFFF),
+        textoSuave = Color(0xFFBDBDBD),
+        fondo = Color(0xFF000000),
+        acento = Color(0xFFFFC94D),
+        superficie = Color(0xFF141414),
+        sobrePrincipal = Color(0xFF000000),
+        esOscuro = true
     )
 )
 
@@ -173,6 +197,9 @@ val CafeGarza: Color get() = EstadoTema.tema.encabezado
 val CafeClaro: Color get() = EstadoTema.tema.textoSuave
 val CremaFondo: Color get() = EstadoTema.tema.fondo
 val RojoError = Color(0xFFC62828)
+val SuperficieGarza: Color get() = EstadoTema.tema.superficie
+val SobrePrincipalGarza: Color
+    get() = EstadoTema.tema.sobrePrincipal
 
 // Color de categoría estilo Loyverse (arreglo 8): el nombre
 // guardado en la base se convierte al color para pintar. No
@@ -191,20 +218,33 @@ fun colorDeCategoria(nombreColor: String): Color = when (nombreColor) {
 @Composable
 fun TemaGarza(contenido: @Composable () -> Unit) {
     val tema = EstadoTema.tema
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = tema.principal,
-            onPrimary = Color.White,
-            secondary = tema.encabezado,
-            onSecondary = Color.White,
-            tertiary = tema.acento,
-            background = tema.fondo,
-            onBackground = tema.encabezado,
-            surface = Color.White,
-            onSurface = tema.encabezado,
-            error = RojoError
-        )
-    ) {
+    val esquema = if (tema.esOscuro) darkColorScheme(
+        primary = tema.principal,
+        onPrimary = tema.sobrePrincipal,
+        secondary = tema.encabezado,
+        onSecondary = tema.fondo,
+        tertiary = tema.acento,
+        background = tema.fondo,
+        onBackground = tema.encabezado,
+        surface = tema.superficie,
+        onSurface = tema.encabezado,
+        surfaceVariant = tema.superficie,
+        onSurfaceVariant = tema.textoSuave,
+        outline = tema.textoSuave,
+        error = Color(0xFFFF8A80)
+    ) else lightColorScheme(
+        primary = tema.principal,
+        onPrimary = tema.sobrePrincipal,
+        secondary = tema.encabezado,
+        onSecondary = Color.White,
+        tertiary = tema.acento,
+        background = tema.fondo,
+        onBackground = tema.encabezado,
+        surface = tema.superficie,
+        onSurface = tema.encabezado,
+        error = RojoError
+    )
+    MaterialTheme(colorScheme = esquema) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = tema.fondo,

@@ -1,6 +1,12 @@
 package com.garza.tortilleriaerp.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import com.garza.tortilleriaerp.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,7 +42,12 @@ fun EncabezadoGarza(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(CafeGarza)
+            // Barra: color del tema; en alto contraste, negra
+            // como el fondo (CafeGarza ahí es el texto blanco).
+            .background(
+                if (EstadoTema.tema.esOscuro) Color.Black
+                else CafeGarza
+            )
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -49,6 +60,17 @@ fun EncabezadoGarza(
                 )
             }
         }
+        // Logo nuevo (milpa C, desde 1989) en la parte de
+        // arriba de toda la app.
+        Image(
+            painter = painterResource(R.drawable.logo_garza),
+            contentDescription = "Logo Garza",
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.Black)
+        )
+        Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 "GARZA",
@@ -81,6 +103,10 @@ fun BotonGrande(
         modifier = modifier.height(56.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = color,
+            // En alto contraste el principal es blanco: texto
+            // negro para que se lea.
+            contentColor = if (color == VerdeGarza)
+                SobrePrincipalGarza else Color.White,
             disabledContainerColor = Color(0xFFBDBDBD)
         )
     ) {
@@ -96,7 +122,7 @@ fun TarjetaResumen(
 ) {
     Card(
         modifier = modifier,
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = SuperficieGarza),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {

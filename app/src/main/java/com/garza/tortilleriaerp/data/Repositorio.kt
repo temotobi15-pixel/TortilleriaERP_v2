@@ -2,6 +2,7 @@ package com.garza.tortilleriaerp.data
 
 import androidx.room.withTransaction
 import com.garza.tortilleriaerp.util.fechaDiaDe
+import com.garza.tortilleriaerp.util.fechaHoraTexto
 import com.garza.tortilleriaerp.util.hoyFechaDia
 import com.garza.tortilleriaerp.util.rangoDelDia
 import com.garza.tortilleriaerp.util.subtotalCentavos
@@ -56,7 +57,10 @@ suspend fun guardarTicket(
     borrador: TicketBorrador,
     estado: String,
     formaPago: String?,
-    usuarioId: Long
+    usuarioId: Long,
+    // Con cuánto pagaron (efectivo) y cambio dado (v9).
+    recibidoCentavos: Long = 0,
+    cambioCentavos: Long = 0
 ): Long {
     val ahora = System.currentTimeMillis()
     val folio = db.withTransaction {
@@ -82,7 +86,11 @@ suspend fun guardarTicket(
             id = existente?.id ?: 0,
             fechaHoraCreacion = existente?.fechaHoraCreacion ?: ahora,
             fechaDia = existente?.fechaDia ?: hoyFechaDia(),
-            cliente = borrador.cliente.trim(),
+            // Sin cliente al guardar: se identifica después con
+            // folio + fecha/hora (abajo, ya con id asignado).
+            cliente = borrador.cliente.trim().ifBlank {
+                existente?.cliente ?: ""
+            },
             creadoPorId = existente?.creadoPorId ?: usuarioId,
             estado = estado,
             formaPago = formaFinal,
@@ -103,7 +111,12 @@ suspend fun guardarTicket(
                 ?: UUID.randomUUID().toString(),
             actualizadoEn = ahora,
             pendienteSubir = true,
-            origenTablet = origen
+            origenTablet = origen,
+            remoto = existente?.remoto ?: false,
+            recibidoCentavos = if (esCobrado) recibidoCentavos
+                else existente?.recibidoCentavos ?: 0,
+            cambioCentavos = if (esCobrado) cambioCentavos
+                else existente?.cambioCentavos ?: 0
         )
         val ticketId = if (existente == null) {
             db.ticketDao().insertar(ticket)
@@ -111,6 +124,18 @@ suspend fun guardarTicket(
             db.ticketDao().actualizar(ticket)
             db.ticketDetalleDao().borrarDeTicket(ticket.id)
             ticket.id
+        }
+        // Guardado sin cliente: queda identificado como
+        // "Ticket #folio · dd/MM/yyyy HH:mm" en todas las
+        // tablets (el nombre viaja en la sincronización).
+        if (!esCobrado && ticket.cliente.isBlank()) {
+            db.ticketDao().actualizar(
+                ticket.copy(
+                    id = ticketId,
+                    cliente = "Ticket #$ticketId · " +
+                        fechaHoraTexto(ticket.fechaHoraCreacion)
+                )
+            )
         }
         if (esCobrado && formaPago != null) {
             val montoPago = borrador.totalCentavos - abonadoPrevio
@@ -155,6 +180,39 @@ suspend fun guardarTicket(
     // bloquea vender/cobrar; sin red queda pendiente.
     programarSubidaVentas(db)
     return folio
+}
+
+/*
+ * Elimina un ticket guardado (POR_COBRAR) que ya no se necesita:
+ * baja lógica (estado ELIMINADO) que viaja a todas las tablets
+ * y desaparece de Tickets guardados y Administración. No se
+ * borra el registro. Solo si sigue POR_COBRAR y sin abonos: con
+ * dinero recibido no se elimina, se cobra o se devuelve.
+ * Devuelve true si se eliminó.
+ */
+suspend fun eliminarTicketGuardado(
+    db: AppDatabase, ticketId: Long
+): Boolean {
+    val ahora = System.currentTimeMillis()
+    val eliminado = db.withTransaction {
+        val ticket = db.ticketDao().porId(ticketId)
+            ?: return@withTransaction false
+        if (ticket.estado != EstadoTicket.POR_COBRAR ||
+            ticket.montoAbonadoCentavos > 0
+        ) return@withTransaction false
+        db.ticketDao().actualizar(
+            ticket.copy(
+                estado = EstadoTicket.ELIMINADO,
+                uuid = ticket.uuid.takeIf { it.isNotBlank() }
+                    ?: UUID.randomUUID().toString(),
+                actualizadoEn = ahora,
+                pendienteSubir = true
+            )
+        )
+        true
+    }
+    if (eliminado) programarSubidaVentas(db)
+    return eliminado
 }
 
 // Carga un ticket guardado como borrador para seguir editándolo o cobrarlo.

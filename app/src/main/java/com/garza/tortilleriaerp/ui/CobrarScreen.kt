@@ -56,7 +56,8 @@ import kotlinx.coroutines.launch
  * "Faltan $X" en rojo con Confirmar bloqueado, "Exacto, sin
  * cambio". Tarjeta y transferencia: sin efectivo ni cambio, y no
  * entran a la caja. Si el ticket ya traía abonos, se cobra solo
- * el saldo. El efectivo recibido y el cambio NO se guardan.
+ * el saldo. El efectivo recibido y el cambio se guardan en
+ * el ticket (v9) y salen impresos.
  * Al cobrar SIEMPRE se pregunta si se imprime el ticket
  * (decisión de temotobi, 2026-12-15). Doble toque no cobra dos veces.
  *
@@ -107,7 +108,12 @@ fun CobrarScreen(
         procesando = true
         alcance.launch {
             val folio = guardarTicket(
-                db, borrador, EstadoTicket.COBRADO, formaPago, usuario.id
+                db, borrador, EstadoTicket.COBRADO, formaPago,
+                usuario.id,
+                recibidoCentavos = if (esEfectivo)
+                    recibido ?: total else 0,
+                cambioCentavos = if (esEfectivo)
+                    (cambio ?: 0).coerceAtLeast(0) else 0
             )
             procesando = false
             // Siempre preguntar antes de imprimir si hay una
@@ -291,7 +297,7 @@ private fun DetalleCobro(
         Spacer(Modifier.height(8.dp))
         Card(
             colors = CardDefaults.cardColors(
-                containerColor = Color.White
+                containerColor = SuperficieGarza
             ),
             elevation = CardDefaults.cardElevation(2.dp),
             modifier = Modifier.fillMaxWidth()

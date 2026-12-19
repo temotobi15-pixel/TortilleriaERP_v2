@@ -597,7 +597,7 @@ private fun ChipCategoria(
     Row(
         modifier = Modifier
             .background(
-                if (elegida) Color(0xFFE8F5E9) else Color.White,
+                if (elegida) Color(0xFFE8F5E9) else SuperficieGarza,
                 RoundedCornerShape(50)
             )
             .border(

@@ -12,7 +12,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -89,6 +93,7 @@ fun AdministracionScreen(
     var confirmarReapertura by remember { mutableStateOf(false) }
     var procesando by remember { mutableStateOf(false) }
     var ticketAbono by remember { mutableStateOf<Ticket?>(null) }
+    var ticketAEliminar by remember { mutableStateOf<Ticket?>(null) }
     var abonoTexto by remember { mutableStateOf("") }
     var abonoForma by remember { mutableStateOf(FormaPago.EFECTIVO) }
     var abonoError by remember { mutableStateOf<String?>(null) }
@@ -187,7 +192,7 @@ fun AdministracionScreen(
                 Spacer(Modifier.height(16.dp))
                 Card(
                     colors = CardDefaults.cardColors(
-                        containerColor = Color.White
+                        containerColor = SuperficieGarza
                     ),
                     elevation = CardDefaults.cardElevation(2.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -257,7 +262,7 @@ fun AdministracionScreen(
                 porCobrar.forEach { ticket ->
                     Card(
                         colors = CardDefaults.cardColors(
-                            containerColor = Color.White
+                            containerColor = SuperficieGarza
                         ),
                         elevation = CardDefaults.cardElevation(2.dp),
                         modifier = Modifier
@@ -294,6 +299,18 @@ fun AdministracionScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = VerdeOscuro
                             )
+                            if (ticket.montoAbonadoCentavos == 0L) {
+                                IconButton(onClick = {
+                                    ticketAEliminar = ticket
+                                }) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        contentDescription =
+                                            "Eliminar ticket guardado",
+                                        tint = RojoError
+                                    )
+                                }
+                            }
                             Spacer(Modifier.padding(horizontal = 6.dp))
                             OutlinedButton(
                                 onClick = {
@@ -531,6 +548,39 @@ fun AdministracionScreen(
     }
 
     // Registrar abono a un POR_COBRAR desde Administracion.
+    val aEliminar = ticketAEliminar
+    if (aEliminar != null) {
+        AlertDialog(
+            onDismissRequest = { ticketAEliminar = null },
+            title = { Text("Eliminar ticket guardado") },
+            text = {
+                Text(
+                    "¿Eliminar el ticket #${aEliminar.id} de " +
+                        "${aEliminar.cliente} por " +
+                        pesos(aEliminar.totalCentavos) +
+                        "? Desaparecerá en todas las tablets."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    ticketAEliminar = null
+                    alcance.launch {
+                        com.garza.tortilleriaerp.data
+                            .eliminarTicketGuardado(db, aEliminar.id)
+                        com.garza.tortilleriaerp.data
+                            .sincronizarCatalogo(db)
+                        recargar()
+                    }
+                }) { Text("Sí, eliminar", color = RojoError) }
+            },
+            dismissButton = {
+                TextButton(onClick = { ticketAEliminar = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
     val abonoTicket = ticketAbono
     if (abonoTicket != null) {
         AlertDialog(

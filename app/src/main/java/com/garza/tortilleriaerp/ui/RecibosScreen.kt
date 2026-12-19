@@ -141,7 +141,7 @@ fun RecibosScreen(
                             .fillMaxWidth()
                             .clickable { seleccionado = recibo },
                         colors = CardDefaults.cardColors(
-                            containerColor = Color.White
+                            containerColor = SuperficieGarza
                         ),
                         elevation = CardDefaults.cardElevation(2.dp)
                     ) {
@@ -401,6 +401,12 @@ private fun DetalleRecibo(
             )
             if (ticket.montoAbonadoCentavos > 0) {
                 FilaMonto("Abonado", pesos(ticket.montoAbonadoCentavos))
+            }
+            if (ticket.recibidoCentavos > 0) {
+                FilaMonto(
+                    "Pagaron con", pesos(ticket.recibidoCentavos)
+                )
+                FilaMonto("Cambio", pesos(ticket.cambioCentavos))
             }
             if (esPorCobrar) {
                 FilaMonto(
