@@ -104,6 +104,10 @@ fun InicioScreen(
                 }
             }
 
+            // Actualización automática: solo avisa aquí en Inicio,
+            // nunca en medio de una venta.
+            AvisoActualizacion()
+
             BotonGrande(
                 texto = "Cerrar sesión",
                 onClick = onCerrarSesion,

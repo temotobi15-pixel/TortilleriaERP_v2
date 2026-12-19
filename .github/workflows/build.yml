@@ -8,6 +8,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Para publicar la Release de actualización automática con el
+    # token automático de Actions (sin secretos nuevos).
+    permissions:
+      contents: write
     steps:
       - name: Descargar el código
         uses: actions/checkout@v4
@@ -55,3 +59,24 @@ jobs:
         with:
           name: garza-erp-apk-${{ github.run_number }}
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      # Actualización automática: cada compilación verde se publica
+      # como Release del repositorio (público) con el APK adjunto.
+      # La app en cada tablet consulta la última Release al abrir
+      # Inicio y, si el número es mayor que el instalado, ofrece
+      # actualizar con un toque. Sin secretos nuevos: usa el token
+      # automático de Actions.
+      - name: Publicar versión para actualización automática
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NUMERO=${{ github.run_number }}
+          cp app/build/outputs/apk/debug/app-debug.apk "garza-erp-1.0-ventas-$NUMERO.apk"
+          gh release create "v1.0-ventas-$NUMERO" \
+            "garza-erp-1.0-ventas-$NUMERO.apk" \
+            --repo "${{ github.repository }}" \
+            --title "Garza ERP 1.0-ventas-$NUMERO" \
+            --notes "Versión 1.0-ventas-$NUMERO de Garza ERP. Las tablets la detectan solas al abrir Inicio." \
+          || gh release upload "v1.0-ventas-$NUMERO" \
+            "garza-erp-1.0-ventas-$NUMERO.apk" \
+            --repo "${{ github.repository }}" --clobber
