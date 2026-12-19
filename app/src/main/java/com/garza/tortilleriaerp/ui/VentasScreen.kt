@@ -1316,9 +1316,7 @@ private fun PanelTicket(
             }
 
             if (mensaje != null) {
-                Spacer(Modifier.height(
-                                if (esFrecuentes) 3.dp else 6.dp
-                            ))
+                Spacer(Modifier.height(6.dp))
                 Text(mensaje, color = VerdeOscuro, fontSize = 14.sp)
             }
 
@@ -1368,9 +1366,7 @@ private fun PanelTicket(
                     }
                 }
             }
-            Spacer(Modifier.height(
-                                if (esFrecuentes) 3.dp else 6.dp
-                            ))
+            Spacer(Modifier.height(6.dp))
             BotonGrande(
                 texto = if (borrador.montoAbonadoCentavos > 0)
                     "Cobrar saldo ${pesos(borrador.saldoCentavos)}"
