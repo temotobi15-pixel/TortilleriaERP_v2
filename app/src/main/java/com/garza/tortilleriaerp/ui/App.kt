@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
 enum class Pantalla {
     LOGIN, INICIO, VENTAS, COBRAR, PRODUCTOS,
     RECIBOS, CAJA, TURNO, ADMINISTRACION, DISENO_TICKET,
-    SINCRONIZACION, USUARIOS, APARIENCIA, MUSE
+    SINCRONIZACION, USUARIOS, APARIENCIA, MUSE, PEDIDOS
 }
 
 @Composable
@@ -208,6 +208,15 @@ fun GarzaApp(db: AppDatabase) {
                 onVolver = { pantalla = Pantalla.INICIO }
             )
         }
+        pantalla == Pantalla.PEDIDOS &&
+            (usuario.rol == Rol.ADMIN || usuario.rol == Rol.MOSTRADOR) -> {
+            BackHandler { pantalla = Pantalla.INICIO }
+            PedidosScreen(
+                db = db,
+                usuario = usuario,
+                onVolver = { pantalla = Pantalla.INICIO }
+            )
+        }
         pantalla == Pantalla.DISENO_TICKET -> {
             BackHandler { pantalla = Pantalla.INICIO }
             DisenoTicketScreen(
@@ -226,6 +235,7 @@ fun GarzaApp(db: AppDatabase) {
                 onUsuarios = { pantalla = Pantalla.USUARIOS },
                 onApariencia = { pantalla = Pantalla.APARIENCIA },
                 onMuse = { pantalla = Pantalla.MUSE },
+                onPedidos = { pantalla = Pantalla.PEDIDOS },
                 onCerrarSesion = {
                     sesion = null
                     borrador = TicketBorrador()

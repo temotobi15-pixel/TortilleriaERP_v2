@@ -18,9 +18,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         Produccion::class,
         Configuracion::class,
         CierreDia::class,
-        CategoriaProducto::class
+        CategoriaProducto::class,
+        Pedido::class,
+        PedidoLinea::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -34,6 +36,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun configuracionDao(): ConfiguracionDao
     abstract fun cierreDiaDao(): CierreDiaDao
     abstract fun categoriaDao(): CategoriaDao
+    abstract fun pedidoDao(): PedidoDao
 
     companion object {
         @Volatile
@@ -49,7 +52,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRACION_1_2, MIGRACION_2_3,
                     MIGRACION_3_4, MIGRACION_4_5, MIGRACION_5_6,
                     MIGRACION_6_7, MIGRACION_7_8, MIGRACION_8_9,
-                    MIGRACION_9_10
+                    MIGRACION_9_10, MIGRACION_10_11
                 )
                     .build().also { instancia = it }
             }
@@ -240,6 +243,42 @@ val MIGRACION_9_10 = object : androidx.room.migration.Migration(9, 10) {
         db.execSQL(
             "ALTER TABLE `Ticket` ADD COLUMN " +
                 "`duracionCobroSeg` INTEGER NOT NULL DEFAULT 0"
+        )
+    }
+}
+
+// Migracion 10 -> 11 (Pedidos): crea Pedido y PedidoLinea.
+// Solo tablas nuevas; no toca ningun dato existente.
+val MIGRACION_10_11 = object : androidx.room.migration.Migration(10, 11) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `Pedido` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`cliente` TEXT NOT NULL, `telefono` TEXT NOT NULL, " +
+                "`fechaRecogida` TEXT NOT NULL, " +
+                "`horaRecogida` TEXT NOT NULL, " +
+                "`estado` TEXT NOT NULL, " +
+                "`totalCentavos` INTEGER NOT NULL, " +
+                "`nota` TEXT NOT NULL, " +
+                "`creadoPorNombre` TEXT NOT NULL, " +
+                "`creadoEn` INTEGER NOT NULL)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_Pedido_fechaRecogida_estado` " +
+                "ON `Pedido` (`fechaRecogida`, `estado`)"
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `PedidoLinea` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`pedidoId` INTEGER NOT NULL, " +
+                "`nombreProducto` TEXT NOT NULL, " +
+                "`cantidad` REAL NOT NULL, `unidad` TEXT NOT NULL, " +
+                "`precioUnitarioCentavos` INTEGER NOT NULL, " +
+                "`subtotalCentavos` INTEGER NOT NULL)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_PedidoLinea_pedidoId` " +
+                "ON `PedidoLinea` (`pedidoId`)"
         )
     }
 }

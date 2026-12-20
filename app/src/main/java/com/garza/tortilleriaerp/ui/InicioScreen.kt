@@ -39,6 +39,7 @@ fun InicioScreen(
     onUsuarios: () -> Unit,
     onApariencia: () -> Unit,
     onMuse: () -> Unit,
+    onPedidos: () -> Unit,
     onCerrarSesion: () -> Unit
 ) {
     val modulos = when (usuario.rol) {
@@ -50,9 +51,14 @@ fun InicioScreen(
             "Diseño del ticket" to onDisenoTicket,
             "Sincronización" to onSincronizacion,
             "Apariencia" to onApariencia,
+            "Pedidos" to onPedidos,
             "Muse" to onMuse
         )
-        Rol.MOSTRADOR, Rol.REPARTIDOR -> listOf(
+        Rol.MOSTRADOR -> listOf(
+            "Ventas" to onVentas,
+            "Pedidos" to onPedidos
+        )
+        Rol.REPARTIDOR -> listOf(
             "Ventas" to onVentas
         )
         else -> emptyList() // Tortillera: Producción, próximo año

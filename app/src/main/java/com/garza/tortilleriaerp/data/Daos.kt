@@ -494,3 +494,24 @@ interface CierreDiaDao {
         actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
     )
 }
+
+@Dao
+interface PedidoDao {
+    @Query(
+        "SELECT * FROM Pedido WHERE fechaRecogida IN (:hoy, :manana) " +
+            "ORDER BY fechaRecogida, horaRecogida"
+    )
+    fun hoyYManana(hoy: String, manana: String): Flow<List<Pedido>>
+
+    @Query("SELECT * FROM PedidoLinea WHERE pedidoId IN (:ids)")
+    fun lineasDe(ids: List<Long>): Flow<List<PedidoLinea>>
+
+    @Insert
+    suspend fun insertar(pedido: Pedido): Long
+
+    @Insert
+    suspend fun insertarLineas(lineas: List<PedidoLinea>)
+
+    @Query("UPDATE Pedido SET estado = :estado WHERE id = :id")
+    suspend fun cambiarEstado(id: Long, estado: String)
+}

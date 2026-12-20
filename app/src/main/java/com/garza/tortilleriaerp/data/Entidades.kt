@@ -549,3 +549,45 @@ data class CierreDia(
     // El día está cerrado si existe el registro y nadie lo reabrió.
     val estaCerrado: Boolean get() = reabiertoPorId == null
 }
+
+// ---------- Pedidos para recoger en mostrador (v11) ----------
+// Encargos de clientes (posadas): se recogen en mostrador,
+// nunca hay entrega a domicilio. Local primero: la
+// sincronizacion entre tablets es el siguiente paso.
+object EstadoPedido {
+    const val PENDIENTE = "PENDIENTE"
+    const val LISTO = "LISTO"
+    const val ENTREGADO = "ENTREGADO"
+    const val CANCELADO = "CANCELADO"
+}
+
+@Entity(
+    tableName = "Pedido",
+    indices = [Index(value = ["fechaRecogida", "estado"])]
+)
+data class Pedido(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val cliente: String,
+    val telefono: String = "",
+    val fechaRecogida: String,        // "yyyy-MM-dd"
+    val horaRecogida: String,         // "HH:mm"
+    val estado: String = EstadoPedido.PENDIENTE,
+    val totalCentavos: Long = 0,
+    val nota: String = "",
+    val creadoPorNombre: String = "",
+    val creadoEn: Long = 0
+)
+
+@Entity(
+    tableName = "PedidoLinea",
+    indices = [Index(value = ["pedidoId"])]
+)
+data class PedidoLinea(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val pedidoId: Long,
+    val nombreProducto: String,       // con variante, precio historico
+    val cantidad: Double,
+    val unidad: String = Unidad.KG,
+    val precioUnitarioCentavos: Long,
+    val subtotalCentavos: Long
+)
