@@ -808,6 +808,10 @@ private suspend fun subirVentas(
                 put("unidad", l.unidad)
                 put("precio_unitario_centavos", l.precioUnitarioCentavos)
                 put("subtotal_centavos", l.subtotalCentavos)
+                put("por_pesar", l.porPesar)
+                put("unidad_venta", l.unidadVenta)
+                put("cantidad_pedida", l.cantidadPedida)
+                put("unidad_pedida", l.unidadPedida)
                 put("activo", true)
                 put("origen_tablet", origen)
                 put("actualizado_en", iso(actualizado))
@@ -815,7 +819,19 @@ private suspend fun subirVentas(
             selladas.add(l to Triple(uuid, origen, actualizado))
         }
         if (selladas.isNotEmpty()) {
-            subirLote(url, llave, "ticket_detalle", cuerpo)
+            try {
+                subirLote(url, llave, "ticket_detalle", cuerpo)
+            } catch (e: Exception) {
+                // SQL compilacion 2 sin correr: reintentar sin
+                // las columnas por_pesar.
+                for (i in 0 until cuerpo.length()) {
+                    cuerpo.getJSONObject(i).remove("por_pesar")
+                    cuerpo.getJSONObject(i).remove("unidad_venta")
+                    cuerpo.getJSONObject(i).remove("cantidad_pedida")
+                    cuerpo.getJSONObject(i).remove("unidad_pedida")
+                }
+                subirLote(url, llave, "ticket_detalle", cuerpo)
+            }
             // Al editar un POR_COBRAR las líneas se recrean:
             // las líneas viejas en la nube se apagan (activo =
             // false), nunca se borran. Si el equipo no deja
@@ -1259,6 +1275,11 @@ private suspend fun bajarTicketsCompartidos(
                             l.optLong("precio_unitario_centavos"),
                         subtotalCentavos =
                             l.optLong("subtotal_centavos"),
+                        porPesar = l.optBoolean("por_pesar", false),
+                        unidadVenta = l.optString("unidad_venta"),
+                        cantidadPedida =
+                            l.optDouble("cantidad_pedida", 0.0),
+                        unidadPedida = l.optString("unidad_pedida"),
                         uuid = l.optString("uuid"),
                         actualizadoEn = fechaMillis(
                             l.optString("actualizado_en")
@@ -1408,9 +1429,21 @@ private suspend fun subirPedidos(
                     linea.precioUnitarioCentavos
                 )
                 put("subtotal_centavos", linea.subtotalCentavos)
+                put("por_pesar", linea.porPesar)
+                put("unidad_venta", linea.unidadVenta)
+                put("cantidad_pedida", linea.cantidadPedida)
+                put("unidad_pedida", linea.unidadPedida)
                 put("actualizado_en", iso(actualizado))
             })
-            subirLote(url, llave, "pedido_linea", cuerpo)
+            try {
+                subirLote(url, llave, "pedido_linea", cuerpo)
+            } catch (e: Exception) {
+                cuerpo.getJSONObject(0).remove("por_pesar")
+                cuerpo.getJSONObject(0).remove("unidad_venta")
+                cuerpo.getJSONObject(0).remove("cantidad_pedida")
+                cuerpo.getJSONObject(0).remove("unidad_pedida")
+                subirLote(url, llave, "pedido_linea", cuerpo)
+            }
             db.pedidoDao().marcarLineaSubida(
                 linea.id, uuid, actualizado, linea.actualizadoEn
             )
@@ -1590,6 +1623,13 @@ private suspend fun bajarPedidos(
                             precioUnitarioCentavos =
                                 l.optLong("precio_unitario_centavos"),
                             subtotalCentavos = l.optLong("subtotal_centavos"),
+                            porPesar =
+                                l.optBoolean("por_pesar", false),
+                            unidadVenta = l.optString("unidad_venta"),
+                            cantidadPedida =
+                                l.optDouble("cantidad_pedida", 0.0),
+                            unidadPedida =
+                                l.optString("unidad_pedida"),
                             uuid = l.optString("uuid"),
                             actualizadoEn = fechaMillis(
                                 l.optString("actualizado_en")

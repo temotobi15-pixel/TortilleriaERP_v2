@@ -349,7 +349,11 @@ fun VentasScreen(
                 titulo = "Ventas • Tickets",
                 onVolver = onVolver,
                 accionDerecha = {
-                    Row {
+                    Row(
+                        verticalAlignment =
+                            androidx.compose.ui.Alignment.CenterVertically
+                    ) {
+                    SemaforoPedidos(db)
                     IconButton(onClick = { buscando = true }) {
                         Icon(
                             Icons.Filled.Search,
@@ -369,8 +373,6 @@ fun VentasScreen(
                     }
                 }
             )
-
-            AvisoPedidosProximos(db)
 
             IndicadorSincronizacion(
                 modifier = Modifier.padding(
@@ -703,6 +705,9 @@ fun VentasScreen(
         LaunchedEffect(Unit) { sincronizarCatalogo(db) }
         val guardados by db.ticketDao().porCobrar()
             .collectAsState(initial = emptyList())
+        val idsPorPesar by db.ticketDetalleDao()
+            .ticketIdsConPorPesar()
+            .collectAsState(initial = emptyList())
         AlertDialog(
             onDismissRequest = { mostrarGuardados = false },
             title = { Text("Tickets guardados sin cobrar") },
@@ -773,7 +778,8 @@ fun VentasScreen(
                                         pesos(
                                             ticket.totalCentavos -
                                                 ticket.montoAbonadoCentavos
-                                        ),
+                                        ) + if (ticket.id in idsPorPesar)
+                                            " + por pesar" else "",
                                         fontWeight = FontWeight.Bold,
                                         color = VerdeOscuro
                                     )
@@ -1462,7 +1468,8 @@ private fun PanelTicket(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    pesos(linea.subtotalCentavos),
+                                    if (linea.porPesar) "por pesar"
+                                    else pesos(linea.subtotalCentavos),
                                     fontWeight = FontWeight.Bold,
                                     color = CafeGarza
                                 )
@@ -1473,7 +1480,16 @@ private fun PanelTicket(
                                     Alignment.CenterVertically
                             ) {
                                 Text(
-                                    "${cantidadTexto(linea.cantidad, linea.unidad)}" +
+                                    if (linea.porPesar)
+                                        "${cantidadTexto(linea.cantidad, linea.unidad)}" +
+                                            " · se cobra al pesar (" +
+                                            pesos(
+                                                linea
+                                                    .precioUnitarioCentavos
+                                            ) + " por " +
+                                            linea.unidadVenta.lowercase() +
+                                            ")"
+                                    else "${cantidadTexto(linea.cantidad, linea.unidad)}" +
                                         " x ${pesos(linea.precioUnitarioCentavos)}" +
                                         " = ${pesos(linea.subtotalCentavos)}",
                                     fontSize = 13.sp,
@@ -1538,7 +1554,9 @@ private fun PanelTicket(
                 Text("Total", fontSize = 20.sp, fontWeight = FontWeight.Bold,
                     color = CafeGarza)
                 Text(
-                    pesos(borrador.totalCentavos),
+                    pesos(borrador.totalCentavos) +
+                        if (borrador.tienePorPesar)
+                            " + por pesar" else "",
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
                     color = VerdeOscuro
@@ -1582,7 +1600,9 @@ private fun PanelTicket(
             }
             Spacer(Modifier.height(6.dp))
             BotonGrande(
-                texto = if (borrador.montoAbonadoCentavos > 0)
+                texto = if (borrador.tienePorPesar)
+                    "Cobrar (pesar primero)"
+                else if (borrador.montoAbonadoCentavos > 0)
                     "Cobrar saldo ${pesos(borrador.saldoCentavos)}"
                     else "Cobrar ${pesos(borrador.totalCentavos)}",
                 onClick = onCobrar,

@@ -20,9 +20,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CierreDia::class,
         CategoriaProducto::class,
         Pedido::class,
-        PedidoLinea::class
+        PedidoLinea::class,
+        PermisoRol::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -37,6 +38,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun cierreDiaDao(): CierreDiaDao
     abstract fun categoriaDao(): CategoriaDao
     abstract fun pedidoDao(): PedidoDao
+    abstract fun permisoRolDao(): PermisoRolDao
 
     companion object {
         @Volatile
@@ -53,7 +55,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRACION_3_4, MIGRACION_4_5, MIGRACION_5_6,
                     MIGRACION_6_7, MIGRACION_7_8, MIGRACION_8_9,
                     MIGRACION_9_10, MIGRACION_10_11, MIGRACION_11_12,
-                    MIGRACION_12_13, MIGRACION_13_14
+                    MIGRACION_12_13, MIGRACION_13_14, MIGRACION_14_15
                 )
                     .build().also { instancia = it }
             }
@@ -345,6 +347,39 @@ val MIGRACION_13_14 = object : androidx.room.migration.Migration(13, 14) {
         db.execSQL(
             "ALTER TABLE `PedidoLinea` ADD COLUMN " +
                 "`productoId` INTEGER NOT NULL DEFAULT 0"
+        )
+    }
+}
+
+// Migracion 14 -> 15 (compilacion 2, 2026-12-20): lineas
+// "por pesar" en TicketDetalle/PedidoLinea y tabla
+// PermisoRol. Solo agrega columnas con default y una tabla
+// nueva; no toca datos.
+val MIGRACION_14_15 = object : androidx.room.migration.Migration(14, 15) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        for (tabla in listOf("TicketDetalle", "PedidoLinea")) {
+            db.execSQL(
+                "ALTER TABLE `$tabla` ADD COLUMN " +
+                    "`porPesar` INTEGER NOT NULL DEFAULT 0"
+            )
+            db.execSQL(
+                "ALTER TABLE `$tabla` ADD COLUMN " +
+                    "`unidadVenta` TEXT NOT NULL DEFAULT ''"
+            )
+            db.execSQL(
+                "ALTER TABLE `$tabla` ADD COLUMN " +
+                    "`cantidadPedida` REAL NOT NULL DEFAULT 0"
+            )
+            db.execSQL(
+                "ALTER TABLE `$tabla` ADD COLUMN " +
+                    "`unidadPedida` TEXT NOT NULL DEFAULT ''"
+            )
+        }
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `PermisoRol` (" +
+                "`rol` TEXT NOT NULL, `seccion` TEXT NOT NULL, " +
+                "`permitido` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`rol`, `seccion`))"
         )
     }
 }

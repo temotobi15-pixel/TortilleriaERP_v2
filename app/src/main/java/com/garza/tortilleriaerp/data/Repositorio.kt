@@ -15,10 +15,17 @@ data class LineaBorrador(
     val nombre: String,
     val cantidad: Double,
     val unidad: String,
-    val precioUnitarioCentavos: Long
+    val precioUnitarioCentavos: Long,
+    // Por pesar: cantidad/unidad = lo pedido (ej. 10 piezas);
+    // al cobrar se captura la medida real en unidadVenta.
+    val porPesar: Boolean = false,
+    val unidadVenta: String = "",
+    val cantidadPedida: Double = 0.0,
+    val unidadPedida: String = ""
 ) {
     val subtotalCentavos: Long
-        get() = subtotalCentavos(cantidad, precioUnitarioCentavos)
+        get() = if (porPesar) 0
+        else subtotalCentavos(cantidad, precioUnitarioCentavos)
 }
 
 data class TicketBorrador(
@@ -36,6 +43,8 @@ data class TicketBorrador(
     val inicioCobroEn: Long = 0
 ) {
     val subtotalCentavos: Long get() = lineas.sumOf { it.subtotalCentavos }
+
+    val tienePorPesar: Boolean get() = lineas.any { it.porPesar }
 
     // El descuento nunca pasa del subtotal.
     val descuentoAplicadoCentavos: Long
@@ -188,6 +197,10 @@ suspend fun guardarTicket(
                     unidad = linea.unidad,
                     precioUnitarioCentavos = linea.precioUnitarioCentavos,
                     subtotalCentavos = linea.subtotalCentavos,
+                    porPesar = linea.porPesar,
+                    unidadVenta = linea.unidadVenta,
+                    cantidadPedida = linea.cantidadPedida,
+                    unidadPedida = linea.unidadPedida,
                     uuid = UUID.randomUUID().toString(),
                     actualizadoEn = ahora,
                     pendienteSubir = true,
@@ -202,15 +215,40 @@ suspend fun guardarTicket(
             val pedido = db.pedidoDao().porUuid(pedidoUuid)
             if (pedido != null) {
                 if (esCobrado) {
-                    if (pedido.estado != EstadoPedido.ENTREGADO) {
-                        db.pedidoDao().actualizar(
-                            pedido.copy(
-                                estado = EstadoPedido.ENTREGADO,
+                    // Entregado y con las lineas ya pesadas:
+                    // el pedido queda con el total real cobrado.
+                    db.pedidoDao().actualizar(
+                        pedido.copy(
+                            estado = EstadoPedido.ENTREGADO,
+                            cliente = ticket.cliente,
+                            totalCentavos = borrador.totalCentavos,
+                            actualizadoEn = ahora,
+                            pendienteSubir = true
+                        )
+                    )
+                    db.pedidoDao().borrarLineasDe(pedido.id)
+                    db.pedidoDao().insertarLineas(
+                        borrador.lineas.map { linea ->
+                            PedidoLinea(
+                                pedidoId = pedido.id,
+                                nombreProducto = linea.nombre,
+                                productoId = linea.productoId,
+                                cantidad = linea.cantidad,
+                                unidad = linea.unidad,
+                                precioUnitarioCentavos =
+                                    linea.precioUnitarioCentavos,
+                                subtotalCentavos =
+                                    linea.subtotalCentavos,
+                                porPesar = linea.porPesar,
+                                unidadVenta = linea.unidadVenta,
+                                cantidadPedida = linea.cantidadPedida,
+                                unidadPedida = linea.unidadPedida,
+                                uuid = UUID.randomUUID().toString(),
                                 actualizadoEn = ahora,
                                 pendienteSubir = true
                             )
-                        )
-                    }
+                        }
+                    )
                 } else if (estado == EstadoTicket.POR_COBRAR) {
                     db.pedidoDao().actualizar(
                         pedido.copy(
@@ -233,6 +271,10 @@ suspend fun guardarTicket(
                                     linea.precioUnitarioCentavos,
                                 subtotalCentavos =
                                     linea.subtotalCentavos,
+                                porPesar = linea.porPesar,
+                                unidadVenta = linea.unidadVenta,
+                                cantidadPedida = linea.cantidadPedida,
+                                unidadPedida = linea.unidadPedida,
                                 uuid = UUID.randomUUID().toString(),
                                 actualizadoEn = ahora,
                                 pendienteSubir = true
@@ -317,7 +359,11 @@ suspend fun cargarBorrador(db: AppDatabase, ticket: Ticket): TicketBorrador {
                 nombre = it.nombreProducto,
                 cantidad = it.cantidad,
                 unidad = it.unidad,
-                precioUnitarioCentavos = it.precioUnitarioCentavos
+                precioUnitarioCentavos = it.precioUnitarioCentavos,
+                porPesar = it.porPesar,
+                unidadVenta = it.unidadVenta,
+                cantidadPedida = it.cantidadPedida,
+                unidadPedida = it.unidadPedida
             )
         }
     )
@@ -480,10 +526,15 @@ data class LineaPedidoEntrada(
     val nombre: String,
     val cantidad: Double,
     val unidad: String,
-    val precioCentavos: Long
+    val precioCentavos: Long,
+    val porPesar: Boolean = false,
+    val unidadVenta: String = "",
+    val cantidadPedida: Double = 0.0,
+    val unidadPedida: String = ""
 ) {
     val subtotalCentavos: Long
-        get() = subtotalCentavos(cantidad, precioCentavos)
+        get() = if (porPesar) 0
+        else subtotalCentavos(cantidad, precioCentavos)
 }
 
 /*
@@ -561,6 +612,10 @@ suspend fun guardarPedidoConTicket(
                     unidad = linea.unidad,
                     precioUnitarioCentavos = linea.precioCentavos,
                     subtotalCentavos = linea.subtotalCentavos,
+                    porPesar = linea.porPesar,
+                    unidadVenta = linea.unidadVenta,
+                    cantidadPedida = linea.cantidadPedida,
+                    unidadPedida = linea.unidadPedida,
                     uuid = UUID.randomUUID().toString(),
                     actualizadoEn = ahora,
                     pendienteSubir = true
@@ -620,6 +675,10 @@ suspend fun guardarPedidoConTicket(
                         unidad = linea.unidad,
                         precioUnitarioCentavos = linea.precioCentavos,
                         subtotalCentavos = linea.subtotalCentavos,
+                        porPesar = linea.porPesar,
+                        unidadVenta = linea.unidadVenta,
+                        cantidadPedida = linea.cantidadPedida,
+                        unidadPedida = linea.unidadPedida,
                         uuid = UUID.randomUUID().toString(),
                         actualizadoEn = ahora,
                         pendienteSubir = true

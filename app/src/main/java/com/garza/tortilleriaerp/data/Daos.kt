@@ -34,6 +34,15 @@ interface UsuarioDao {
 }
 
 @Dao
+interface PermisoRolDao {
+    @Query("SELECT * FROM PermisoRol")
+    fun todos(): Flow<List<PermisoRol>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun guardar(permiso: PermisoRol)
+}
+
+@Dao
 interface ProductoDao {
     // Sin importar mayúsculas ni espacios: un producto dado de
     // alta como "tortillería" o " Tortillería " debe salir en
@@ -263,6 +272,12 @@ data class VentaPorUsuario(
 
 @Dao
 interface TicketDetalleDao {
+    @Query(
+        "SELECT DISTINCT ticketId FROM TicketDetalle " +
+            "WHERE porPesar = 1"
+    )
+    fun ticketIdsConPorPesar(): Flow<List<Long>>
+
     @Insert
     suspend fun insertarTodas(lineas: List<TicketDetalle>)
 

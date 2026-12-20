@@ -42,6 +42,7 @@ import com.garza.tortilleriaerp.data.Configuracion
 import com.garza.tortilleriaerp.data.EstadoTicket
 import com.garza.tortilleriaerp.data.FormaPago
 import com.garza.tortilleriaerp.data.TicketBorrador
+import com.garza.tortilleriaerp.data.Unidad
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.guardarTicket
 import com.garza.tortilleriaerp.util.cantidadTexto
@@ -87,28 +88,47 @@ fun CobrarScreen(
     var procesando by remember { mutableStateOf(false) }
     var folioParaImprimir by remember { mutableStateOf<Long?>(null) }
     var folioSinImpresora by remember { mutableStateOf<Long?>(null) }
+    // Peso/medida real de las lineas por pesar (indice -> texto).
+    var medidasReales by remember {
+        mutableStateOf(mapOf<Int, String>())
+    }
+    val borradorEfectivo = borrador.copy(
+        lineas = borrador.lineas.mapIndexed { indice, linea ->
+            if (!linea.porPesar) linea
+            else {
+                val medida = medidasReales[indice]
+                    ?.replace(",", ".")?.toDoubleOrNull()
+                if (medida == null || medida <= 0) linea
+                else linea.copy(
+                    cantidad = medida,
+                    unidad = linea.unidadVenta.ifBlank { Unidad.KG },
+                    porPesar = false
+                )
+            }
+        }
+    )
+    val faltaPesar = borradorEfectivo.tienePorPesar
 
     // Se cobra el saldo: total menos abonos ya recibidos.
-    val total = borrador.saldoCentavos
+    val total = borradorEfectivo.saldoCentavos
     val recibido = textoAPesosCentavos(recibidoTexto)
     val esEfectivo = formaPago == FormaPago.EFECTIVO
     val cambio = if (esEfectivo && recibido != null) recibido - total else null
-    val puedeConfirmar = !procesando && !diaCerrado &&
+    val puedeConfirmar = !procesando && !diaCerrado && !faltaPesar &&
         (!esEfectivo || (recibido != null && recibido >= total))
 
-    // Cantidades rápidas: Exacto y los billetes que cubren el total.
-    val billetes = listOf(50L, 100L, 200L, 500L, 1000L)
-    val rapidas = billetes
-        .map { it * 100 }
-        .filter { it > total }
-        .take(3)
+    // Cantidades rapidas dinamicas segun el total: redondeos
+    // utiles hacia arriba (a 10, 50, 100, 200, 500, 1000 pesos).
+    // Ej. total $87 -> $90, $100, $200. Siempre arriba del
+    // total; el boton Exacto va aparte.
+    val rapidas = montosRapidos(total)
 
     fun confirmar() {
         if (!puedeConfirmar) return
         procesando = true
         alcance.launch {
             val folio = guardarTicket(
-                db, borrador, EstadoTicket.COBRADO, formaPago,
+                db, borradorEfectivo, EstadoTicket.COBRADO, formaPago,
                 usuario.id,
                 recibidoCentavos = if (esEfectivo)
                     recibido ?: total else 0,
@@ -144,8 +164,13 @@ fun CobrarScreen(
                     horizontalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     DetalleCobro(
-                        borrador = borrador,
+                        borrador = borradorEfectivo,
                         total = total,
+                        medidasReales = medidasReales,
+                        onMedidaReal = { indice, texto ->
+                            medidasReales =
+                                medidasReales + (indice to texto)
+                        },
                         conAlturaFija = true,
                         modifier = Modifier
                             .weight(1f)
@@ -164,6 +189,7 @@ fun CobrarScreen(
                         diaCerrado = diaCerrado,
                         procesando = procesando,
                         puedeConfirmar = puedeConfirmar,
+                        faltaPesar = faltaPesar,
                         onConfirmar = { confirmar() },
                         onVolver = onVolver,
                         conAlturaFija = true,
@@ -179,8 +205,13 @@ fun CobrarScreen(
                         .verticalScroll(rememberScrollState())
                 ) {
                     DetalleCobro(
-                        borrador = borrador,
+                        borrador = borradorEfectivo,
                         total = total,
+                        medidasReales = medidasReales,
+                        onMedidaReal = { indice, texto ->
+                            medidasReales =
+                                medidasReales + (indice to texto)
+                        },
                         conAlturaFija = false,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -198,6 +229,7 @@ fun CobrarScreen(
                         diaCerrado = diaCerrado,
                         procesando = procesando,
                         puedeConfirmar = puedeConfirmar,
+                        faltaPesar = faltaPesar,
                         onConfirmar = { confirmar() },
                         onVolver = onVolver,
                         conAlturaFija = false,
@@ -260,6 +292,8 @@ fun CobrarScreen(
 private fun DetalleCobro(
     borrador: TicketBorrador,
     total: Long,
+    medidasReales: Map<Int, String> = emptyMap(),
+    onMedidaReal: (Int, String) -> Unit = { _, _ -> },
     conAlturaFija: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -273,23 +307,17 @@ private fun DetalleCobro(
         Spacer(Modifier.height(6.dp))
         if (conAlturaFija) {
             LazyColumn(modifier = Modifier.weight(1f)) {
-                items(borrador.lineas) { linea ->
-                    FilaMonto(
-                        etiqueta = "${linea.nombre} — " +
-                            "${cantidadTexto(linea.cantidad, linea.unidad)}" +
-                            " x ${pesos(linea.precioUnitarioCentavos)}",
-                        monto = pesos(linea.subtotalCentavos)
+                items(borrador.lineas.indices.toList()) { indice ->
+                    LineaCobro(
+                        borrador, indice, medidasReales, onMedidaReal
                     )
                 }
                 item { ResumenCobro(borrador) }
             }
         } else {
-            borrador.lineas.forEach { linea ->
-                FilaMonto(
-                    etiqueta = "${linea.nombre} — " +
-                        "${cantidadTexto(linea.cantidad, linea.unidad)}" +
-                        " x ${pesos(linea.precioUnitarioCentavos)}",
-                    monto = pesos(linea.subtotalCentavos)
+            borrador.lineas.indices.forEach { indice ->
+                LineaCobro(
+                    borrador, indice, medidasReales, onMedidaReal
                 )
             }
             ResumenCobro(borrador)
@@ -316,13 +344,61 @@ private fun DetalleCobro(
                     fontSize = 16.sp
                 )
                 Text(
-                    pesos(total),
+                    pesos(total) +
+                        if (borrador.tienePorPesar)
+                            " + por pesar" else "",
                     fontSize = 36.sp,
                     fontWeight = FontWeight.Bold,
                     color = VerdeOscuro
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun LineaCobro(
+    borrador: TicketBorrador,
+    indice: Int,
+    medidasReales: Map<Int, String>,
+    onMedidaReal: (Int, String) -> Unit
+) {
+    val linea = borrador.lineas[indice]
+    // La linea original por pesar se reconoce por
+    // cantidadPedida: ya pesada muestra lo pedido y lo real.
+    val eraPorPesar = linea.cantidadPedida > 0
+    FilaMonto(
+        etiqueta = "${linea.nombre} — " +
+            if (linea.porPesar)
+                "${cantidadTexto(linea.cantidad, linea.unidad)}" +
+                    " · por pesar"
+            else "${cantidadTexto(linea.cantidad, linea.unidad)}" +
+                " x ${pesos(linea.precioUnitarioCentavos)}" +
+                if (eraPorPesar) " (pidieron " +
+                    cantidadTexto(
+                        linea.cantidadPedida, linea.unidadPedida
+                    ) + ")" else "",
+        monto = if (linea.porPesar) "por pesar"
+        else pesos(linea.subtotalCentavos)
+    )
+    if (linea.porPesar) {
+        OutlinedTextField(
+            value = medidasReales[indice] ?: "",
+            onValueChange = { onMedidaReal(indice, it) },
+            label = {
+                Text(
+                    "Peso real en " +
+                        linea.unidadVenta.lowercase() +
+                        " de ${linea.nombre}"
+                )
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(6.dp))
     }
 }
 
@@ -369,6 +445,7 @@ private fun ControlesCobro(
     diaCerrado: Boolean,
     procesando: Boolean,
     puedeConfirmar: Boolean,
+    faltaPesar: Boolean = false,
     onConfirmar: () -> Unit,
     onVolver: () -> Unit,
     conAlturaFija: Boolean,
@@ -476,8 +553,11 @@ private fun ControlesCobro(
         if (conAlturaFija) Spacer(Modifier.weight(1f))
         else Spacer(Modifier.height(16.dp))
         BotonGrande(
-            texto = if (procesando) "Cobrando..."
-            else "Confirmar cobro ${pesos(total)}",
+            texto = when {
+                procesando -> "Cobrando..."
+                faltaPesar -> "Pesa primero para cobrar"
+                else -> "Confirmar cobro ${pesos(total)}"
+            },
             onClick = onConfirmar,
             modifier = Modifier.fillMaxWidth(),
             habilitado = puedeConfirmar
@@ -492,4 +572,20 @@ private fun ControlesCobro(
             Text("Volver a Ventas (no se borra el ticket)")
         }
     }
+}
+
+// Montos rapidos para Cobrar: los redondeos hacia arriba que
+// un cliente realmente entrega, sin repetir y siempre >= total.
+private fun montosRapidos(totalCentavos: Long): List<Long> {
+    if (totalCentavos <= 0) return listOf(5000L, 10000L, 20000L)
+    val pasosPesos = listOf(10L, 20L, 50L, 100L, 200L, 500L, 1000L)
+    return pasosPesos
+        .map { paso ->
+            val pasoCentavos = paso * 100
+            ((totalCentavos + pasoCentavos - 1) / pasoCentavos) *
+                pasoCentavos
+        }
+        .filter { it > totalCentavos }
+        .distinct()
+        .take(3)
 }

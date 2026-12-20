@@ -18,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.Rol
+import com.garza.tortilleriaerp.data.Seccion
 import com.garza.tortilleriaerp.data.Usuario
 
 /*
@@ -40,29 +41,35 @@ fun InicioScreen(
     onApariencia: () -> Unit,
     onMuse: () -> Unit,
     onPedidos: () -> Unit,
+    onRoles: () -> Unit = {},
+    // Secciones permitidas a este rol (Admin: todas) y si
+    // este aparato es celular (pantalla chica).
+    permisos: Set<String> = Seccion.TODAS.toSet(),
+    esCelular: Boolean = false,
     onCerrarSesion: () -> Unit
 ) {
-    val modulos = when (usuario.rol) {
-        Rol.ADMIN -> listOf(
-            "Ventas" to onVentas,
-            "Productos" to onProductos,
-            "Administración" to onAdministracion,
-            "Usuarios" to onUsuarios,
-            "Diseño del ticket" to onDisenoTicket,
-            "Sincronización" to onSincronizacion,
-            "Apariencia" to onApariencia,
-            "Pedidos" to onPedidos,
-            "Muse" to onMuse
-        )
-        Rol.MOSTRADOR -> listOf(
-            "Ventas" to onVentas,
-            "Pedidos" to onPedidos
-        )
-        Rol.REPARTIDOR -> listOf(
-            "Ventas" to onVentas
-        )
-        else -> emptyList() // Tortillera: Producción, próximo año
-    }
+    val todos = listOf(
+        Seccion.VENTAS to ("Ventas" to onVentas),
+        Seccion.PEDIDOS to ("Pedidos" to onPedidos),
+        Seccion.PRODUCTOS to ("Productos" to onProductos),
+        Seccion.ADMINISTRACION to
+            ("Administración" to onAdministracion),
+        Seccion.USUARIOS to ("Usuarios" to onUsuarios),
+        Seccion.ROLES to ("Roles y permisos" to onRoles),
+        Seccion.DISENO_TICKET to
+            ("Diseño del ticket" to onDisenoTicket),
+        Seccion.SINCRONIZACION to
+            ("Sincronización" to onSincronizacion),
+        Seccion.APARIENCIA to ("Apariencia" to onApariencia),
+        Seccion.MUSE to ("Muse" to onMuse)
+    )
+    // En celular, quien no es Admin solo levanta pedidos:
+    // el mismo usuario, sin crear otro para el celular.
+    val modulos = todos.filter { (seccion, _) ->
+        seccion in permisos &&
+            (!esCelular || usuario.rol == Rol.ADMIN ||
+                seccion == Seccion.PEDIDOS)
+    }.map { it.second }
 
     Column(modifier = Modifier.fillMaxSize()) {
         EncabezadoGarza(titulo = "Inicio")
@@ -78,15 +85,21 @@ fun InicioScreen(
                 color = CafeGarza
             )
             Text(
-                textoRol(usuario.rol),
+                textoRol(usuario.rol) +
+                    if (esCelular) " · celular" else " · tablet",
                 fontSize = 15.sp,
                 color = CafeClaro
             )
             Spacer(Modifier.height(16.dp))
             if (modulos.isEmpty()) {
                 Text(
-                    "Tu módulo de Producción llega el próximo año. " +
-                        "Por ahora no hay nada que hacer aquí.",
+                    if (usuario.rol == Rol.TORTILLERA)
+                        "Tu módulo de Producción llega el " +
+                            "próximo año. Por ahora no hay " +
+                            "nada que hacer aquí."
+                    else "Sin secciones permitidas. Pide a " +
+                        "Admin que te dé acceso en Roles y " +
+                        "permisos.",
                     fontSize = 16.sp,
                     color = CafeClaro
                 )

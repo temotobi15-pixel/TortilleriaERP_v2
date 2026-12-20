@@ -47,6 +47,48 @@ object Rol {
     const val MOSTRADOR = "MOSTRADOR"
 }
 
+// Secciones que Admin puede permitir por rol (v15).
+object Seccion {
+    const val VENTAS = "VENTAS"
+    const val PEDIDOS = "PEDIDOS"
+    const val PRODUCTOS = "PRODUCTOS"
+    const val ADMINISTRACION = "ADMINISTRACION"
+    const val DISENO_TICKET = "DISENO_TICKET"
+    const val SINCRONIZACION = "SINCRONIZACION"
+    const val USUARIOS = "USUARIOS"
+    const val APARIENCIA = "APARIENCIA"
+    const val MUSE = "MUSE"
+    const val ROLES = "ROLES"
+    val TODAS = listOf(
+        VENTAS, PEDIDOS, PRODUCTOS, ADMINISTRACION,
+        DISENO_TICKET, SINCRONIZACION, USUARIOS, APARIENCIA,
+        MUSE, ROLES
+    )
+    fun etiqueta(seccion: String): String = when (seccion) {
+        VENTAS -> "Ventas"
+        PEDIDOS -> "Pedidos"
+        PRODUCTOS -> "Productos"
+        ADMINISTRACION -> "Administración"
+        DISENO_TICKET -> "Diseño del ticket"
+        SINCRONIZACION -> "Sincronización"
+        USUARIOS -> "Usuarios"
+        APARIENCIA -> "Apariencia"
+        MUSE -> "Muse"
+        ROLES -> "Roles y permisos"
+        else -> seccion
+    }
+    // Permiso inicial si Admin aun no guarda nada: igual que
+    // antes de v15 (vendedor/despachador Ventas+Pedidos; en
+    // celular la app ademas limita a Pedidos, ver App.kt).
+    fun porDefecto(rol: String, seccion: String): Boolean =
+        when (rol) {
+            Rol.ADMIN -> true
+            Rol.MOSTRADOR, Rol.REPARTIDOR ->
+                seccion == VENTAS || seccion == PEDIDOS
+            else -> false
+        }
+}
+
 object Categoria {
     const val TORTILLA = "Tortilla"
     const val MASA = "Masa"
@@ -290,6 +332,18 @@ data class TicketDetalle(
     val unidad: String,
     val precioUnitarioCentavos: Long,    // precio histórico de la línea
     val subtotalCentavos: Long,
+    // Por pesar (v15): pidieron en otra unidad (ej. 10 piezas
+    // de un producto por kg); subtotal 0 hasta capturar el
+    // peso real al cobrar. cantidad/unidad = lo pedido;
+    // unidadVenta = unidad en que se cobra el producto.
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val porPesar: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val unidadVenta: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val cantidadPedida: Double = 0.0,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val unidadPedida: String = "",
     // Sync fase 2a (v5): identidad global + subida pendiente.
     @androidx.room.ColumnInfo(defaultValue = "''")
     val uuid: String = "",
@@ -618,10 +672,32 @@ data class PedidoLinea(
     val unidad: String = Unidad.KG,
     val precioUnitarioCentavos: Long,
     val subtotalCentavos: Long,
+    // Por pesar (v15): igual que en TicketDetalle.
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val porPesar: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val unidadVenta: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val cantidadPedida: Double = 0.0,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val unidadPedida: String = "",
     @androidx.room.ColumnInfo(defaultValue = "''")
     val uuid: String = "",
     @androidx.room.ColumnInfo(defaultValue = "0")
     val actualizadoEn: Long = 0,
     @androidx.room.ColumnInfo(defaultValue = "1")
     val pendienteSubir: Boolean = true
+)
+
+// Permisos por rol (v15), locales por dispositivo como los
+// usuarios: Admin decide que secciones ve cada rol. Admin
+// siempre ve todo (no se guarda ni se puede quitar).
+@Entity(
+    tableName = "PermisoRol",
+    primaryKeys = ["rol", "seccion"]
+)
+data class PermisoRol(
+    val rol: String,
+    val seccion: String,
+    val permitido: Boolean
 )

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -140,144 +141,160 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
         .entries.sortedByDescending { it.value }
 
     Column(Modifier.fillMaxSize()) {
-        EncabezadoGarza(titulo = "Pedidos", onVolver = onVolver)
-        AvisoPedidosProximos(db)
-        Column(Modifier.fillMaxSize().padding(16.dp)) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                listOf(
-                    VistaPedidos.HOY to "Hoy",
-                    VistaPedidos.MANANA to "Mañana",
-                    VistaPedidos.PROXIMOS to "Próximos",
-                    VistaPedidos.ENTREGADOS to "Entregados"
-                ).forEach { (v, etiqueta) ->
-                    FilterChip(
-                        selected = vista == v,
-                        onClick = { vista = v },
-                        label = { Text(etiqueta) }
+        EncabezadoGarza(
+            titulo = "Pedidos", onVolver = onVolver,
+            accionDerecha = { SemaforoPedidos(db) }
+        )
+        // Un solo scroll para toda la pantalla (pestanas,
+        // resumen y lista); solo el encabezado queda fijo.
+        // Antes el resumen ocupaba su espacio y la lista
+        // scrolleaba en la franja restante, muy pequena.
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item(key = "pestanas") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    listOf(
+                        VistaPedidos.HOY to "Hoy",
+                        VistaPedidos.MANANA to "Mañana",
+                        VistaPedidos.PROXIMOS to "Próximos",
+                        VistaPedidos.ENTREGADOS to "Entregados"
+                    ).forEach { (v, etiqueta) ->
+                        FilterChip(
+                            selected = vista == v,
+                            onClick = { vista = v },
+                            label = { Text(etiqueta) }
+                        )
+                    }
+                    BotonGrande(
+                        texto = "+ Nuevo pedido",
+                        onClick = { creando = true },
+                        modifier = Modifier.width(240.dp)
                     )
                 }
-                BotonGrande(
-                    texto = "+ Nuevo pedido",
-                    onClick = { creando = true },
-                    modifier = Modifier.width(240.dp)
-                )
             }
             if (sinSubir > 0) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "⏳ $sinSubir pedido(s) sin subir todavía: se " +
-                        "suben solos en cuanto haya internet y " +
-                        "entonces aparecen en la tele y las demás " +
-                        "tablets.",
-                    color = RojoError,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            if (resumen.isNotEmpty()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = SuperficieGarza
+                item(key = "sin-subir") {
+                    Text(
+                        "⏳ $sinSubir pedido(s) sin subir todavía: se " +
+                            "suben solos en cuanto haya internet y " +
+                            "entonces aparecen en la tele y las demás " +
+                            "tablets.",
+                        color = RojoError,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
                     )
-                ) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(
-                            "Para producir " +
-                                if (vista == VistaPedidos.MANANA)
-                                    "mañana" else "hoy",
-                            fontWeight = FontWeight.Bold,
-                            color = VerdeOscuro,
-                            fontSize = 17.sp
+                }
+            }
+            if (resumen.isNotEmpty()) {
+                item(key = "resumen") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = SuperficieGarza
                         )
-                        resumen.forEach { (clave, cantidad) ->
-                            FilaMonto(
-                                etiqueta = clave.first,
-                                monto = formatoCantidad(
-                                    cantidad, clave.second
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(
+                                "Para producir " +
+                                    if (vista == VistaPedidos.MANANA)
+                                        "mañana" else "hoy",
+                                fontWeight = FontWeight.Bold,
+                                color = VerdeOscuro,
+                                fontSize = 17.sp
+                            )
+                            resumen.forEach { (clave, cantidad) ->
+                                FilaMonto(
+                                    etiqueta = clave.first,
+                                    monto = formatoCantidad(
+                                        cantidad, clave.second
+                                    )
                                 )
+                            }
+                            FilaMonto(
+                                etiqueta = "Por cobrar de pedidos",
+                                monto = pesos(
+                                    activosResumen.sumOf {
+                                        it.totalCentavos
+                                    }
+                                ) + if (activosResumen.any { pedido ->
+                                        lineasPorPedido[pedido.id]
+                                            .orEmpty().any { it.porPesar }
+                                    }
+                                ) " + por pesar" else "",
+                                negrita = true
                             )
                         }
-                        FilaMonto(
-                            etiqueta = "Por cobrar de pedidos",
-                            monto = pesos(
-                                activosResumen.sumOf { it.totalCentavos }
-                            ),
-                            negrita = true
-                        )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
             }
             if (visibles.isEmpty()) {
-                Text(
-                    when (vista) {
-                        VistaPedidos.HOY ->
-                            "Sin pedidos para hoy. Toca + Nuevo " +
-                                "pedido para anotar un encargo."
-                        VistaPedidos.MANANA ->
-                            "Sin pedidos para mañana."
-                        VistaPedidos.PROXIMOS ->
-                            "Sin pedidos de fechas futuras."
-                        VistaPedidos.ENTREGADOS ->
-                            "Todavía no hay pedidos entregados."
-                    },
-                    color = CafeClaro,
-                    fontSize = 16.sp
-                )
+                item(key = "vacio") {
+                    Text(
+                        when (vista) {
+                            VistaPedidos.HOY ->
+                                "Sin pedidos para hoy. Toca + Nuevo " +
+                                    "pedido para anotar un encargo."
+                            VistaPedidos.MANANA ->
+                                "Sin pedidos para mañana."
+                            VistaPedidos.PROXIMOS ->
+                                "Sin pedidos de fechas futuras."
+                            VistaPedidos.ENTREGADOS ->
+                                "Todavía no hay pedidos entregados."
+                        },
+                        color = CafeClaro,
+                        fontSize = 16.sp
+                    )
+                }
             }
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
+            if (vista == VistaPedidos.PROXIMOS ||
+                vista == VistaPedidos.ENTREGADOS
             ) {
-                if (vista == VistaPedidos.PROXIMOS ||
-                    vista == VistaPedidos.ENTREGADOS
-                ) {
-                    visibles.groupBy { it.fechaRecogida }
-                        .forEach { (fecha, delDia) ->
-                            item(key = "fecha-$fecha") {
-                                Text(
-                                    fechaLegible(fecha),
-                                    fontWeight = FontWeight.Bold,
-                                    color = VerdeOscuro,
-                                    fontSize = 17.sp
-                                )
-                            }
-                            items(delDia, key = { it.id }) { pedido ->
-                                TarjetaPedido(
-                                    pedido = pedido,
-                                    lineas = lineasPorPedido[pedido.id]
-                                        .orEmpty(),
-                                    onEstado = { estado ->
-                                        alcance.launch {
-                                            cambiarEstadoPedido(
-                                                db, pedido, estado
-                                            )
-                                        }
-                                    },
-                                    onEditar = { editando = pedido }
-                                )
-                            }
+                visibles.groupBy { it.fechaRecogida }
+                    .forEach { (fecha, delDia) ->
+                        item(key = "fecha-$fecha") {
+                            Text(
+                                fechaLegible(fecha),
+                                fontWeight = FontWeight.Bold,
+                                color = VerdeOscuro,
+                                fontSize = 17.sp
+                            )
                         }
-                } else {
-                    items(visibles, key = { it.id }) { pedido ->
-                        TarjetaPedido(
-                            pedido = pedido,
-                            lineas = lineasPorPedido[pedido.id].orEmpty(),
-                            onEstado = { estado ->
-                                alcance.launch {
-                                    cambiarEstadoPedido(db, pedido, estado)
-                                }
-                            },
-                            onEditar = { editando = pedido }
-                        )
+                        items(delDia, key = { it.id }) { pedido ->
+                            TarjetaPedido(
+                                pedido = pedido,
+                                lineas = lineasPorPedido[pedido.id]
+                                    .orEmpty(),
+                                onEstado = { estado ->
+                                    alcance.launch {
+                                        cambiarEstadoPedido(
+                                            db, pedido, estado
+                                        )
+                                    }
+                                },
+                                onEditar = { editando = pedido }
+                            )
+                        }
                     }
+            } else {
+                items(visibles, key = { it.id }) { pedido ->
+                    TarjetaPedido(
+                        pedido = pedido,
+                        lineas = lineasPorPedido[pedido.id].orEmpty(),
+                        onEstado = { estado ->
+                            alcance.launch {
+                                cambiarEstadoPedido(db, pedido, estado)
+                            }
+                        },
+                        onEditar = { editando = pedido }
+                    )
                 }
             }
         }
@@ -374,7 +391,9 @@ private fun TarjetaPedido(
                 )
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    pesos(pedido.totalCentavos),
+                    pesos(pedido.totalCentavos) +
+                        if (lineas.any { it.porPesar })
+                            " + por pesar" else "",
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
                     color = VerdeOscuro
@@ -388,14 +407,24 @@ private fun TarjetaPedido(
                     fontWeight = FontWeight.Bold
                 )
             }
+            Text(
+                "Tomado por: " +
+                    pedido.creadoPorNombre.ifBlank { "—" },
+                color = CafeClaro,
+                fontSize = 14.sp
+            )
             if (pedido.telefono.isNotBlank()) {
                 Text("Tel. ${pedido.telefono}", color = CafeClaro)
             }
             lineas.forEach { linea ->
                 FilaMonto(
                     etiqueta = "${formatoCantidad(linea.cantidad, linea.unidad)}" +
-                        " ${linea.nombreProducto}",
-                    monto = pesos(linea.subtotalCentavos)
+                        " ${linea.nombreProducto}" +
+                        if (linea.porPesar)
+                            " · por pesar (se cobra al pesar)"
+                        else "",
+                    monto = if (linea.porPesar) "por pesar"
+                    else pesos(linea.subtotalCentavos)
                 )
             }
             if (pedido.nota.isNotBlank()) {
@@ -505,7 +534,11 @@ private fun DialogoPedido(
                     nombre = it.nombreProducto,
                     cantidad = it.cantidad,
                     unidad = it.unidad,
-                    precioCentavos = it.precioUnitarioCentavos
+                    precioCentavos = it.precioUnitarioCentavos,
+                    porPesar = it.porPesar,
+                    unidadVenta = it.unidadVenta,
+                    cantidadPedida = it.cantidadPedida,
+                    unidadPedida = it.unidadPedida
                 )
             })
         }
@@ -535,11 +568,24 @@ private fun DialogoPedido(
 
     val productos by db.productoDao().activosTodos()
         .collectAsState(initial = emptyList())
+    // Busqueda tolerante: sin acentos, singular/plural
+    // ("gordita" encuentra Gorditas, "sopes" encuentra Sope)
+    // y sin opciones repetidas identicas del catalogo.
     val resultados = if (buscar.isBlank()) emptyList()
-    else productos.filter {
-        it.nombre.contains(buscar, ignoreCase = true) ||
-            it.variante.contains(buscar, ignoreCase = true)
-    }.take(6)
+    else {
+        val termino = raizBusqueda(buscar)
+        productos.filter { producto ->
+            val texto = raizBusqueda(
+                producto.nombre + " " + producto.variante
+            )
+            termino.split(" ").filter { it.isNotBlank() }
+                .all { texto.contains(it) }
+        }.distinctBy {
+            raizBusqueda(it.nombre) + "|" +
+                raizBusqueda(it.variante) + "|" +
+                it.precioCentavos + "|" + it.unidad
+        }.take(6)
+    }
 
     AlertDialog(
         onDismissRequest = onCancelar,
@@ -695,10 +741,19 @@ private fun DialogoPedido(
                                     Text(
                                         formatoCantidad(
                                             linea.cantidad, linea.unidad
-                                        ) + " ${linea.nombre}",
+                                        ) + " ${linea.nombre}" +
+                                            if (linea.porPesar)
+                                                " · se cobra al pesar"
+                                            else "",
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Text(pesos(linea.subtotalCentavos))
+                                    Text(
+                                        if (linea.porPesar)
+                                            "por pesar"
+                                        else pesos(
+                                            linea.subtotalCentavos
+                                        )
+                                    )
                                     TextButton(onClick = {
                                         borrador.removeAt(indice)
                                         if (borrador.isEmpty()) {
@@ -715,7 +770,9 @@ private fun DialogoPedido(
                                     borrador.sumOf {
                                         it.subtotalCentavos
                                     }
-                                ),
+                                ) + if (borrador.any {
+                                    it.porPesar
+                                }) " + por pesar" else "",
                                 negrita = true
                             )
                         }
@@ -815,7 +872,12 @@ private fun DialogoPedido(
                                     )
                                     Text(
                                         pesos(producto.precioCentavos) +
-                                            sufijoUnidad(producto.unidad),
+                                            sufijoUnidad(producto.unidad) +
+                                            if (unidadElegida !=
+                                                producto.unidad
+                                            ) " · en otra unidad: " +
+                                                "se cobra al pesar"
+                                            else "",
                                         color = SobreSeleccionGarza,
                                         fontSize = 16.sp
                                     )
@@ -871,11 +933,16 @@ private fun DialogoPedido(
                                     } else {
                                         val nombreLinea =
                                             nombrePedido(producto)
+                                        val porPesarLinea =
+                                            unidadElegida !=
+                                                producto.unidad
                                         val indiceExistente =
                                             borrador.indexOfFirst {
                                                 it.nombre == nombreLinea &&
                                                     it.unidad ==
                                                     unidadElegida &&
+                                                    it.porPesar ==
+                                                    porPesarLinea &&
                                                     it.precioCentavos ==
                                                     producto.precioCentavos
                                             }
@@ -897,7 +964,19 @@ private fun DialogoPedido(
                                                     unidad = unidadElegida,
                                                     precioCentavos =
                                                         producto
-                                                            .precioCentavos
+                                                            .precioCentavos,
+                                                    porPesar =
+                                                        porPesarLinea,
+                                                    unidadVenta =
+                                                        producto.unidad,
+                                                    cantidadPedida =
+                                                        if (porPesarLinea)
+                                                            cantidad
+                                                        else 0.0,
+                                                    unidadPedida =
+                                                        if (porPesarLinea)
+                                                            unidadElegida
+                                                        else ""
                                                 )
                                             )
                                         }
@@ -926,7 +1005,8 @@ private fun DialogoPedido(
                             etiqueta = "Total del pedido",
                             monto = pesos(
                                 borrador.sumOf { it.subtotalCentavos }
-                            ),
+                            ) + if (borrador.any { it.porPesar })
+                                " + por pesar" else "",
                             negrita = true
                         )
                         if (error != null) {
@@ -1068,4 +1148,24 @@ private fun nombrePedido(producto: Producto): String {
         nombre.lowercase().contains(variante.lowercase()) -> nombre
         else -> "$nombre $variante"
     }
+}
+
+// Normaliza para buscar: minusculas, sin acentos y raiz
+// singular de cada palabra (quita s/es final) para que
+// "gordita" encuentre "Gorditas" y "sopes" encuentre "Sope".
+private fun raizBusqueda(texto: String): String {
+    val sinAcentos = java.text.Normalizer.normalize(
+        texto.lowercase(), java.text.Normalizer.Form.NFD
+    ).replace(Regex("\\p{Mn}+"), "")
+    return sinAcentos.split(Regex("[^a-z0-9]+"))
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { palabra ->
+            when {
+                palabra.length > 4 && palabra.endsWith("es") ->
+                    palabra.dropLast(2)
+                palabra.length > 3 && palabra.endsWith("s") ->
+                    palabra.dropLast(1)
+                else -> palabra
+            }
+        }
 }

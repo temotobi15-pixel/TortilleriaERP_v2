@@ -2,14 +2,22 @@ package com.garza.tortilleriaerp.ui
 
 import android.media.AudioManager
 import android.media.ToneGenerator
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -22,111 +30,172 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.EstadoPedido
-import com.garza.tortilleriaerp.util.hoyFechaDia
+import com.garza.tortilleriaerp.data.Pedido
+import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
 
 /*
- * Aviso discreto en la tablet cuando un pedido de hoy esta
- * proximo (faltan 15 min o ya es hora), igual que el tablero
- * TV pero sin interrumpir la venta: una franja arriba que se
- * puede cerrar, con un sonido suave una sola vez por pedido.
+ * Semaforo de pedidos (compilacion 2): boton fijo que NO
+ * desplaza la pantalla (antes era una franja que movia
+ * Ventas). Rojo = pedidos vencidos o a menos de 1 hora,
+ * amarillo = el mas proximo falta mas de 1 h y hasta 2 h,
+ * verde = sin pedidos en las proximas 2 horas. Contador
+ * tipo chat con cuantos urgen; al tocar se despliega la
+ * lista en dialogo, sin mover la pantalla de atras.
  */
 @Composable
-fun AvisoPedidosProximos(db: AppDatabase) {
-    val hoy = hoyFechaDia()
-    val activos by db.pedidoDao().activosDeHoy(hoy)
+fun SemaforoPedidos(db: AppDatabase) {
+    val ayer = LocalDate.now().minusDays(1).toString()
+    val pedidos by db.pedidoDao().desdeFecha(ayer)
         .collectAsState(initial = emptyList())
-    var ahoraMin by remember {
-        mutableLongStateOf(
-            LocalTime.now().hour * 60L + LocalTime.now().minute
-        )
-    }
+    var ahora by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(30_000)
-            val t = LocalTime.now()
-            ahoraMin = t.hour * 60L + t.minute
+            ahora = LocalDateTime.now()
         }
     }
-    var cerrados by remember { mutableStateOf(setOf<Long>()) }
+    var mostrar by remember { mutableStateOf(false) }
     var sonados by remember { mutableStateOf(setOf<Long>()) }
 
-    val proximos = activos.filter { pedido ->
+    fun minutosPara(pedido: Pedido): Long {
+        val fecha = try {
+            LocalDate.parse(pedido.fechaRecogida)
+        } catch (e: Exception) {
+            LocalDate.now()
+        }
         val partes = pedido.horaRecogida.split(":")
-        val horaMin = (partes.getOrNull(0)?.toLongOrNull() ?: 0) * 60 +
-            (partes.getOrNull(1)?.toLongOrNull() ?: 0)
-        pedido.id !in cerrados && horaMin - ahoraMin <= 15
+        val hora = LocalTime.of(
+            (partes.getOrNull(0)?.toIntOrNull() ?: 12).coerceIn(0, 23),
+            (partes.getOrNull(1)?.toIntOrNull() ?: 0).coerceIn(0, 59)
+        )
+        return ChronoUnit.MINUTES.between(
+            ahora, LocalDateTime.of(fecha, hora)
+        )
     }
-    LaunchedEffect(proximos.map { it.id }) {
-        val nuevos = proximos.filter { it.id !in sonados }
+
+    val activos = pedidos.filter {
+        it.estado == EstadoPedido.PENDIENTE ||
+            it.estado == EstadoPedido.LISTO
+    }.sortedBy { minutosPara(it) }
+    val urgentes = activos.filter { minutosPara(it) < 60 }
+    val proximos = activos.filter { minutosPara(it) in 60..120 }
+    val color = when {
+        urgentes.isNotEmpty() -> Color(0xFFC62828)
+        proximos.isNotEmpty() -> Color(0xFFF9A825)
+        else -> Color(0xFF2E7D32)
+    }
+    val contador = when {
+        urgentes.isNotEmpty() -> urgentes.size
+        proximos.isNotEmpty() -> proximos.size
+        else -> 0
+    }
+
+    LaunchedEffect(urgentes.map { it.id }) {
+        val nuevos = urgentes.filter { it.id !in sonados }
         if (nuevos.isNotEmpty()) {
             sonados = sonados + nuevos.map { it.id }
             try {
-                val tono = ToneGenerator(
-                    AudioManager.STREAM_NOTIFICATION, 60
-                )
-                tono.startTone(ToneGenerator.TONE_PROP_BEEP, 250)
+                ToneGenerator(AudioManager.STREAM_NOTIFICATION, 60)
+                    .startTone(ToneGenerator.TONE_PROP_BEEP, 250)
             } catch (e: Exception) {
-                // Sin sonido no pasa nada: queda el aviso visual.
+                // Sin sonido queda el semaforo visual.
             }
         }
     }
-    if (proximos.isEmpty()) return
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(
-            horizontal = 12.dp, vertical = 6.dp
-        ),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = SeleccionGarza
-        )
+
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 4.dp)
+            .size(44.dp)
+            .background(color, CircleShape)
+            .clickable { mostrar = true },
+        contentAlignment = Alignment.Center
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-            proximos.take(3).forEach { pedido ->
-                val partes = pedido.horaRecogida.split(":")
-                val horaMin =
-                    (partes.getOrNull(0)?.toLongOrNull() ?: 0) * 60 +
-                        (partes.getOrNull(1)?.toLongOrNull() ?: 0)
-                val faltan = horaMin - ahoraMin
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        "🔔 Pedido de ${pedido.cliente} a las " +
-                            "${pedido.horaRecogida}: " +
-                            when {
-                                faltan > 0 ->
-                                    "faltan $faltan min"
-                                faltan == 0L -> "¡ya es hora!"
-                                else ->
-                                    "¡ya es hora! (${-faltan} min " +
-                                        "de retraso)"
-                            } +
-                            if (pedido.estado == EstadoPedido.LISTO)
-                                " · listo" else "",
-                        color = SobreSeleccionGarza,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = {
-                        cerrados = cerrados + pedido.id
-                    }) {
-                        Text(
-                            "Cerrar",
-                            color = SobreSeleccionGarza,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+        Text("⚠", color = Color.White, fontSize = 22.sp)
+        if (contador > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .background(Color.White, CircleShape)
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    contador.toString(),
+                    color = color,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
+    }
+
+    if (mostrar) {
+        AlertDialog(
+            onDismissRequest = { mostrar = false },
+            title = { Text("Pedidos próximos") },
+            text = {
+                val lista = activos.filter { minutosPara(it) <= 120 }
+                if (lista.isEmpty()) {
+                    Text(
+                        "Sin pedidos en las próximas 2 horas. " +
+                            "Todo tranquilo 🟢"
+                    )
+                } else {
+                    LazyColumn {
+                        items(lista, key = { it.id }) { pedido ->
+                            val faltan = minutosPara(pedido)
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp)
+                            ) {
+                                Text(
+                                    "${pedido.horaRecogida} · " +
+                                        pedido.cliente +
+                                        if (pedido.estado ==
+                                            EstadoPedido.LISTO
+                                        ) " · listo" else "",
+                                    fontWeight = FontWeight.Bold,
+                                    color = CafeGarza,
+                                    fontSize = 17.sp
+                                )
+                                Text(
+                                    when {
+                                        faltan > 0 ->
+                                            "Faltan $faltan min"
+                                        faltan == 0L -> "¡Ya es hora!"
+                                        else -> "¡Ya es hora! " +
+                                            "(${-faltan} min de " +
+                                            "retraso)"
+                                    } + " · Tomado por: " +
+                                        pedido.creadoPorNombre
+                                            .ifBlank { "—" },
+                                    color = if (faltan < 60) RojoError
+                                    else CafeClaro,
+                                    fontWeight = if (faltan < 60)
+                                        FontWeight.Bold
+                                    else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { mostrar = false }) {
+                    Text("Cerrar")
+                }
+            }
+        )
     }
 }
