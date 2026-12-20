@@ -495,6 +495,14 @@ interface CierreDiaDao {
     )
 }
 
+// Cliente ya anotado antes (pedidos y tickets POR_COBRAR),
+// para sugerirlo al crear un pedido nuevo.
+data class ClienteConocido(
+    val nombre: String,
+    val telefono: String,
+    val fecha: Long
+)
+
 @Dao
 interface PedidoDao {
     @Query(
@@ -502,6 +510,20 @@ interface PedidoDao {
             "ORDER BY fechaRecogida, horaRecogida"
     )
     fun hoyYManana(hoy: String, manana: String): Flow<List<Pedido>>
+
+    // Nombres que ya se anotaron: pedidos anteriores (con su
+    // telefono si lo dejaron) y tickets POR_COBRAR. Lo mas
+    // reciente primero; la pantalla quita duplicados.
+    @Query(
+        "SELECT cliente AS nombre, telefono, creadoEn AS fecha " +
+            "FROM Pedido WHERE TRIM(cliente) != '' " +
+            "UNION ALL " +
+            "SELECT cliente AS nombre, '' AS telefono, " +
+            "fechaHoraCreacion AS fecha FROM Ticket " +
+            "WHERE estado = 'POR_COBRAR' AND TRIM(cliente) != '' " +
+            "ORDER BY fecha DESC LIMIT 300"
+    )
+    fun clientesConocidos(): Flow<List<ClienteConocido>>
 
     @Query("SELECT * FROM PedidoLinea WHERE pedidoId IN (:ids)")
     fun lineasDe(ids: List<Long>): Flow<List<PedidoLinea>>
