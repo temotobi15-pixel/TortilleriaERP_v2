@@ -1423,6 +1423,97 @@ private fun PanelTicket(
 
 // Diálogo para pedir kg o piezas, con cantidades rápidas.
 @Composable
+private fun TecladoNumerico(
+    texto: String,
+    esPieza: Boolean,
+    onTexto: (String) -> Unit
+) {
+    fun tecla(t: String) {
+        onTexto(
+            when (t) {
+                "⌫" -> texto.dropLast(1)
+                "." -> when {
+                    esPieza || texto.contains(".") -> texto
+                    texto.isEmpty() -> "0."
+                    else -> texto + "."
+                }
+                else -> {
+                    val nuevo = if (texto == "0") t else texto + t
+                    val decimales = nuevo.substringAfter(".", "")
+                    if (nuevo.length <= 9 && decimales.length <= 3) nuevo else texto
+                }
+            }
+        )
+    }
+    val filas = listOf(
+        listOf("1", "2", "3", "⌫"),
+        listOf("4", "5", "6", ""),
+        listOf("7", "8", "9", ""),
+        listOf(".", "0", "", "")
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        filas.forEach { fila ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                fila.forEach { t ->
+                    if (t.isEmpty()) {
+                        Spacer(Modifier.weight(1f))
+                    } else {
+                        OutlinedButton(
+                            onClick = { tecla(t) },
+                            modifier = Modifier.weight(1f).height(52.dp)
+                        ) {
+                            Text(t, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CampoCantidadConTeclado(
+    texto: String,
+    esPieza: Boolean,
+    rapidas: List<Double>,
+    onTexto: (String) -> Unit
+) {
+    // Cantidades sugeridas ARRIBA del campo, para que el teclado
+    // propio (siempre visible) no las tape.
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        rapidas.forEach { cantidad ->
+            OutlinedButton(
+                onClick = {
+                    onTexto(
+                        if (esPieza) cantidad.toLong().toString()
+                        else cantidad.toString()
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    if (esPieza) cantidad.toLong().toString()
+                    else cantidad.toString()
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = texto,
+        onValueChange = {},
+        readOnly = true,
+        label = {
+            Text(if (esPieza) "Cantidad (piezas)" else "Cantidad (kg)")
+        },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(8.dp))
+    TecladoNumerico(texto, esPieza, onTexto)
+}
+
+@Composable
 fun DialogoCantidad(
     titulo: String,
     unidad: String,
@@ -1448,36 +1539,7 @@ fun DialogoCantidad(
         title = { Text(titulo) },
         text = {
             Column {
-                OutlinedTextField(
-                    value = texto,
-                    onValueChange = { texto = it },
-                    label = {
-                        Text(if (esPieza) "Cantidad (piezas)" else "Cantidad (kg)")
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = if (esPieza) KeyboardType.Number
-                        else KeyboardType.Decimal
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    rapidas.forEach { cantidad ->
-                        OutlinedButton(
-                            onClick = {
-                                texto = if (esPieza) cantidad.toLong().toString()
-                                else cantidad.toString()
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                if (esPieza) cantidad.toLong().toString()
-                                else cantidad.toString()
-                            )
-                        }
-                    }
-                }
+                CampoCantidadConTeclado(texto, esPieza, rapidas) { texto = it }
                 if (error != null) {
                     Spacer(Modifier.height(8.dp))
                     Text(error!!, color = RojoError)
@@ -1712,40 +1774,7 @@ private fun DialogoVariantes(
                 Text("Cantidad", color = VerdeOscuro,
                     fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = texto,
-                    onValueChange = { texto = it },
-                    label = {
-                        Text(
-                            if (esPieza) "Cantidad (piezas)"
-                            else "Cantidad (kg)"
-                        )
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = if (esPieza) KeyboardType.Number
-                        else KeyboardType.Decimal
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    rapidas.forEach { rapida ->
-                        OutlinedButton(
-                            onClick = {
-                                texto = if (esPieza)
-                                    rapida.toLong().toString()
-                                else rapida.toString()
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                if (esPieza) rapida.toLong().toString()
-                                else rapida.toString()
-                            )
-                        }
-                    }
-                }
+                CampoCantidadConTeclado(texto, esPieza, rapidas) { texto = it }
                 if (cantidad != null && cantidad > 0) {
                     Spacer(Modifier.height(10.dp))
                     Text(
