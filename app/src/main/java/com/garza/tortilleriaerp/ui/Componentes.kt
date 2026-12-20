@@ -23,6 +23,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -101,6 +102,7 @@ fun BotonGrande(
         onClick = onClick,
         enabled = habilitado,
         modifier = modifier.height(56.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = color,
             // En alto contraste el principal es blanco: texto
@@ -160,5 +162,25 @@ fun FilaMonto(
             fontWeight = if (negrita) FontWeight.Bold else FontWeight.Normal,
             color = color
         )
+    }
+}
+
+// Boton secundario homogeneo: misma altura y forma que
+// BotonGrande, contorno del tema, para Cancelar y acciones
+// de apoyo en toda la app.
+@Composable
+fun BotonSecundarioGarza(
+    texto: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    habilitado: Boolean = true
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = habilitado,
+        modifier = modifier.height(56.dp),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Text(texto, fontSize = 16.sp, fontWeight = FontWeight.Bold)
     }
 }

@@ -201,6 +201,14 @@ val SuperficieGarza: Color get() = EstadoTema.tema.superficie
 val SobrePrincipalGarza: Color
     get() = EstadoTema.tema.sobrePrincipal
 
+// Seleccion homogenea en toda la app (variantes, chips, filas):
+// fondo = principal del tema, texto = sobrePrincipal. En alto
+// contraste queda fondo blanco con texto negro, siempre legible;
+// nunca fondo blanco con texto claro.
+val SeleccionGarza: Color get() = EstadoTema.tema.principal
+val SobreSeleccionGarza: Color
+    get() = EstadoTema.tema.sobrePrincipal
+
 // Color de categoría estilo Loyverse (arreglo 8): el nombre
 // guardado en la base se convierte al color para pintar. No
 // depende del tema: cada categoría conserva su color.
