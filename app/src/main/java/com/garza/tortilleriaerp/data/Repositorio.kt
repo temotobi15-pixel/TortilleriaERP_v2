@@ -136,7 +136,8 @@ suspend fun guardarTicket(
             ) {
                 ((ahora - borrador.inicioCobroEn) / 1000).toInt()
                     .takeIf { it in 1..1800 } ?: 0
-            } else existente?.duracionCobroSeg ?: 0
+            } else existente?.duracionCobroSeg ?: 0,
+            pedidoUuid = existente?.pedidoUuid ?: ""
         )
         val ticketId = if (existente == null) {
             db.ticketDao().insertar(ticket)
@@ -194,11 +195,59 @@ suspend fun guardarTicket(
                 )
             }
         )
+        // Enlace pedido<->ticket: modificar el ticket guardado
+        // actualiza el pedido; cobrarlo lo marca Entregado.
+        val pedidoUuid = existente?.pedidoUuid ?: ""
+        if (pedidoUuid.isNotBlank()) {
+            val pedido = db.pedidoDao().porUuid(pedidoUuid)
+            if (pedido != null) {
+                if (esCobrado) {
+                    if (pedido.estado != EstadoPedido.ENTREGADO) {
+                        db.pedidoDao().actualizar(
+                            pedido.copy(
+                                estado = EstadoPedido.ENTREGADO,
+                                actualizadoEn = ahora,
+                                pendienteSubir = true
+                            )
+                        )
+                    }
+                } else if (estado == EstadoTicket.POR_COBRAR) {
+                    db.pedidoDao().actualizar(
+                        pedido.copy(
+                            cliente = ticket.cliente,
+                            totalCentavos = borrador.totalCentavos,
+                            actualizadoEn = ahora,
+                            pendienteSubir = true
+                        )
+                    )
+                    db.pedidoDao().borrarLineasDe(pedido.id)
+                    db.pedidoDao().insertarLineas(
+                        borrador.lineas.map { linea ->
+                            PedidoLinea(
+                                pedidoId = pedido.id,
+                                nombreProducto = linea.nombre,
+                                productoId = linea.productoId,
+                                cantidad = linea.cantidad,
+                                unidad = linea.unidad,
+                                precioUnitarioCentavos =
+                                    linea.precioUnitarioCentavos,
+                                subtotalCentavos =
+                                    linea.subtotalCentavos,
+                                uuid = UUID.randomUUID().toString(),
+                                actualizadoEn = ahora,
+                                pendienteSubir = true
+                            )
+                        }
+                    )
+                }
+            }
+        }
         ticketId
     }
     // Subida automática en segundo plano (fase 2a): nunca
     // bloquea vender/cobrar; sin red queda pendiente.
     programarSubidaVentas(db)
+    programarSubidaPedidos(db)
     return folio
 }
 
@@ -220,6 +269,21 @@ suspend fun eliminarTicketGuardado(
         if (ticket.estado != EstadoTicket.POR_COBRAR ||
             ticket.montoAbonadoCentavos > 0
         ) return@withTransaction false
+        if (ticket.pedidoUuid.isNotBlank()) {
+            db.pedidoDao().porUuid(ticket.pedidoUuid)?.let { pedido ->
+                if (pedido.estado == EstadoPedido.PENDIENTE ||
+                    pedido.estado == EstadoPedido.LISTO
+                ) {
+                    db.pedidoDao().actualizar(
+                        pedido.copy(
+                            estado = EstadoPedido.CANCELADO,
+                            actualizadoEn = ahora,
+                            pendienteSubir = true
+                        )
+                    )
+                }
+            }
+        }
         db.ticketDao().actualizar(
             ticket.copy(
                 estado = EstadoTicket.ELIMINADO,
@@ -231,7 +295,10 @@ suspend fun eliminarTicketGuardado(
         )
         true
     }
-    if (eliminado) programarSubidaVentas(db)
+    if (eliminado) {
+        programarSubidaVentas(db)
+        programarSubidaPedidos(db)
+    }
     return eliminado
 }
 
@@ -320,9 +387,25 @@ suspend fun registrarAbono(
                 pendienteSubir = true
             )
         )
+        if (quedaCobrado && ticket.pedidoUuid.isNotBlank()) {
+            db.pedidoDao().porUuid(ticket.pedidoUuid)?.let { pedido ->
+                if (pedido.estado != EstadoPedido.ENTREGADO) {
+                    db.pedidoDao().actualizar(
+                        pedido.copy(
+                            estado = EstadoPedido.ENTREGADO,
+                            actualizadoEn = ahora,
+                            pendienteSubir = true
+                        )
+                    )
+                }
+            }
+        }
         nuevoSaldo.coerceAtLeast(0)
     }
-    if (saldoFinal >= 0) programarSubidaVentas(db)
+    if (saldoFinal >= 0) {
+        programarSubidaVentas(db)
+        programarSubidaPedidos(db)
+    }
     return saldoFinal
 }
 
@@ -388,3 +471,212 @@ suspend fun diaDeHoyCerrado(db: AppDatabase): Boolean =
     db.cierreDiaDao().porDia(hoyFechaDia())?.estaCerrado == true
 
 fun fechaDiaHoyTexto(): String = fechaDiaDe(System.currentTimeMillis())
+
+
+// ---------- Pedido + su ticket guardado enlazado ----------
+
+data class LineaPedidoEntrada(
+    val productoId: Long,
+    val nombre: String,
+    val cantidad: Double,
+    val unidad: String,
+    val precioCentavos: Long
+) {
+    val subtotalCentavos: Long
+        get() = subtotalCentavos(cantidad, precioCentavos)
+}
+
+/*
+ * Crea o edita un pedido y, en la misma transaccion, su
+ * ticket guardado POR_COBRAR en Ventas (mismo cliente y
+ * lineas), enlazados por uuid en ambos sentidos. Editar el
+ * pedido actualiza el ticket; editar el ticket actualiza el
+ * pedido (ver guardarTicket); cobrar el ticket marca el
+ * pedido Entregado. Si el ticket ya se cobro, editar el
+ * pedido no lo resucita.
+ */
+suspend fun guardarPedidoConTicket(
+    db: AppDatabase,
+    existente: Pedido?,
+    cliente: String,
+    telefono: String,
+    fechaRecogida: String,
+    horaRecogida: String,
+    nota: String,
+    lineas: List<LineaPedidoEntrada>,
+    usuario: Usuario
+): Long {
+    val ahora = System.currentTimeMillis()
+    val pedidoId = db.withTransaction {
+        val pedidoUuid = existente?.uuid?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString()
+        val ticketPrevio = existente?.ticketUuid
+            ?.takeIf { it.isNotBlank() }
+            ?.let { db.ticketDao().porUuid(it) }
+            ?: db.ticketDao().porPedidoUuid(pedidoUuid)
+        val ticketCobrado = ticketPrevio != null &&
+            ticketPrevio.estado == EstadoTicket.COBRADO
+        val ticketUuid = if (ticketPrevio != null && !ticketCobrado &&
+            ticketPrevio.estado != EstadoTicket.ELIMINADO
+        ) {
+            ticketPrevio.uuid
+        } else if (ticketCobrado) {
+            ticketPrevio.uuid
+        } else {
+            UUID.randomUUID().toString()
+        }
+        val total = lineas.sumOf { it.subtotalCentavos }
+        val pedido = Pedido(
+            id = existente?.id ?: 0,
+            cliente = cliente,
+            telefono = telefono,
+            fechaRecogida = fechaRecogida,
+            horaRecogida = horaRecogida,
+            estado = existente?.estado ?: EstadoPedido.PENDIENTE,
+            totalCentavos = total,
+            nota = nota,
+            creadoPorNombre = existente?.creadoPorNombre
+                ?.takeIf { it.isNotBlank() } ?: usuario.nombre,
+            creadoEn = existente?.creadoEn?.takeIf { it > 0 } ?: ahora,
+            uuid = pedidoUuid,
+            actualizadoEn = ahora,
+            pendienteSubir = true,
+            origenTablet = existente?.origenTablet ?: "",
+            ticketUuid = ticketUuid
+        )
+        val id = if (existente == null) {
+            db.pedidoDao().insertar(pedido)
+        } else {
+            db.pedidoDao().actualizar(pedido)
+            pedido.id
+        }
+        db.pedidoDao().borrarLineasDe(id)
+        db.pedidoDao().insertarLineas(
+            lineas.map { linea ->
+                PedidoLinea(
+                    pedidoId = id,
+                    nombreProducto = linea.nombre,
+                    productoId = linea.productoId,
+                    cantidad = linea.cantidad,
+                    unidad = linea.unidad,
+                    precioUnitarioCentavos = linea.precioCentavos,
+                    subtotalCentavos = linea.subtotalCentavos,
+                    uuid = UUID.randomUUID().toString(),
+                    actualizadoEn = ahora,
+                    pendienteSubir = true
+                )
+            }
+        )
+        if (!ticketCobrado) {
+            val productos = db.productoDao().todosAhora()
+            fun productoDe(linea: LineaPedidoEntrada): Long =
+                productos.firstOrNull { it.id == linea.productoId }?.id
+                    ?: productos.firstOrNull {
+                        linea.nombre.equals(it.nombre, true) ||
+                            linea.nombre.startsWith(
+                                it.nombre + " ", true
+                            )
+                    }?.id
+                    ?: productos.firstOrNull()?.id ?: 0L
+            val ticket = Ticket(
+                id = if (ticketPrevio != null &&
+                    ticketPrevio.estado != EstadoTicket.ELIMINADO
+                ) ticketPrevio.id else 0,
+                fechaHoraCreacion = ticketPrevio?.fechaHoraCreacion
+                    ?: ahora,
+                fechaDia = ticketPrevio?.fechaDia ?: hoyFechaDia(),
+                cliente = cliente,
+                creadoPorId = ticketPrevio?.creadoPorId ?: usuario.id,
+                estado = EstadoTicket.POR_COBRAR,
+                formaPago = ticketPrevio?.formaPago,
+                totalCentavos = total,
+                descuentoCentavos =
+                    ticketPrevio?.descuentoCentavos ?: 0,
+                descuentoMotivo = ticketPrevio?.descuentoMotivo ?: "",
+                montoAbonadoCentavos =
+                    ticketPrevio?.montoAbonadoCentavos ?: 0,
+                uuid = ticketUuid,
+                actualizadoEn = ahora,
+                pendienteSubir = true,
+                origenTablet = ticketPrevio?.origenTablet ?: "",
+                remoto = ticketPrevio?.remoto ?: false,
+                pedidoUuid = pedidoUuid
+            )
+            val ticketId = if (ticket.id == 0L) {
+                db.ticketDao().insertar(ticket)
+            } else {
+                db.ticketDao().actualizar(ticket)
+                db.ticketDetalleDao().borrarDeTicket(ticket.id)
+                ticket.id
+            }
+            db.ticketDetalleDao().insertarTodas(
+                lineas.mapNotNull { linea ->
+                    val productoId = productoDe(linea)
+                    if (productoId == 0L) null else TicketDetalle(
+                        ticketId = ticketId,
+                        productoId = productoId,
+                        nombreProducto = linea.nombre,
+                        cantidad = linea.cantidad,
+                        unidad = linea.unidad,
+                        precioUnitarioCentavos = linea.precioCentavos,
+                        subtotalCentavos = linea.subtotalCentavos,
+                        uuid = UUID.randomUUID().toString(),
+                        actualizadoEn = ahora,
+                        pendienteSubir = true
+                    )
+                }
+            )
+        }
+        id
+    }
+    programarSubidaPedidos(db)
+    programarSubidaVentas(db)
+    return pedidoId
+}
+
+/*
+ * Cambia el estado de un pedido desde Pedidos y refleja el
+ * ticket enlazado: Cancelado elimina el ticket guardado (si
+ * no tiene abonos); Reabrir lo vuelve POR_COBRAR.
+ */
+suspend fun cambiarEstadoPedido(
+    db: AppDatabase, pedido: Pedido, estado: String
+) {
+    val ahora = System.currentTimeMillis()
+    db.withTransaction {
+        db.pedidoDao().actualizar(
+            pedido.copy(
+                estado = estado,
+                actualizadoEn = ahora,
+                pendienteSubir = true
+            )
+        )
+        val ticket = pedido.ticketUuid.takeIf { it.isNotBlank() }
+            ?.let { db.ticketDao().porUuid(it) }
+        if (ticket != null) {
+            when {
+                estado == EstadoPedido.CANCELADO &&
+                    ticket.estado == EstadoTicket.POR_COBRAR &&
+                    ticket.montoAbonadoCentavos == 0L ->
+                    db.ticketDao().actualizar(
+                        ticket.copy(
+                            estado = EstadoTicket.ELIMINADO,
+                            actualizadoEn = ahora,
+                            pendienteSubir = true
+                        )
+                    )
+                estado == EstadoPedido.PENDIENTE &&
+                    ticket.estado == EstadoTicket.ELIMINADO ->
+                    db.ticketDao().actualizar(
+                        ticket.copy(
+                            estado = EstadoTicket.POR_COBRAR,
+                            actualizadoEn = ahora,
+                            pendienteSubir = true
+                        )
+                    )
+            }
+        }
+    }
+    programarSubidaPedidos(db)
+    programarSubidaVentas(db)
+}

@@ -177,6 +177,12 @@ interface TicketDao {
     @Query("SELECT * FROM Ticket WHERE uuid = :uuid LIMIT 1")
     suspend fun porUuid(uuid: String): Ticket?
 
+    @Query(
+        "SELECT * FROM Ticket WHERE pedidoUuid = :pedidoUuid " +
+            "AND pedidoUuid != '' LIMIT 1"
+    )
+    suspend fun porPedidoUuid(pedidoUuid: String): Ticket?
+
     // Recibos con movimiento en un rango (hoy): cobrados hoy o con
     // un pago/abono recibido hoy aunque sigan POR_COBRAR.
     @Query(
@@ -510,6 +516,39 @@ interface PedidoDao {
             "ORDER BY fechaRecogida, horaRecogida"
     )
     fun hoyYManana(hoy: String, manana: String): Flow<List<Pedido>>
+
+    // Todos desde ayer en adelante: Hoy / Manana / Proximos /
+    // Entregados se separan en pantalla por fecha y estado.
+    @Query(
+        "SELECT * FROM Pedido WHERE fechaRecogida >= :desde " +
+            "ORDER BY fechaRecogida, horaRecogida"
+    )
+    fun desdeFecha(desde: String): Flow<List<Pedido>>
+
+    @Query(
+        "SELECT * FROM Pedido WHERE fechaRecogida >= :desde " +
+            "ORDER BY fechaRecogida, horaRecogida"
+    )
+    suspend fun desdeFechaAhora(desde: String): List<Pedido>
+
+    // Pedidos activos de hoy para el aviso de proximo.
+    @Query(
+        "SELECT * FROM Pedido WHERE fechaRecogida = :hoy " +
+            "AND estado IN ('PENDIENTE', 'LISTO') " +
+            "ORDER BY horaRecogida"
+    )
+    fun activosDeHoy(hoy: String): Flow<List<Pedido>>
+
+    @Query(
+        "SELECT * FROM Pedido WHERE ticketUuid = :ticketUuid " +
+            "AND ticketUuid != '' LIMIT 1"
+    )
+    suspend fun porTicketUuid(ticketUuid: String): Pedido?
+
+    @Query(
+        "SELECT COUNT(*) FROM Pedido WHERE pendienteSubir = 1"
+    )
+    suspend fun contarPendientesSubir(): Int
 
     // Nombres que ya se anotaron: pedidos anteriores (con su
     // telefono si lo dejaron) y tickets POR_COBRAR. Lo mas

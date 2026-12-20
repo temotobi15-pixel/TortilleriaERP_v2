@@ -256,7 +256,11 @@ data class Ticket(
     @androidx.room.ColumnInfo(defaultValue = "0")
     val duracionVentaSeg: Int = 0,
     @androidx.room.ColumnInfo(defaultValue = "0")
-    val duracionCobroSeg: Int = 0
+    val duracionCobroSeg: Int = 0,
+    // Enlace pedido<->ticket guardado (v14): uuid del pedido
+    // que creo este ticket; "" = venta normal sin pedido.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val pedidoUuid: String = ""
 )
 
 // Saldo pendiente de un POR_COBRAR (total menos abonos).
@@ -590,7 +594,12 @@ data class Pedido(
     @androidx.room.ColumnInfo(defaultValue = "1")
     val pendienteSubir: Boolean = true,
     @androidx.room.ColumnInfo(defaultValue = "''")
-    val origenTablet: String = ""
+    val origenTablet: String = "",
+    // Enlace pedido<->ticket guardado (v14): uuid del ticket
+    // POR_COBRAR que se ve en Ventas; "" = aun sin ticket
+    // (pedidos anteriores a v14, se enlaza al editarlos).
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val ticketUuid: String = ""
 )
 
 @Entity(
@@ -601,6 +610,10 @@ data class PedidoLinea(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val pedidoId: Long,
     val nombreProducto: String,       // con variante, precio historico
+    // Producto del catalogo (v14) para crear/editar el ticket
+    // guardado enlazado; 0 = linea anterior sin producto.
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val productoId: Long = 0,
     val cantidad: Double,
     val unidad: String = Unidad.KG,
     val precioUnitarioCentavos: Long,

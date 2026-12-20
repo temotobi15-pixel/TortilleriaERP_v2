@@ -370,6 +370,8 @@ fun VentasScreen(
                 }
             )
 
+            AvisoPedidosProximos(db)
+
             IndicadorSincronizacion(
                 modifier = Modifier.padding(
                     horizontal = 16.dp, vertical = 4.dp
@@ -739,7 +741,9 @@ fun VentasScreen(
                             ) {
                                 Column {
                                     Text(
-                                        "#${ticket.id} • ${ticket.cliente}",
+                                        "#${ticket.id} • ${ticket.cliente}" +
+                                            if (ticket.pedidoUuid.isNotBlank())
+                                                " · 📦 Pedido" else "",
                                         fontWeight = FontWeight.Bold,
                                         color = CafeGarza
                                     )

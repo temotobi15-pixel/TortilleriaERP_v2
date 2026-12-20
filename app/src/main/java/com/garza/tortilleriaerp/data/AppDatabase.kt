@@ -22,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         Pedido::class,
         PedidoLinea::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -53,7 +53,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRACION_3_4, MIGRACION_4_5, MIGRACION_5_6,
                     MIGRACION_6_7, MIGRACION_7_8, MIGRACION_8_9,
                     MIGRACION_9_10, MIGRACION_10_11, MIGRACION_11_12,
-                    MIGRACION_12_13
+                    MIGRACION_12_13, MIGRACION_13_14
                 )
                     .build().also { instancia = it }
             }
@@ -324,6 +324,27 @@ val MIGRACION_12_13 = object : androidx.room.migration.Migration(12, 13) {
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_PedidoLinea_uuid` " +
                 "ON `PedidoLinea` (`uuid`)"
+        )
+    }
+}
+
+// Migracion 13 -> 14 (compilacion de Pedidos 2026-12-20):
+// enlace pedido<->ticket guardado (Pedido.ticketUuid,
+// Ticket.pedidoUuid) y producto de cada linea de pedido.
+// Solo agrega columnas con default; no toca datos.
+val MIGRACION_13_14 = object : androidx.room.migration.Migration(13, 14) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `Pedido` ADD COLUMN " +
+                "`ticketUuid` TEXT NOT NULL DEFAULT ''"
+        )
+        db.execSQL(
+            "ALTER TABLE `Ticket` ADD COLUMN " +
+                "`pedidoUuid` TEXT NOT NULL DEFAULT ''"
+        )
+        db.execSQL(
+            "ALTER TABLE `PedidoLinea` ADD COLUMN " +
+                "`productoId` INTEGER NOT NULL DEFAULT 0"
         )
     }
 }

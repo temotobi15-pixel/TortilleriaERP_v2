@@ -124,7 +124,9 @@ data class EstadoSincronizacion(
     val ultima: Long = 0,
     val mensaje: String = "",
     // Registros de venta/caja aún sin subir (fase 2a).
-    val pendientesVentas: Int = 0
+    val pendientesVentas: Int = 0,
+    // Pedidos aun sin subir a la nube (la TV lee de ahi).
+    val pendientesPedidos: Int = 0
 )
 
 private val _estadoSync = MutableStateFlow(EstadoSincronizacion())
@@ -209,36 +211,42 @@ private fun lanzarTrabajoAutomatico(db: AppDatabase) {
         while (true) {
             val generacion = generacionAuto
             val r = sincronizarCatalogo(db)
+            // La verdad esta en la base, no en la bandera: si
+            // aun queda algo pendiente (pedido/venta) o llego
+            // otro cambio mientras sincronizaba, se da otra
+            // vuelta. Antes un cambio que llegaba justo al
+            // terminar se perdia y el pedido no subia hasta
+            // la siguiente sincronizacion periodica.
+            val pendientes = try {
+                db.pedidoDao().contarPendientesSubir() +
+                    contarPendientesVentas(db)
+            } catch (e: Exception) {
+                0
+            }
             when {
-                r.ok -> {
-                    if (generacion == generacionAuto) {
-                        subidaPendiente = false
-                        break
-                    }
-                    // Llegó otro cambio mientras sincronizaba:
-                    // una vuelta más y listo.
-                    delay(800)
-                }
                 r.sinConfigurar -> break
+                r.ok && pendientes == 0 &&
+                    generacion == generacionAuto -> {
+                    subidaPendiente = false
+                    break
+                }
+                r.ok -> delay(800)
                 else -> {
-                    // Sin red u otro fallo. Si hay subida del
-                    // Admin pendiente, se reintenta solo hasta
-                    // lograrlo. Si no, basta la revisión
-                    // periódica de Ventas y la vigilancia de red.
-                    if (!subidaPendiente) break
-                    run {
-                        _estadoSync.value = _estadoSync.value.copy(
-                            tipo = TipoEstadoSync.PENDIENTE,
-                            mensaje = "Sin conexión: lo pendiente " +
-                                "se subirá solo al volver internet."
-                        )
-                    }
+                    if (!subidaPendiente && pendientes == 0) break
+                    _estadoSync.value = _estadoSync.value.copy(
+                        tipo = TipoEstadoSync.PENDIENTE,
+                        mensaje = "Sin conexión: lo pendiente " +
+                            "se subirá solo al volver internet."
+                    )
                     delay(esperaReintento)
                     esperaReintento =
                         (esperaReintento * 2).coerceAtMost(60_000L)
                 }
             }
         }
+        // Si llego un cambio justo al salir, relanzar.
+        trabajoAuto = null
+        if (subidaPendiente) lanzarTrabajoAutomatico(db)
     }
 }
 
@@ -308,6 +316,19 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                     tipo = TipoEstadoSync.SINCRONIZANDO,
                     mensaje = "Sincronizando…"
                 )
+                // Pedidos PRIMERO: la TV y las demas tablets
+                // leen de la nube; un catalogo/venta lento o
+                // fallando no debe atrasar un pedido nuevo.
+                // Va aparte: si las tablas aun no existen,
+                // ventas y catalogo no se atoran.
+                var pedidosAlDia = 0
+                var errorPedidos: String? = null
+                try {
+                    pedidosAlDia = subirPedidos(db, url, llave, config)
+                    pedidosAlDia += bajarPedidos(db, url, llave)
+                } catch (e: Exception) {
+                    errorPedidos = e.message ?: "sin conexión"
+                }
                 // Catálogo y ventas van por separado: si uno
                 // falla (p. ej. catálogo aún vacío en la nube)
                 // el otro igual se intenta.
@@ -348,19 +369,16 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 } catch (e: Exception) {
                     errorTickets = e.message ?: "sin conexión"
                 }
-                // Pedidos compartidos: subir lo propio y bajar
-                // los de las demas tablets. Va aparte: si las
-                // tablas de pedidos aun no existen, ventas y
-                // catalogo no se atoran.
-                var pedidosAlDia = 0
-                var errorPedidos: String? = null
-                try {
-                    pedidosAlDia = subirPedidos(db, url, llave, config)
-                    pedidosAlDia += bajarPedidos(db, url, llave)
-                } catch (e: Exception) {
-                    errorPedidos = e.message ?: "sin conexión"
-                }
                 val pendientes = contarPendientesVentas(db)
+                val pendientesPedidos =
+                    db.pedidoDao().contarPendientesSubir()
+                // Ticket de pedido cobrado en otra tablet:
+                // el pedido se marca Entregado aqui tambien.
+                try {
+                    reconciliarPedidosConTickets(db)
+                } catch (e: Exception) {
+                    // No atorar la sincronizacion por esto.
+                }
 
                 if (errorCatalogo == null && errorVentas == null &&
                     errorTickets == null && errorPedidos == null
@@ -373,7 +391,8 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                         tipo = TipoEstadoSync.SINCRONIZADO,
                         ultima = ahora,
                         mensaje = "Catálogo y ventas al día.",
-                        pendientesVentas = pendientes
+                        pendientesVentas = pendientes,
+                        pendientesPedidos = pendientesPedidos
                     )
                     ResultadoSync(
                         true,
@@ -414,7 +433,8 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                                 "pendiente sube solo."
                         else "Sin conexión; se vende con lo " +
                             "local y se reintenta solo.",
-                        pendientesVentas = pendientes
+                        pendientesVentas = pendientes,
+                        pendientesPedidos = pendientesPedidos
                     )
                     ResultadoSync(
                         false,
@@ -730,6 +750,7 @@ private suspend fun subirVentas(
                 put("cambio_centavos", t.cambioCentavos)
                 put("duracion_venta_seg", t.duracionVentaSeg)
                 put("duracion_cobro_seg", t.duracionCobroSeg)
+                put("pedido_uuid", t.pedidoUuid)
                 put("actualizado_en", iso(actualizado))
             })
             Triple(t, uuid, origen) to actualizado
@@ -745,6 +766,7 @@ private suspend fun subirVentas(
                 cuerpo.getJSONObject(i).remove("cambio_centavos")
                 cuerpo.getJSONObject(i).remove("duracion_venta_seg")
                 cuerpo.getJSONObject(i).remove("duracion_cobro_seg")
+                cuerpo.getJSONObject(i).remove("pedido_uuid")
             }
             subirLote(url, llave, "ticket", cuerpo)
         }
@@ -1200,7 +1222,9 @@ private suspend fun bajarTicketsCompartidos(
             else existente?.recibidoCentavos ?: 0,
             cambioCentavos = if (o.has("cambio_centavos"))
                 o.optLong("cambio_centavos")
-            else existente?.cambioCentavos ?: 0
+            else existente?.cambioCentavos ?: 0,
+            pedidoUuid = o.optString("pedido_uuid")
+                .ifBlank { existente?.pedidoUuid ?: "" }
         )
         val ticketId = if (existente == null) {
             db.ticketDao().insertar(ticket)
@@ -1306,18 +1330,22 @@ private suspend fun subirPedidos(
         if (config.esTabletAdmin) "Admin" else "Caja sin nombre"
     }
     var subidos = 0
+    var primerError: Exception? = null
 
-    val pedidos = db.pedidoDao().pendientesSubir()
-    if (pedidos.isNotEmpty()) {
-        val cuerpo = JSONArray()
-        val sellados = pedidos.map { pedido ->
+    // Un pedido a la vez: si uno falla (dato raro, red a
+    // medias), los demas igual suben y ese queda pendiente
+    // con indicador visible. Antes subian en lote: un solo
+    // error dejaba TODOS los pedidos nuevos sin llegar a la
+    // nube, y la TV nunca los veia.
+    for (pedido in db.pedidoDao().pendientesSubir()) {
+        try {
             val uuid = pedido.uuid.ifBlank {
                 UUID.randomUUID().toString()
             }
             val origen = pedido.origenTablet.ifBlank { origenDefecto }
             val actualizado = if (pedido.actualizadoEn > 0)
                 pedido.actualizadoEn else ahora
-            cuerpo.put(JSONObject().apply {
+            val cuerpo = JSONArray().put(JSONObject().apply {
                 put("uuid", uuid)
                 put("cliente", pedido.cliente)
                 put("telefono", pedido.telefono)
@@ -1333,60 +1361,131 @@ private suspend fun subirPedidos(
                 )
                 put("origen_tablet", origen)
                 put("actualizado_en", iso(actualizado))
+                put("ticket_uuid", pedido.ticketUuid)
             })
-            Triple(pedido, uuid, origen) to actualizado
-        }
-        subirLote(url, llave, "pedido", cuerpo)
-        sellados.forEach { (datos, actualizado) ->
-            val (pedido, uuid, origen) = datos
+            try {
+                subirLote(url, llave, "pedido", cuerpo)
+            } catch (e: Exception) {
+                // SQL de enlace aun sin correr: reintentar sin
+                // ticket_uuid para que el pedido igual suba.
+                cuerpo.getJSONObject(0).remove("ticket_uuid")
+                subirLote(url, llave, "pedido", cuerpo)
+            }
             db.pedidoDao().marcarSubido(
                 pedido.id, uuid, origen, actualizado,
                 pedido.actualizadoEn
             )
+            subidos++
+        } catch (e: Exception) {
+            if (primerError == null) primerError = e
         }
-        subidos += pedidos.size
     }
 
-    val lineas = db.pedidoDao().lineasPendientesSubir()
-    if (lineas.isNotEmpty()) {
-        val cuerpo = JSONArray()
-        val selladas = mutableListOf<Triple<PedidoLinea, String, Long>>()
-        for (linea in lineas) {
+    // Lineas, tambien una por una y solo de pedidos que ya
+    // tienen uuid en la nube.
+    val pedidosTocados = mutableSetOf<Long>()
+    for (linea in db.pedidoDao().lineasPendientesSubir()) {
+        try {
             val padre = db.pedidoDao().porId(linea.pedidoId) ?: continue
             var pedidoUuid = padre.uuid
             if (pedidoUuid.isBlank()) {
-                pedidoUuid = UUID.randomUUID().toString()
-                db.pedidoDao().fijarUuid(
-                    padre.id, pedidoUuid,
-                    padre.origenTablet.ifBlank { origenDefecto }
-                )
+                // El pedido no subio todavia: su linea espera
+                // a la siguiente vuelta, no se inventa uuid
+                // distinto al que subira el pedido.
+                continue
             }
             val uuid = linea.uuid.ifBlank { UUID.randomUUID().toString() }
             val actualizado = if (linea.actualizadoEn > 0)
                 linea.actualizadoEn else ahora
-            cuerpo.put(JSONObject().apply {
+            val cuerpo = JSONArray().put(JSONObject().apply {
                 put("uuid", uuid)
                 put("pedido_uuid", pedidoUuid)
                 put("nombre_producto", linea.nombreProducto)
                 put("cantidad", linea.cantidad)
                 put("unidad", linea.unidad)
-                put("precio_unitario_centavos", linea.precioUnitarioCentavos)
+                put(
+                    "precio_unitario_centavos",
+                    linea.precioUnitarioCentavos
+                )
                 put("subtotal_centavos", linea.subtotalCentavos)
                 put("actualizado_en", iso(actualizado))
             })
-            selladas.add(Triple(linea, uuid, actualizado))
-        }
-        if (selladas.isNotEmpty()) {
             subirLote(url, llave, "pedido_linea", cuerpo)
-            selladas.forEach { (linea, uuid, actualizado) ->
-                db.pedidoDao().marcarLineaSubida(
-                    linea.id, uuid, actualizado, linea.actualizadoEn
-                )
-            }
-            subidos += selladas.size
+            db.pedidoDao().marcarLineaSubida(
+                linea.id, uuid, actualizado, linea.actualizadoEn
+            )
+            pedidosTocados.add(padre.id)
+            subidos++
+        } catch (e: Exception) {
+            if (primerError == null) primerError = e
         }
     }
+    // Lineas viejas de pedidos editados: borrarlas de la nube
+    // para que la TV no muestre productos que ya no van.
+    // Requiere la politica de borrado del SQL de enlace; si
+    // aun no se corre, se sigue sin atorar la subida.
+    for (pedidoId in pedidosTocados) {
+        try {
+            val padre = db.pedidoDao().porId(pedidoId) ?: continue
+            if (padre.uuid.isBlank()) continue
+            val actuales = db.pedidoDao().lineasDePedido(pedidoId)
+            if (actuales.isEmpty() ||
+                actuales.any { it.uuid.isBlank() }
+            ) continue
+            val lista = actuales.joinToString(",") { it.uuid }
+            peticion(
+                "$url/rest/v1/pedido_linea" +
+                    "?pedido_uuid=eq.${padre.uuid}" +
+                    "&uuid=not.in.($lista)",
+                llave, "DELETE", null, retornoMinimo = true
+            )
+        } catch (e: Exception) {
+            // Sin politica de borrado todavia: no atorar.
+        }
+    }
+    if (primerError != null) throw primerError
     return subidos
+}
+
+/*
+ * Si el ticket enlazado a un pedido ya se cobro (aqui o en
+ * otra tablet y bajo el estado), el pedido se marca
+ * Entregado y sube ese cambio.
+ */
+private suspend fun reconciliarPedidosConTickets(db: AppDatabase) {
+    val ahora = System.currentTimeMillis()
+    for (pedido in db.pedidoDao().desdeFechaAhora(
+        LocalDate.now().minusDays(7).toString()
+    )) {
+        if (pedido.estado == EstadoPedido.ENTREGADO ||
+            pedido.estado == EstadoPedido.CANCELADO
+        ) continue
+        val ticket = pedido.ticketUuid.takeIf { it.isNotBlank() }
+            ?.let { db.ticketDao().porUuid(it) }
+            ?: pedido.uuid.takeIf { it.isNotBlank() }
+                ?.let { db.ticketDao().porPedidoUuid(it) }
+            ?: continue
+        if (ticket.estado == EstadoTicket.COBRADO) {
+            db.pedidoDao().actualizar(
+                pedido.copy(
+                    estado = EstadoPedido.ENTREGADO,
+                    ticketUuid = ticket.uuid,
+                    actualizadoEn = ahora,
+                    pendienteSubir = true
+                )
+            )
+        } else if (pedido.ticketUuid.isBlank() &&
+            ticket.uuid.isNotBlank()
+        ) {
+            db.pedidoDao().actualizar(
+                pedido.copy(
+                    ticketUuid = ticket.uuid,
+                    actualizadoEn = ahora,
+                    pendienteSubir = true
+                )
+            )
+        }
+    }
 }
 
 /*
@@ -1461,7 +1560,9 @@ private suspend fun bajarPedidos(
             actualizadoEn = if (actualizadoRemoto > 0)
                 actualizadoRemoto else ahora,
             pendienteSubir = false,
-            origenTablet = o.optString("origen_tablet")
+            origenTablet = o.optString("origen_tablet"),
+            ticketUuid = o.optString("ticket_uuid")
+                .ifBlank { existente?.ticketUuid ?: "" }
         )
         val pedidoId = if (existente == null) {
             db.pedidoDao().insertar(pedido)
