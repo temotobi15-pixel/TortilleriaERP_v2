@@ -567,7 +567,7 @@ object EstadoPedido {
 
 @Entity(
     tableName = "Pedido",
-    indices = [Index(value = ["fechaRecogida", "estado"])]
+    indices = [Index(value = ["fechaRecogida", "estado"]), Index(value = ["uuid"])]
 )
 data class Pedido(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -579,12 +579,22 @@ data class Pedido(
     val totalCentavos: Long = 0,
     val nota: String = "",
     val creadoPorNombre: String = "",
-    val creadoEn: Long = 0
+    val creadoEn: Long = 0,
+    // Sync pedidos (v13): identidad global + subida pendiente,
+    // mismo patron que Ticket. pendienteSubir nace en 1.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val origenTablet: String = ""
 )
 
 @Entity(
     tableName = "PedidoLinea",
-    indices = [Index(value = ["pedidoId"])]
+    indices = [Index(value = ["pedidoId"]), Index(value = ["uuid"])]
 )
 data class PedidoLinea(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -593,5 +603,11 @@ data class PedidoLinea(
     val cantidad: Double,
     val unidad: String = Unidad.KG,
     val precioUnitarioCentavos: Long,
-    val subtotalCentavos: Long
+    val subtotalCentavos: Long,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true
 )

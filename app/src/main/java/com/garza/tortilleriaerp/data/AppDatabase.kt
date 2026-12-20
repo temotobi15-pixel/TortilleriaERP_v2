@@ -22,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         Pedido::class,
         PedidoLinea::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -52,7 +52,8 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRACION_1_2, MIGRACION_2_3,
                     MIGRACION_3_4, MIGRACION_4_5, MIGRACION_5_6,
                     MIGRACION_6_7, MIGRACION_7_8, MIGRACION_8_9,
-                    MIGRACION_9_10, MIGRACION_10_11, MIGRACION_11_12
+                    MIGRACION_9_10, MIGRACION_10_11, MIGRACION_11_12,
+                    MIGRACION_12_13
                 )
                     .build().also { instancia = it }
             }
@@ -290,6 +291,39 @@ val MIGRACION_11_12 = object : androidx.room.migration.Migration(11, 12) {
         db.execSQL(
             "ALTER TABLE `Configuracion` ADD COLUMN " +
                 "`estiloFrecuentes` TEXT NOT NULL DEFAULT 'FONDO'"
+        )
+    }
+}
+
+// Migracion 12 -> 13 (sync de Pedidos entre tablets y futuro
+// tablero TV): uuid/actualizadoEn/pendienteSubir/origenTablet
+// en Pedido y uuid/actualizadoEn/pendienteSubir en PedidoLinea.
+// Solo agrega columnas con default; pendienteSubir nace en 1
+// para que los pedidos ya anotados suban una vez a la nube.
+val MIGRACION_12_13 = object : androidx.room.migration.Migration(12, 13) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        for (columna in listOf(
+            "`uuid` TEXT NOT NULL DEFAULT ''",
+            "`actualizadoEn` INTEGER NOT NULL DEFAULT 0",
+            "`pendienteSubir` INTEGER NOT NULL DEFAULT 1",
+            "`origenTablet` TEXT NOT NULL DEFAULT ''"
+        )) {
+            db.execSQL("ALTER TABLE `Pedido` ADD COLUMN $columna")
+        }
+        for (columna in listOf(
+            "`uuid` TEXT NOT NULL DEFAULT ''",
+            "`actualizadoEn` INTEGER NOT NULL DEFAULT 0",
+            "`pendienteSubir` INTEGER NOT NULL DEFAULT 1"
+        )) {
+            db.execSQL("ALTER TABLE `PedidoLinea` ADD COLUMN $columna")
+        }
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_Pedido_uuid` " +
+                "ON `Pedido` (`uuid`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_PedidoLinea_uuid` " +
+                "ON `PedidoLinea` (`uuid`)"
         )
     }
 }

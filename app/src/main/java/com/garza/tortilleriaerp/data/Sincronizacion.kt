@@ -22,6 +22,7 @@ import java.net.HttpURLConnection
 import java.net.ProtocolException
 import java.net.URL
 import java.time.Instant
+import java.time.LocalDate
 import java.util.UUID
 
 /*
@@ -95,6 +96,14 @@ import java.util.UUID
  * (si no existen, la subida queda pendiente y se reintenta
  * sola, pero nunca sube: ese era el "Ventas pendientes"
  * atorado de la prueba real).
+ *
+ * PEDIDOS COMPARTIDOS (2026-12-20): los pedidos para recoger
+ * en mostrador tambien suben/bajan entre tablets (pedido y
+ * pedido_linea, upsert por uuid, estado mas reciente gana).
+ * Es el paso previo al tablero Android TV, que leera de las
+ * mismas tablas con la llave publicable. Requiere correr
+ * supabase-pedidos.sql; si las tablas no existen, la subida
+ * queda pendiente y se reintenta sola, sin afectar ventas.
  */
 
 data class ResultadoSync(
@@ -171,6 +180,20 @@ fun programarSubidaVentas(db: AppDatabase) {
     _estadoSync.value = _estadoSync.value.copy(
         tipo = TipoEstadoSync.PENDIENTE,
         mensaje = "Venta guardada; subiendo sola…"
+    )
+    lanzarTrabajoAutomatico(db)
+}
+
+/*
+ * Llamar al crear un pedido o cambiar su estado. Todas las
+ * tablets suben lo suyo; sin red queda pendiente y se
+ * reintenta solo con las mismas esperas.
+ */
+fun programarSubidaPedidos(db: AppDatabase) {
+    subidaPendiente = true
+    _estadoSync.value = _estadoSync.value.copy(
+        tipo = TipoEstadoSync.PENDIENTE,
+        mensaje = "Pedido guardado; subiendo solo…"
     )
     lanzarTrabajoAutomatico(db)
 }
@@ -325,10 +348,22 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 } catch (e: Exception) {
                     errorTickets = e.message ?: "sin conexión"
                 }
+                // Pedidos compartidos: subir lo propio y bajar
+                // los de las demas tablets. Va aparte: si las
+                // tablas de pedidos aun no existen, ventas y
+                // catalogo no se atoran.
+                var pedidosAlDia = 0
+                var errorPedidos: String? = null
+                try {
+                    pedidosAlDia = subirPedidos(db, url, llave, config)
+                    pedidosAlDia += bajarPedidos(db, url, llave)
+                } catch (e: Exception) {
+                    errorPedidos = e.message ?: "sin conexión"
+                }
                 val pendientes = contarPendientesVentas(db)
 
                 if (errorCatalogo == null && errorVentas == null &&
-                    errorTickets == null
+                    errorTickets == null && errorPedidos == null
                 ) {
                     val ahora = System.currentTimeMillis()
                     db.configuracionDao().actualizar(
@@ -351,14 +386,17 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                             (if (subidos > 0)
                                 " Ventas subidas: $subidos registros."
                             else " Ventas al día.") +
-                            if (compartidos > 0)
+                            (if (compartidos > 0)
                                 " Tickets guardados compartidos " +
                                     "al día: $compartidos."
+                            else "") +
+                            if (pedidosAlDia > 0)
+                                " Pedidos al día: $pedidosAlDia."
                             else ""
                     )
                 } else {
                     val faltanTablas = listOfNotNull(
-                        errorVentas, errorTickets
+                        errorVentas, errorTickets, errorPedidos
                     ).any {
                         it.contains("404") ||
                             it.contains("PGRST205") ||
@@ -370,10 +408,10 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                             TipoEstadoSync.PENDIENTE
                         else TipoEstadoSync.SIN_CONEXION,
                         mensaje = if (faltanTablas)
-                            "Faltan las tablas de tickets en " +
-                                "Supabase: corre el script " +
+                            "Faltan tablas en Supabase: corre " +
                                 "supabase-tickets-compartidos.sql " +
-                                "y lo pendiente sube solo."
+                                "y supabase-pedidos.sql; lo " +
+                                "pendiente sube solo."
                         else "Sin conexión; se vende con lo " +
                             "local y se reintenta solo.",
                         pendientesVentas = pendientes
@@ -384,12 +422,14 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                             listOfNotNull(
                                 errorCatalogo?.let { "catálogo: $it" },
                                 errorVentas?.let { "ventas: $it" },
-                                errorTickets?.let { "tickets: $it" }
+                                errorTickets?.let { "tickets: $it" },
+                                errorPedidos?.let { "pedidos: $it" }
                             ).joinToString("; ") +
                             "). La app sigue vendiendo con lo local." +
                             if (faltanTablas)
-                                " Corre en Supabase el script " +
-                                    "supabase-tickets-compartidos.sql."
+                                " Corre en Supabase los scripts " +
+                                    "supabase-tickets-compartidos.sql " +
+                                    "y supabase-pedidos.sql."
                             else ""
                     )
                 }
@@ -1244,6 +1284,220 @@ private suspend fun bajarTicketsCompartidos(
                     remoto = true
                 )
             )
+        }
+        alDia++
+    }
+    return alDia
+}
+
+
+/*
+ * PEDIDOS: subida. Upsert por uuid, nunca duplica. Si las
+ * tablas aun no existen (SQL sin correr), la excepcion deja
+ * pendienteSubir en 1 y se reintenta solo; ventas no se
+ * afectan porque esto va en su propio try.
+ */
+private suspend fun subirPedidos(
+    db: AppDatabase, url: String, llave: String,
+    config: Configuracion
+): Int {
+    val ahora = System.currentTimeMillis()
+    val origenDefecto = config.nombreCaja.trim().ifBlank {
+        if (config.esTabletAdmin) "Admin" else "Caja sin nombre"
+    }
+    var subidos = 0
+
+    val pedidos = db.pedidoDao().pendientesSubir()
+    if (pedidos.isNotEmpty()) {
+        val cuerpo = JSONArray()
+        val sellados = pedidos.map { pedido ->
+            val uuid = pedido.uuid.ifBlank {
+                UUID.randomUUID().toString()
+            }
+            val origen = pedido.origenTablet.ifBlank { origenDefecto }
+            val actualizado = if (pedido.actualizadoEn > 0)
+                pedido.actualizadoEn else ahora
+            cuerpo.put(JSONObject().apply {
+                put("uuid", uuid)
+                put("cliente", pedido.cliente)
+                put("telefono", pedido.telefono)
+                put("fecha_recogida", pedido.fechaRecogida)
+                put("hora_recogida", pedido.horaRecogida)
+                put("estado", pedido.estado)
+                put("total_centavos", pedido.totalCentavos)
+                put("nota", pedido.nota)
+                put("creado_por_nombre", pedido.creadoPorNombre)
+                put(
+                    "creado_en",
+                    iso(if (pedido.creadoEn > 0) pedido.creadoEn else ahora)
+                )
+                put("origen_tablet", origen)
+                put("actualizado_en", iso(actualizado))
+            })
+            Triple(pedido, uuid, origen) to actualizado
+        }
+        subirLote(url, llave, "pedido", cuerpo)
+        sellados.forEach { (datos, actualizado) ->
+            val (pedido, uuid, origen) = datos
+            db.pedidoDao().marcarSubido(
+                pedido.id, uuid, origen, actualizado,
+                pedido.actualizadoEn
+            )
+        }
+        subidos += pedidos.size
+    }
+
+    val lineas = db.pedidoDao().lineasPendientesSubir()
+    if (lineas.isNotEmpty()) {
+        val cuerpo = JSONArray()
+        val selladas = mutableListOf<Triple<PedidoLinea, String, Long>>()
+        for (linea in lineas) {
+            val padre = db.pedidoDao().porId(linea.pedidoId) ?: continue
+            var pedidoUuid = padre.uuid
+            if (pedidoUuid.isBlank()) {
+                pedidoUuid = UUID.randomUUID().toString()
+                db.pedidoDao().fijarUuid(
+                    padre.id, pedidoUuid,
+                    padre.origenTablet.ifBlank { origenDefecto }
+                )
+            }
+            val uuid = linea.uuid.ifBlank { UUID.randomUUID().toString() }
+            val actualizado = if (linea.actualizadoEn > 0)
+                linea.actualizadoEn else ahora
+            cuerpo.put(JSONObject().apply {
+                put("uuid", uuid)
+                put("pedido_uuid", pedidoUuid)
+                put("nombre_producto", linea.nombreProducto)
+                put("cantidad", linea.cantidad)
+                put("unidad", linea.unidad)
+                put("precio_unitario_centavos", linea.precioUnitarioCentavos)
+                put("subtotal_centavos", linea.subtotalCentavos)
+                put("actualizado_en", iso(actualizado))
+            })
+            selladas.add(Triple(linea, uuid, actualizado))
+        }
+        if (selladas.isNotEmpty()) {
+            subirLote(url, llave, "pedido_linea", cuerpo)
+            selladas.forEach { (linea, uuid, actualizado) ->
+                db.pedidoDao().marcarLineaSubida(
+                    linea.id, uuid, actualizado, linea.actualizadoEn
+                )
+            }
+            subidos += selladas.size
+        }
+    }
+    return subidos
+}
+
+/*
+ * PEDIDOS: bajada. Trae pedidos de ayer en adelante (los de
+ * hoy/manana que muestra la pantalla y los que vera la TV),
+ * con sus lineas. Empareja por uuid: nunca duplica. Lo local
+ * sin subir y mas nuevo manda: no se pisa.
+ */
+private suspend fun bajarPedidos(
+    db: AppDatabase, url: String, llave: String
+): Int {
+    val desde = LocalDate.now().minusDays(1).toString()
+    val remotos = JSONArray(
+        peticion(
+            "$url/rest/v1/pedido?select=*" +
+                "&fecha_recogida=gte.$desde" +
+                "&order=fecha_recogida.asc,hora_recogida.asc&limit=500",
+            llave, "GET", null
+        )
+    )
+    if (remotos.length() == 0) return 0
+    val uuids = (0 until remotos.length())
+        .map { remotos.getJSONObject(it).optString("uuid") }
+        .filter { it.isNotBlank() }
+    if (uuids.isEmpty()) return 0
+
+    val lineasPorPedido = mutableMapOf<String, List<JSONObject>>()
+    for (lote in uuids.chunked(50)) {
+        val lista = lote.joinToString(",")
+        val lineas = JSONArray(
+            peticion(
+                "$url/rest/v1/pedido_linea?select=*" +
+                    "&pedido_uuid=in.($lista)",
+                llave, "GET", null
+            )
+        )
+        val agrupadas = mutableMapOf<String, MutableList<JSONObject>>()
+        for (i in 0 until lineas.length()) {
+            val o = lineas.getJSONObject(i)
+            agrupadas.getOrPut(o.optString("pedido_uuid")) {
+                mutableListOf()
+            }.add(o)
+        }
+        lineasPorPedido.putAll(agrupadas)
+    }
+
+    var alDia = 0
+    for (i in 0 until remotos.length()) {
+        val o = remotos.getJSONObject(i)
+        val uuid = o.optString("uuid")
+        if (uuid.isBlank()) continue
+        val existente = db.pedidoDao().porUuid(uuid)
+        val actualizadoRemoto = fechaMillis(o.optString("actualizado_en"))
+        if (existente != null && existente.pendienteSubir &&
+            existente.actualizadoEn > actualizadoRemoto
+        ) continue
+        val ahora = System.currentTimeMillis()
+        val creadoRemoto = fechaMillis(o.optString("creado_en"))
+        val pedido = Pedido(
+            id = existente?.id ?: 0,
+            cliente = o.optString("cliente"),
+            telefono = o.optString("telefono"),
+            fechaRecogida = o.optString("fecha_recogida"),
+            horaRecogida = o.optString("hora_recogida"),
+            estado = o.optString("estado", EstadoPedido.PENDIENTE),
+            totalCentavos = o.optLong("total_centavos"),
+            nota = o.optString("nota"),
+            creadoPorNombre = o.optString("creado_por_nombre"),
+            creadoEn = if (creadoRemoto > 0) creadoRemoto
+                else existente?.creadoEn ?: ahora,
+            uuid = uuid,
+            actualizadoEn = if (actualizadoRemoto > 0)
+                actualizadoRemoto else ahora,
+            pendienteSubir = false,
+            origenTablet = o.optString("origen_tablet")
+        )
+        val pedidoId = if (existente == null) {
+            db.pedidoDao().insertar(pedido)
+        } else {
+            db.pedidoDao().actualizar(pedido)
+            pedido.id
+        }
+        val lineasRemotas = lineasPorPedido[uuid].orEmpty()
+        if (lineasRemotas.isNotEmpty()) {
+            val lineasLocales = db.pedidoDao().lineasDePedido(pedidoId)
+            val uuidsLocales = lineasLocales.map { it.uuid }.toSet()
+            val uuidsRemotos = lineasRemotas
+                .map { it.optString("uuid") }.toSet()
+            if (uuidsLocales != uuidsRemotos &&
+                lineasLocales.none { it.pendienteSubir }
+            ) {
+                db.pedidoDao().borrarLineasDe(pedidoId)
+                db.pedidoDao().insertarLineas(
+                    lineasRemotas.map { l ->
+                        PedidoLinea(
+                            pedidoId = pedidoId,
+                            nombreProducto = l.optString("nombre_producto"),
+                            cantidad = l.optDouble("cantidad"),
+                            unidad = l.optString("unidad", Unidad.KG),
+                            precioUnitarioCentavos =
+                                l.optLong("precio_unitario_centavos"),
+                            subtotalCentavos = l.optLong("subtotal_centavos"),
+                            uuid = l.optString("uuid"),
+                            actualizadoEn = fechaMillis(
+                                l.optString("actualizado_en")
+                            ),
+                            pendienteSubir = false
+                        )
+                    }
+                )
+            }
         }
         alDia++
     }

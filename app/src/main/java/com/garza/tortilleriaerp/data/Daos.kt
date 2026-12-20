@@ -512,6 +512,69 @@ interface PedidoDao {
     @Insert
     suspend fun insertarLineas(lineas: List<PedidoLinea>)
 
-    @Query("UPDATE Pedido SET estado = :estado WHERE id = :id")
-    suspend fun cambiarEstado(id: Long, estado: String)
+    // Cambiar estado sella actualizadoEn y marca pendiente:
+    // el estado mas reciente gana entre tablets.
+    @Query(
+        "UPDATE Pedido SET estado = :estado, " +
+            "actualizadoEn = :ahora, pendienteSubir = 1 " +
+            "WHERE id = :id"
+    )
+    suspend fun cambiarEstado(id: Long, estado: String, ahora: Long)
+
+    @Query("SELECT * FROM Pedido WHERE uuid = :uuid LIMIT 1")
+    suspend fun porUuid(uuid: String): Pedido?
+
+    @Query("SELECT * FROM Pedido WHERE id = :id LIMIT 1")
+    suspend fun porId(id: Long): Pedido?
+
+    @Query(
+        "SELECT * FROM Pedido WHERE pendienteSubir = 1 " +
+            "ORDER BY creadoEn LIMIT 200"
+    )
+    suspend fun pendientesSubir(): List<Pedido>
+
+    @Query(
+        "SELECT * FROM PedidoLinea WHERE pendienteSubir = 1 " +
+            "ORDER BY pedidoId, id LIMIT 500"
+    )
+    suspend fun lineasPendientesSubir(): List<PedidoLinea>
+
+    @Query("SELECT * FROM PedidoLinea WHERE pedidoId = :pedidoId")
+    suspend fun lineasDePedido(pedidoId: Long): List<PedidoLinea>
+
+    @Insert
+    suspend fun insertarLinea(linea: PedidoLinea): Long
+
+    @Update
+    suspend fun actualizar(pedido: Pedido)
+
+    @Query("DELETE FROM PedidoLinea WHERE pedidoId = :pedidoId")
+    suspend fun borrarLineasDe(pedidoId: Long)
+
+    // Marca subido solo si nadie lo edito mientras subia.
+    @Query(
+        "UPDATE Pedido SET pendienteSubir = 0, uuid = :uuid, " +
+            "origenTablet = :origen, actualizadoEn = :actualizadoEnNuevo " +
+            "WHERE id = :id AND actualizadoEn = :actualizadoEnAnterior"
+    )
+    suspend fun marcarSubido(
+        id: Long, uuid: String, origen: String,
+        actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
+    )
+
+    @Query(
+        "UPDATE Pedido SET uuid = :uuid, origenTablet = :origen " +
+            "WHERE id = :id"
+    )
+    suspend fun fijarUuid(id: Long, uuid: String, origen: String)
+
+    @Query(
+        "UPDATE PedidoLinea SET pendienteSubir = 0, uuid = :uuid, " +
+            "actualizadoEn = :actualizadoEnNuevo " +
+            "WHERE id = :id AND actualizadoEn = :actualizadoEnAnterior"
+    )
+    suspend fun marcarLineaSubida(
+        id: Long, uuid: String,
+        actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
+    )
 }

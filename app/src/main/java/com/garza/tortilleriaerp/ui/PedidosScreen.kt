@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -41,19 +42,24 @@ import com.garza.tortilleriaerp.data.EstadoPedido
 import com.garza.tortilleriaerp.data.Pedido
 import com.garza.tortilleriaerp.data.PedidoLinea
 import com.garza.tortilleriaerp.data.Producto
+import com.garza.tortilleriaerp.data.programarSubidaPedidos
+import com.garza.tortilleriaerp.data.sincronizarCatalogo
 import com.garza.tortilleriaerp.data.Unidad
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.util.hoyFechaDia
 import com.garza.tortilleriaerp.util.pesos
 import java.time.LocalDate
 import kotlin.math.roundToLong
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /*
- * Pedidos para recoger en mostrador (posadas). Local primero:
- * viven en esta tablet; sincronizarlos entre tablets y pasar
- * el pedido a cobrar como ticket es el siguiente paso.
- * Nunca hay entrega a domicilio: todo se recoge en mostrador.
+ * Pedidos para recoger en mostrador (posadas). Se sincronizan
+ * entre tablets via Supabase (2026-12-20): al crear o cambiar
+ * estado suben solos, y al abrir esta pantalla (y cada 45 s
+ * mientras este abierta) bajan los de las demas. Sin red se
+ * sigue trabajando con lo local. Es el paso previo al tablero
+ * Android TV. Nunca hay entrega a domicilio.
  */
 private data class LineaPedidoBorrador(
     val nombre: String,
@@ -74,6 +80,12 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
     var verManana by remember { mutableStateOf(false) }
     var creando by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        while (true) {
+            sincronizarCatalogo(db)
+            delay(45_000)
+        }
+    }
     val pedidos by db.pedidoDao().hoyYManana(hoy, manana)
         .collectAsState(initial = emptyList())
     val ids = pedidos.map { it.id }.ifEmpty { listOf(-1L) }
@@ -166,7 +178,11 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                         lineas = lineasPorPedido[pedido.id].orEmpty(),
                         onEstado = { estado ->
                             alcance.launch {
-                                db.pedidoDao().cambiarEstado(pedido.id, estado)
+                                db.pedidoDao().cambiarEstado(
+                                    pedido.id, estado,
+                                    System.currentTimeMillis()
+                                )
+                                programarSubidaPedidos(db)
                             }
                         }
                     )
@@ -192,7 +208,8 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                                 borrador.sumOf { it.subtotalCentavos },
                             nota = nota,
                             creadoPorNombre = usuario.nombre,
-                            creadoEn = System.currentTimeMillis()
+                            creadoEn = System.currentTimeMillis(),
+                            actualizadoEn = System.currentTimeMillis()
                         )
                     )
                     db.pedidoDao().insertarLineas(
@@ -207,6 +224,7 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                             )
                         }
                     )
+                    programarSubidaPedidos(db)
                 }
                 creando = false
             }
