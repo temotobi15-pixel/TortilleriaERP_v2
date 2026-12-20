@@ -22,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         Pedido::class,
         PedidoLinea::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -52,7 +52,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRACION_1_2, MIGRACION_2_3,
                     MIGRACION_3_4, MIGRACION_4_5, MIGRACION_5_6,
                     MIGRACION_6_7, MIGRACION_7_8, MIGRACION_8_9,
-                    MIGRACION_9_10, MIGRACION_10_11
+                    MIGRACION_9_10, MIGRACION_10_11, MIGRACION_11_12
                 )
                     .build().also { instancia = it }
             }
@@ -279,6 +279,17 @@ val MIGRACION_10_11 = object : androidx.room.migration.Migration(10, 11) {
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_PedidoLinea_pedidoId` " +
                 "ON `PedidoLinea` (`pedidoId`)"
+        )
+    }
+}
+
+// Migracion 11 -> 12 (estilo de frecuentes): solo agrega la
+// columna de preferencia por tablet, con default FONDO (A).
+val MIGRACION_11_12 = object : androidx.room.migration.Migration(11, 12) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `Configuracion` ADD COLUMN " +
+                "`estiloFrecuentes` TEXT NOT NULL DEFAULT 'FONDO'"
         )
     }
 }

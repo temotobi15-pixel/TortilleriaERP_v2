@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -246,6 +247,11 @@ fun VentasScreen(
     val flujoActivos = remember { db.productoDao().activosTodos() }
     val productosActivos by flujoActivos
         .collectAsState(initial = emptyList())
+    // Estilo de tarjetas de frecuentes elegido en Apariencia
+    // (por tablet): FONDO / IZQUIERDA / ARRIBA.
+    val flujoConfig = remember { db.configuracionDao().observar() }
+    val configActual by flujoConfig.collectAsState(initial = null)
+    val estiloFrecuentes = configActual?.estiloFrecuentes ?: "FONDO"
 
     // Ni cobrar ni guardar exigen cliente: al cobrar va
     // "Público en general" y al guardar sin cobrar se identifica
@@ -396,6 +402,7 @@ fun VentasScreen(
                             onProducto = { productoCantidad = it },
                             onGrupo = { grupoVariantes = it },
                             esFrecuentes = esFrecuentes,
+                            estiloFrecuentes = estiloFrecuentes,
                             esAdmin = usuario.rol == Rol.ADMIN,
                             editandoFrecuentes = editandoFrecuentes,
                             onEditarFrecuentes = {
@@ -484,6 +491,7 @@ fun VentasScreen(
                             onProducto = { productoCantidad = it },
                             onGrupo = { grupoVariantes = it },
                             esFrecuentes = esFrecuentes,
+                            estiloFrecuentes = estiloFrecuentes,
                             esAdmin = usuario.rol == Rol.ADMIN,
                             editandoFrecuentes = editandoFrecuentes,
                             onEditarFrecuentes = {
@@ -847,6 +855,163 @@ fun VentasScreen(
     }
 }
 
+
+/*
+ * Tarjeta de "Lo mas frecuente" en el estilo elegido en
+ * Apariencia (por tablet):
+ *  A FONDO: foto llena la tarjeta, franja abajo nombre+precio.
+ *  B IZQUIERDA: foto alta a la izquierda, texto a la derecha.
+ *  C ARRIBA: foto grande arriba, nombre una linea y precio.
+ * Siempre caben las 15 en una pantalla (celda fija del grid),
+ * con franja de color de categoria y nombre+precio visibles.
+ */
+@Composable
+private fun TarjetaFrecuente(
+    grupo: List<Producto>,
+    producto: Producto,
+    productoFoto: Producto,
+    estilo: String,
+    colorCategoria: String
+) {
+    val esGrupo = grupo.size > 1
+    val precioTexto = if (esGrupo) {
+        val desde = grupo.minOf { it.precioCentavos }
+        val mismaUnidad = grupo.all { it.unidad == producto.unidad }
+        "${grupo.size} var. · desde " + pesos(desde) +
+            if (!mismaUnidad) ""
+            else if (producto.unidad == Unidad.KG) " /kg" else " /pieza"
+    } else {
+        pesos(producto.precioCentavos) +
+            if (producto.unidad == Unidad.KG) " /kg" else " /pieza"
+    }
+    val franjaCategoria = colorDeCategoria(colorCategoria)
+    when (estilo) {
+        "IZQUIERDA" -> Row(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .width(6.dp)
+                    .fillMaxHeight()
+                    .background(franjaCategoria)
+            )
+            FotoProductoFlexible(
+                productoFoto,
+                modifier = Modifier
+                    .weight(0.85f)
+                    .fillMaxHeight(),
+                colorCategoria = colorCategoria
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1.15f)
+                    .fillMaxHeight()
+                    .padding(7.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    producto.nombre,
+                    fontWeight = FontWeight.Bold,
+                    color = CafeGarza,
+                    fontSize = 14.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 3,
+                    overflow = androidx.compose.ui.text.style
+                        .TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    precioTexto,
+                    color = VerdeOscuro,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 2
+                )
+            }
+        }
+        "ARRIBA" -> Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .background(franjaCategoria)
+            )
+            FotoProductoFlexible(
+                productoFoto,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp)),
+                colorCategoria = colorCategoria
+            )
+            Text(
+                producto.nombre,
+                fontWeight = FontWeight.Bold,
+                color = CafeGarza,
+                textAlign = TextAlign.Center,
+                fontSize = 13.sp,
+                lineHeight = 15.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style
+                    .TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp)
+            )
+            Text(
+                precioTexto,
+                color = VerdeOscuro,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                fontSize = 13.sp,
+                maxLines = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+        }
+        else -> Box(modifier = Modifier.fillMaxSize()) {
+            FotoProductoFlexible(
+                productoFoto,
+                modifier = Modifier.fillMaxSize(),
+                colorCategoria = colorCategoria
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .background(franjaCategoria)
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(SuperficieGarza.copy(alpha = 0.92f))
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    producto.nombre,
+                    fontWeight = FontWeight.Bold,
+                    color = CafeGarza,
+                    fontSize = 13.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style
+                        .TextOverflow.Ellipsis
+                )
+                Text(
+                    precioTexto,
+                    color = VerdeOscuro,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun PanelProductos(
     categorias: List<String>,
@@ -861,6 +1026,7 @@ private fun PanelProductos(
     // Admin los acomoda con Editar (X quita, cuadro vacío
     // agrega, Hecho sale), como en Loyverse.
     esFrecuentes: Boolean = false,
+    estiloFrecuentes: String = "FONDO",
     esAdmin: Boolean = false,
     editandoFrecuentes: Boolean = false,
     onEditarFrecuentes: (Boolean) -> Unit = {},
@@ -1028,8 +1194,21 @@ private fun PanelProductos(
                         ),
                         elevation = CardDefaults.cardElevation(2.dp)
                     ) {
-                        Box {
-                        Column(
+                        Box(
+                            modifier = if (esFrecuentes)
+                                Modifier.fillMaxSize() else Modifier
+                        ) {
+                        if (esFrecuentes) {
+                            TarjetaFrecuente(
+                                grupo = grupo,
+                                producto = producto,
+                                productoFoto = productoFoto,
+                                estilo = estiloFrecuentes,
+                                colorCategoria = coloresCategoria[
+                                    producto.categoria.lowercase()
+                                ] ?: ColorCategoria.GRIS
+                            )
+                        } else Column(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             // Franja con el color de su categoría.
@@ -1365,8 +1544,28 @@ private fun PanelTicket(
             if (borrador.lineas.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // Deshacer el ultimo producto de un toque,
+                    // sin abrir la linea: en mostrador los
+                    // errores pasan y corregirlos debe ser rapido.
+                    OutlinedButton(
+                        onClick = {
+                            val nuevas = borrador.lineas.dropLast(1)
+                            onBorradorChange(
+                                borrador.copy(
+                                    lineas = nuevas,
+                                    inicioVentaEn = if (nuevas.isEmpty())
+                                        0 else borrador.inicioVentaEn
+                                )
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.height(44.dp)
+                    ) {
+                        Text("↩ Deshacer último", fontSize = 14.sp)
+                    }
                     TextButton(onClick = { mostrarDescuento = true }) {
                         Text(
                             if (borrador.descuentoAplicadoCentavos > 0)
@@ -1516,7 +1715,7 @@ fun DialogoCantidad(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            BotonGrande(texto = "Agregar", onClick = {
                 val cantidad = texto.trim().replace(",", ".").toDoubleOrNull()
                 when {
                     cantidad == null || cantidad <= 0 ->
@@ -1525,7 +1724,7 @@ fun DialogoCantidad(
                         error = "Las piezas van en números enteros"
                     else -> onConfirmar(cantidad)
                 }
-            }) { Text("Agregar") }
+            }, modifier = Modifier.width(220.dp))
         },
         dismissButton = {
             TextButton(onClick = onCancelar) { Text("Cancelar") }
@@ -1709,8 +1908,9 @@ private fun DialogoVariantes(
                             .clickable { elegido = opcion },
                         colors = CardDefaults.cardColors(
                             containerColor = if (seleccionado)
-                                Color(0xFFDFF2E3) else SuperficieGarza
+                                SeleccionGarza else SuperficieGarza
                         ),
+                        shape = RoundedCornerShape(14.dp),
                         elevation = CardDefaults.cardElevation(1.dp)
                     ) {
                         Row(
@@ -1722,19 +1922,22 @@ private fun DialogoVariantes(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                opcion.variante.trim()
-                                    .ifBlank { "Normal" },
+                                (if (seleccionado) "✓ " else "") +
+                                    opcion.variante.trim()
+                                        .ifBlank { "Normal" },
                                 fontWeight = if (seleccionado)
                                     FontWeight.Bold
                                 else FontWeight.Normal,
-                                color = CafeGarza
+                                color = if (seleccionado)
+                                    SobreSeleccionGarza else CafeGarza
                             )
                             Text(
                                 pesos(opcion.precioCentavos) +
                                     if (opcion.unidad == Unidad.KG)
                                         " /kg" else " /pieza",
                                 fontWeight = FontWeight.Bold,
-                                color = VerdeOscuro
+                                color = if (seleccionado)
+                                    SobreSeleccionGarza else VerdeOscuro
                             )
                         }
                     }
@@ -1762,15 +1965,19 @@ private fun DialogoVariantes(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                when {
-                    cantidad == null || cantidad <= 0 ->
-                        error = "Pon una cantidad mayor que 0"
-                    esPieza && cantidad % 1.0 != 0.0 ->
-                        error = "Las piezas van en números enteros"
-                    else -> onConfirmar(elegido, cantidad)
-                }
-            }) { Text("Agregar al ticket") }
+            BotonGrande(
+                texto = "Agregar al ticket",
+                onClick = {
+                    when {
+                        cantidad == null || cantidad <= 0 ->
+                            error = "Pon una cantidad mayor que 0"
+                        esPieza && cantidad % 1.0 != 0.0 ->
+                            error = "Las piezas van en números enteros"
+                        else -> onConfirmar(elegido, cantidad)
+                    }
+                },
+                modifier = Modifier.width(240.dp)
+            )
         },
         dismissButton = {
             TextButton(onClick = onCancelar) { Text("Cancelar") }

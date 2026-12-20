@@ -97,12 +97,10 @@ private val enCurso = mutableMapOf<String, Deferred<Bitmap?>>()
  * en cada tecla mientras se pega/edita la URL.
  */
 @Composable
-fun FotoProducto(
+private fun bitmapProducto(
     producto: Producto,
-    tamano: Int,
-    colorCategoria: String = ColorCategoria.GRIS,
     esperaMs: Long = 0
-) {
+): Bitmap? {
     val contexto = LocalContext.current
     val url = producto.imagenUrl?.trim()?.takeIf { it.isNotBlank() }
     val rutaLocal = producto.fotoRuta?.takeIf { it.isNotBlank() }
@@ -118,7 +116,52 @@ fun FotoProducto(
             deUrl ?: rutaLocal?.let { decodificarArchivo(File(it)) }
         }
     }
-    val listo = bitmap
+    return bitmap
+}
+
+// Foto flexible (estilos de frecuentes): llena el espacio que
+// le den (fondo de tarjeta, columna izquierda, etc.) con Crop;
+// sin foto, inicial sobre el color de su categoría.
+@Composable
+fun FotoProductoFlexible(
+    producto: Producto,
+    modifier: Modifier = Modifier,
+    colorCategoria: String = ColorCategoria.GRIS
+) {
+    val listo = bitmapProducto(producto)
+    if (listo != null) {
+        Image(
+            bitmap = listo.asImageBitmap(),
+            contentDescription = producto.nombre,
+            modifier = modifier,
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        Box(
+            modifier = modifier.background(
+                colorDeCategoria(colorCategoria).copy(alpha = 0.30f)
+            ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                producto.nombre.trim().take(1).uppercase()
+                    .ifBlank { "?" },
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold,
+                color = CafeGarza
+            )
+        }
+    }
+}
+
+@Composable
+fun FotoProducto(
+    producto: Producto,
+    tamano: Int,
+    colorCategoria: String = ColorCategoria.GRIS,
+    esperaMs: Long = 0
+) {
+    val listo = bitmapProducto(producto, esperaMs)
     if (listo != null) {
         Image(
             bitmap = listo.asImageBitmap(),

@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -23,6 +25,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,12 +54,16 @@ fun AparienciaScreen(
 ) {
     val alcance = rememberCoroutineScope()
     val temaActual = EstadoTema.tema
+    val flujoConfig = remember { db.configuracionDao().observar() }
+    val configActual by flujoConfig.collectAsState(initial = null)
+    val estiloActual = configActual?.estiloFrecuentes ?: "FONDO"
 
     Column(modifier = Modifier.fillMaxSize()) {
         EncabezadoGarza(titulo = "Apariencia", onVolver = onVolver)
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp)
         ) {
             Text(
@@ -71,7 +80,7 @@ fun AparienciaScreen(
             )
             Spacer(Modifier.height(16.dp))
 
-            BoxWithConstraints(modifier = Modifier.weight(1f)) {
+            BoxWithConstraints(modifier = Modifier.height(560.dp)) {
                 val columnas = if (maxWidth > 600.dp) 3 else 2
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columnas),
@@ -99,7 +108,224 @@ fun AparienciaScreen(
                     }
                 }
             }
+
+            Spacer(Modifier.height(24.dp))
+            Text(
+                "Tarjetas de Lo más frecuente",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = CafeGarza
+            )
+            Text(
+                "Elige cómo se ven los favoritos en Ventas. " +
+                    "Se guarda en esta tablet y se aplica al instante.",
+                fontSize = 15.sp,
+                color = CafeClaro
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                ESTILOS_FRECUENTES.forEach { estilo ->
+                    TarjetaEstiloFrecuente(
+                        estilo = estilo,
+                        elegido = estilo.id == estiloActual,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            alcance.launch {
+                                val config = db.configuracionDao()
+                                    .obtener() ?: Configuracion()
+                                db.configuracionDao().actualizar(
+                                    config.copy(
+                                        estiloFrecuentes = estilo.id
+                                    )
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+            Spacer(Modifier.height(20.dp))
         }
+    }
+}
+
+private data class EstiloFrecuente(
+    val id: String,
+    val nombre: String,
+    val descripcion: String
+)
+
+private val ESTILOS_FRECUENTES = listOf(
+    EstiloFrecuente(
+        "FONDO", "A. Foto de fondo",
+        "La foto llena la tarjeta y abajo va nombre y precio."
+    ),
+    EstiloFrecuente(
+        "IZQUIERDA", "B. Foto a la izquierda",
+        "Foto alta a un lado, nombre y precio a la derecha."
+    ),
+    EstiloFrecuente(
+        "ARRIBA", "C. Foto grande arriba",
+        "Como las demás categorías, nombre en una línea."
+    )
+)
+
+// Vista previa chiquita de cada estilo, con una tortilla de
+// ejemplo, para elegir sin ir a Ventas a probar.
+@Composable
+private fun TarjetaEstiloFrecuente(
+    estilo: EstiloFrecuente,
+    elegido: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val borde = if (elegido) SeleccionGarza else Color(0xFFD8D2CC)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(SuperficieGarza)
+            .border(
+                width = if (elegido) 3.dp else 1.dp,
+                color = borde,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .clickable { onClick() }
+            .padding(12.dp)
+    ) {
+        // Mini tarjeta de ejemplo.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(110.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(CremaFondo)
+        ) {
+            when (estilo.id) {
+                "IZQUIERDA" -> Row(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .fillMaxSize()
+                            .background(Color(0xFFFDD835))
+                    ) {
+                        Text(
+                            "🌽",
+                            fontSize = 34.sp,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1.15f)
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            "Tortillas",
+                            fontWeight = FontWeight.Bold,
+                            color = CafeGarza,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            "4 var. · desde $34/kg",
+                            color = VerdeOscuro,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                "ARRIBA" -> Column(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFFDD835))
+                    ) {
+                        Text(
+                            "🌽",
+                            fontSize = 34.sp,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+                    Text(
+                        "Tortillas",
+                        fontWeight = FontWeight.Bold,
+                        color = CafeGarza,
+                        fontSize = 14.sp,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
+                    Text(
+                        "4 var. · desde $34/kg",
+                        color = VerdeOscuro,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
+                }
+                else -> Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFFFDD835))
+                    ) {
+                        Text(
+                            "🌽",
+                            fontSize = 44.sp,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(
+                                SuperficieGarza.copy(alpha = 0.92f)
+                            )
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            "Tortillas",
+                            fontWeight = FontWeight.Bold,
+                            color = CafeGarza,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            "4 var. · desde $34/kg",
+                            color = VerdeOscuro,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                estilo.nombre,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = CafeGarza,
+                modifier = Modifier.weight(1f)
+            )
+            if (elegido) {
+                Text(
+                    "✓ En uso",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VerdeOscuro
+                )
+            }
+        }
+        Text(
+            estilo.descripcion,
+            fontSize = 13.sp,
+            color = CafeClaro
+        )
     }
 }
 

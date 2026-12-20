@@ -499,7 +499,11 @@ data class Configuracion(
     // Loyverse) se hace una sola vez; si el Admin quita todos
     // los favoritos, no vuelven solos (v7).
     @androidx.room.ColumnInfo(defaultValue = "0")
-    val frecuentesPrecargados: Boolean = false
+    val frecuentesPrecargados: Boolean = false,
+    // Estilo de tarjetas de "Lo mas frecuente" en esta tablet
+    // (Apariencia, v12): FONDO / IZQUIERDA / ARRIBA.
+    @androidx.room.ColumnInfo(defaultValue = "'FONDO'")
+    val estiloFrecuentes: String = "FONDO"
 )
 
 @Entity(
