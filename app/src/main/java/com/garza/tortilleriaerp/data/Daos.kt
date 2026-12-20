@@ -160,6 +160,13 @@ interface TicketDao {
     )
     fun porCobrar(): Flow<List<Ticket>>
 
+    // Solo lectura para la seccion Muse: tickets desde una fecha.
+    @Query(
+        "SELECT * FROM Ticket WHERE fechaDia >= :desdeDia " +
+            "AND estado != 'ELIMINADO' ORDER BY fechaHoraCreacion"
+    )
+    fun desdeDia(desdeDia: String): Flow<List<Ticket>>
+
     // Tickets compartidos (bajada de POR_COBRAR de la nube).
     @Query(
         "SELECT * FROM Ticket WHERE estado = 'POR_COBRAR' " +
@@ -258,6 +265,14 @@ interface TicketDetalleDao {
 
     @Query("SELECT * FROM TicketDetalle WHERE ticketId = :ticketId ORDER BY id")
     suspend fun deTicket(ticketId: Long): List<TicketDetalle>
+
+    // Solo lectura para la seccion Muse: lineas de tickets desde una fecha.
+    @Query(
+        "SELECT d.* FROM TicketDetalle d " +
+            "INNER JOIN Ticket t ON t.id = d.ticketId " +
+            "WHERE t.fechaDia >= :desdeDia AND t.estado != 'ELIMINADO'"
+    )
+    fun desdeDia(desdeDia: String): Flow<List<TicketDetalle>>
 
     // Sync fase 2a.
     @Query(

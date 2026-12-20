@@ -38,6 +38,7 @@ fun InicioScreen(
     onSincronizacion: () -> Unit,
     onUsuarios: () -> Unit,
     onApariencia: () -> Unit,
+    onMuse: () -> Unit,
     onCerrarSesion: () -> Unit
 ) {
     val modulos = when (usuario.rol) {
@@ -48,7 +49,8 @@ fun InicioScreen(
             "Usuarios" to onUsuarios,
             "Diseño del ticket" to onDisenoTicket,
             "Sincronización" to onSincronizacion,
-            "Apariencia" to onApariencia
+            "Apariencia" to onApariencia,
+            "Muse" to onMuse
         )
         Rol.MOSTRADOR, Rol.REPARTIDOR -> listOf(
             "Ventas" to onVentas

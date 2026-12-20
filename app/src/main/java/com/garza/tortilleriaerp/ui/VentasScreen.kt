@@ -49,9 +49,6 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Surface
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -1425,64 +1422,21 @@ private fun PanelTicket(
 }
 
 // Diálogo para pedir kg o piezas, con cantidades rápidas.
+/*
+ * Campo de cantidad con teclado de Android: cantidades sugeridas
+ * ARRIBA del campo y foco automatico al abrir, para que el
+ * teclado (Decimal en kg, Number en piezas) se despliegue solo
+ * sin tocar el campo.
+ */
 @Composable
-private fun TecladoNumerico(
-    texto: String,
-    esPieza: Boolean,
-    onTexto: (String) -> Unit
-) {
-    fun tecla(t: String) {
-        onTexto(
-            when (t) {
-                "⌫" -> texto.dropLast(1)
-                "." -> when {
-                    esPieza || texto.contains(".") -> texto
-                    texto.isEmpty() -> "0."
-                    else -> texto + "."
-                }
-                else -> {
-                    val nuevo = if (texto == "0") t else texto + t
-                    val decimales = nuevo.substringAfter(".", "")
-                    if (nuevo.length <= 9 && decimales.length <= 3) nuevo else texto
-                }
-            }
-        )
-    }
-    val filas = listOf(
-        listOf("1", "2", "3", "⌫"),
-        listOf("4", "5", "6", ""),
-        listOf("7", "8", "9", ""),
-        listOf(".", "0", "", "")
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        filas.forEach { fila ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                fila.forEach { t ->
-                    if (t.isEmpty()) {
-                        Spacer(Modifier.weight(1f))
-                    } else {
-                        OutlinedButton(
-                            onClick = { tecla(t) },
-                            modifier = Modifier.weight(1f).height(52.dp)
-                        ) {
-                            Text(t, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CampoCantidadConTeclado(
+private fun CampoCantidad(
     texto: String,
     esPieza: Boolean,
     rapidas: List<Double>,
     onTexto: (String) -> Unit
 ) {
-    // Cantidades sugeridas ARRIBA del campo, para que el teclado
-    // propio (siempre visible) no las tape.
+    val foco = remember { FocusRequester() }
+    LaunchedEffect(Unit) { foco.requestFocus() }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         rapidas.forEach { cantidad ->
             OutlinedButton(
@@ -1504,72 +1458,17 @@ private fun CampoCantidadConTeclado(
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
         value = texto,
-        onValueChange = {},
-        readOnly = true,
+        onValueChange = { onTexto(it) },
         label = {
             Text(if (esPieza) "Cantidad (piezas)" else "Cantidad (kg)")
         },
         singleLine = true,
-        modifier = Modifier.fillMaxWidth()
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (esPieza) KeyboardType.Number
+            else KeyboardType.Decimal
+        ),
+        modifier = Modifier.fillMaxWidth().focusRequester(foco)
     )
-}
-
-
-/*
- * Ventana de cantidad estilo teclado de Android: la tarjeta del
- * producto arriba y el teclado numerico desplegado abajo, a todo
- * el ancho, fuera de la tarjeta. Asi nunca se corta.
- */
-@Composable
-private fun VentanaCantidad(
-    titulo: String,
-    texto: String,
-    esPieza: Boolean,
-    textoConfirmar: String,
-    onTexto: (String) -> Unit,
-    onCancelar: () -> Unit,
-    onConfirmar: () -> Unit,
-    contenido: @Composable () -> Unit
-) {
-    Dialog(
-        onDismissRequest = onCancelar,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(Modifier.fillMaxSize()) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-                shape = RoundedCornerShape(20.dp),
-                color = SuperficieGarza
-            ) {
-                Column(Modifier.padding(20.dp)) {
-                    Text(titulo, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = CafeGarza)
-                    Spacer(Modifier.height(10.dp))
-                    contenido()
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = SuperficieGarza
-            ) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    TecladoNumerico(texto, esPieza, onTexto)
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        TextButton(onClick = onCancelar) { Text("Cancelar") }
-                        TextButton(onClick = onConfirmar) {
-                            Text(textoConfirmar, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -1593,30 +1492,34 @@ fun DialogoCantidad(
     val rapidas = if (esPieza) listOf(1.0, 2.0, 5.0, 10.0)
     else listOf(0.5, 1.0, 2.0, 3.0, 5.0)
 
-    VentanaCantidad(
-        titulo = titulo,
-        texto = texto,
-        esPieza = esPieza,
-        textoConfirmar = "Agregar",
-        onTexto = { texto = it },
-        onCancelar = onCancelar,
-        onConfirmar = {
-            val cantidad = texto.trim().replace(",", ".").toDoubleOrNull()
-            when {
-                cantidad == null || cantidad <= 0 ->
-                    error = "Pon una cantidad mayor que 0"
-                esPieza && cantidad % 1.0 != 0.0 ->
-                    error = "Las piezas van en números enteros"
-                else -> onConfirmar(cantidad)
+    AlertDialog(
+        onDismissRequest = onCancelar,
+        title = { Text(titulo) },
+        text = {
+            Column {
+                CampoCantidad(texto, esPieza, rapidas) { texto = it }
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error!!, color = RojoError)
+                }
             }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val cantidad = texto.trim().replace(",", ".").toDoubleOrNull()
+                when {
+                    cantidad == null || cantidad <= 0 ->
+                        error = "Pon una cantidad mayor que 0"
+                    esPieza && cantidad % 1.0 != 0.0 ->
+                        error = "Las piezas van en números enteros"
+                    else -> onConfirmar(cantidad)
+                }
+            }) { Text("Agregar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancelar) { Text("Cancelar") }
         }
-    ) {
-        CampoCantidadConTeclado(texto, esPieza, rapidas) { texto = it }
-        if (error != null) {
-            Spacer(Modifier.height(8.dp))
-            Text(error!!, color = RojoError)
-        }
-    }
+    )
 }
 
 /*
@@ -1778,75 +1681,90 @@ private fun DialogoVariantes(
     else listOf(0.5, 1.0, 2.0, 3.0, 5.0)
     val cantidad = texto.trim().replace(",", ".").toDoubleOrNull()
 
-    VentanaCantidad(
-        titulo = grupo.first().nombre.trim(),
-        texto = texto,
-        esPieza = esPieza,
-        textoConfirmar = "Agregar al ticket",
-        onTexto = { texto = it },
-        onCancelar = onCancelar,
-        onConfirmar = {
-            when {
-                cantidad == null || cantidad <= 0 ->
-                    error = "Pon una cantidad mayor que 0"
-                esPieza && cantidad % 1.0 != 0.0 ->
-                    error = "Las piezas van en números enteros"
-                else -> onConfirmar(elegido, cantidad)
-            }
-        }
-    ) {
-        Text("Variantes", color = VerdeOscuro, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(6.dp))
-        grupo.forEach { opcion ->
-            val seleccionado = opcion.id == elegido.id
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 3.dp)
-                    .clickable { elegido = opcion },
-                colors = CardDefaults.cardColors(
-                    containerColor = if (seleccionado)
-                        Color(0xFFDFF2E3) else SuperficieGarza
-                ),
-                elevation = CardDefaults.cardElevation(1.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+    AlertDialog(
+        onDismissRequest = onCancelar,
+        title = { Text(grupo.first().nombre.trim()) },
+        text = {
+            Column {
+                Text("Variantes", color = VerdeOscuro,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                grupo.forEach { opcion ->
+                    val seleccionado = opcion.id == elegido.id
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .clickable { elegido = opcion },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (seleccionado)
+                                Color(0xFFDFF2E3) else SuperficieGarza
+                        ),
+                        elevation = CardDefaults.cardElevation(1.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement =
+                                Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                opcion.variante.trim()
+                                    .ifBlank { "Normal" },
+                                fontWeight = if (seleccionado)
+                                    FontWeight.Bold
+                                else FontWeight.Normal,
+                                color = CafeGarza
+                            )
+                            Text(
+                                pesos(opcion.precioCentavos) +
+                                    if (opcion.unidad == Unidad.KG)
+                                        " /kg" else " /pieza",
+                                fontWeight = FontWeight.Bold,
+                                color = VerdeOscuro
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Cantidad", color = VerdeOscuro,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                CampoCantidad(texto, esPieza, rapidas) { texto = it }
+                if (cantidad != null && cantidad > 0) {
+                    Spacer(Modifier.height(10.dp))
                     Text(
-                        opcion.variante.trim().ifBlank { "Normal" },
-                        fontWeight = if (seleccionado) FontWeight.Bold
-                        else FontWeight.Normal,
-                        color = CafeGarza
-                    )
-                    Text(
-                        pesos(opcion.precioCentavos) +
-                            if (opcion.unidad == Unidad.KG) " /kg" else " /pieza",
+                        "Total: " + pesos(
+                            (cantidad * elegido.precioCentavos)
+                                .roundToLong()
+                        ),
                         fontWeight = FontWeight.Bold,
                         color = VerdeOscuro
                     )
                 }
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error!!, color = RojoError)
+                }
             }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                when {
+                    cantidad == null || cantidad <= 0 ->
+                        error = "Pon una cantidad mayor que 0"
+                    esPieza && cantidad % 1.0 != 0.0 ->
+                        error = "Las piezas van en números enteros"
+                    else -> onConfirmar(elegido, cantidad)
+                }
+            }) { Text("Agregar al ticket") }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancelar) { Text("Cancelar") }
         }
-        Spacer(Modifier.height(8.dp))
-        Text("Cantidad", color = VerdeOscuro, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(6.dp))
-        CampoCantidadConTeclado(texto, esPieza, rapidas) { texto = it }
-        if (cantidad != null && cantidad > 0) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Total: " + pesos((cantidad * elegido.precioCentavos).roundToLong()),
-                fontWeight = FontWeight.Bold,
-                color = VerdeOscuro
-            )
-        }
-        if (error != null) {
-            Spacer(Modifier.height(8.dp))
-            Text(error!!, color = RojoError)
-        }
-    }
+    )
 }
 
 // Buscador para agregar un favorito: cualquier producto activo
