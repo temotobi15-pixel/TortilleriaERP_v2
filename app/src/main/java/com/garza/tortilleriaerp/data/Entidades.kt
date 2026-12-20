@@ -100,6 +100,7 @@ object Variante {
 object Unidad {
     const val KG = "KG"
     const val PIEZA = "PIEZA"
+    const val LITRO = "LITRO"
 }
 
 object EstadoTicket {
