@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CierreDia::class,
         CategoriaProducto::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -48,7 +48,8 @@ abstract class AppDatabase : RoomDatabase() {
                 ).addMigrations(
                     MIGRACION_1_2, MIGRACION_2_3,
                     MIGRACION_3_4, MIGRACION_4_5, MIGRACION_5_6,
-                    MIGRACION_6_7, MIGRACION_7_8, MIGRACION_8_9
+                    MIGRACION_6_7, MIGRACION_7_8, MIGRACION_8_9,
+                    MIGRACION_9_10
                 )
                     .build().also { instancia = it }
             }
@@ -224,6 +225,21 @@ val MIGRACION_8_9 = object : androidx.room.migration.Migration(8, 9) {
         db.execSQL(
             "ALTER TABLE `Ticket` ADD COLUMN " +
                 "`cambioCentavos` INTEGER NOT NULL DEFAULT 0"
+        )
+    }
+}
+
+// Migración 9 -> 10 (tiempos de venta): solo agrega columnas
+// con default 0. No toca datos existentes.
+val MIGRACION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `Ticket` ADD COLUMN " +
+                "`duracionVentaSeg` INTEGER NOT NULL DEFAULT 0"
+        )
+        db.execSQL(
+            "ALTER TABLE `Ticket` ADD COLUMN " +
+                "`duracionCobroSeg` INTEGER NOT NULL DEFAULT 0"
         )
     }
 }

@@ -688,6 +688,8 @@ private suspend fun subirVentas(
                 put("monto_devuelto_centavos", t.montoDevueltoCentavos)
                 put("recibido_centavos", t.recibidoCentavos)
                 put("cambio_centavos", t.cambioCentavos)
+                put("duracion_venta_seg", t.duracionVentaSeg)
+                put("duracion_cobro_seg", t.duracionCobroSeg)
                 put("actualizado_en", iso(actualizado))
             })
             Triple(t, uuid, origen) to actualizado
@@ -701,6 +703,8 @@ private suspend fun subirVentas(
             for (i in 0 until cuerpo.length()) {
                 cuerpo.getJSONObject(i).remove("recibido_centavos")
                 cuerpo.getJSONObject(i).remove("cambio_centavos")
+                cuerpo.getJSONObject(i).remove("duracion_venta_seg")
+                cuerpo.getJSONObject(i).remove("duracion_cobro_seg")
             }
             subirLote(url, llave, "ticket", cuerpo)
         }

@@ -29,7 +29,11 @@ data class TicketBorrador(
     val descuentoCentavos: Long = 0,
     val descuentoMotivo: String = "",
     // Abonos ya recibidos si el ticket viene de POR_COBRAR.
-    val montoAbonadoCentavos: Long = 0
+    val montoAbonadoCentavos: Long = 0,
+    // Medicion de tiempos: cuando se agrego el primer
+    // producto y cuando se entro a Cobrar (0 = aun no).
+    val inicioVentaEn: Long = 0,
+    val inicioCobroEn: Long = 0
 ) {
     val subtotalCentavos: Long get() = lineas.sumOf { it.subtotalCentavos }
 
@@ -116,7 +120,23 @@ suspend fun guardarTicket(
             recibidoCentavos = if (esCobrado) recibidoCentavos
                 else existente?.recibidoCentavos ?: 0,
             cambioCentavos = if (esCobrado) cambioCentavos
-                else existente?.cambioCentavos ?: 0
+                else existente?.cambioCentavos ?: 0,
+            // Solo se mide la venta directa (ticket nuevo que
+            // se cobra de una vez). Guardados/reabiertos no:
+            // su tiempo incluye la espera del cliente. Tope
+            // 30 min: mas que eso fue olvido, no lentitud.
+            duracionVentaSeg = if (esCobrado && existente == null &&
+                borrador.inicioVentaEn > 0
+            ) {
+                ((ahora - borrador.inicioVentaEn) / 1000).toInt()
+                    .takeIf { it in 1..1800 } ?: 0
+            } else existente?.duracionVentaSeg ?: 0,
+            duracionCobroSeg = if (esCobrado && existente == null &&
+                borrador.inicioCobroEn > 0
+            ) {
+                ((ahora - borrador.inicioCobroEn) / 1000).toInt()
+                    .takeIf { it in 1..1800 } ?: 0
+            } else existente?.duracionCobroSeg ?: 0
         )
         val ticketId = if (existente == null) {
             db.ticketDao().insertar(ticket)

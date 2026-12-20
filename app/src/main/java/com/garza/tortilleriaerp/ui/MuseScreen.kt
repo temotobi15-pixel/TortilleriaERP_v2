@@ -56,6 +56,8 @@ fun MuseScreen(
         .collectAsState(initial = emptyList())
     val lineas by db.ticketDetalleDao().desdeDia(desdeDia)
         .collectAsState(initial = emptyList())
+    val usuarios by db.usuarioDao().todos()
+        .collectAsState(initial = emptyList())
 
     val hoy = formatoDia.format(Calendar.getInstance().time)
     val ayerCal = Calendar.getInstance().apply {
@@ -163,6 +165,59 @@ fun MuseScreen(
         kotlin.math.ceil(it / 5.0).toInt()
     }
 
+
+    // Tiempos de venta por cajero (v10): solo ventas directas
+    // medidas. Promedio y mediana en segundos; las mas lentas
+    // con hora y productos para ver donde se atora.
+    val nombreCajero = usuarios.associate { it.id to it.nombre }
+    fun mediana(valores: List<Int>): Int {
+        if (valores.isEmpty()) return 0
+        val ordenados = valores.sorted()
+        return ordenados[ordenados.size / 2]
+    }
+    fun textoSeg(seg: Int): String =
+        if (seg < 60) "$seg s" else "${seg / 60} min ${seg % 60} s"
+    val medidos = tickets.filter { it.duracionVentaSeg > 0 }
+    val tiemposPorCajero = medidos
+        .groupBy { it.cobradoPorId ?: it.creadoPorId }
+        .map { (id, ts) ->
+            Triple(
+                nombreCajero[id] ?: "Cajero $id",
+                ts.map { it.duracionVentaSeg }.average(),
+                mediana(ts.map { it.duracionVentaSeg })
+            ) to ts.size
+        }.sortedByDescending { it.first.second }
+    val promedioGeneral = if (medidos.isNotEmpty())
+        medidos.map { it.duracionVentaSeg }.average() else null
+    val promedioCobro = medidos.filter { it.duracionCobroSeg > 0 }
+        .map { it.duracionCobroSeg }
+        .takeIf { it.isNotEmpty() }?.average()
+    val masLentas = medidos.sortedByDescending { it.duracionVentaSeg }
+        .take(3)
+    val formatoHora = SimpleDateFormat("HH:mm", Locale.US)
+    fun productosDe(ticketId: Long): String =
+        lineas.filter { it.ticketId == ticketId }
+            .joinToString(", ") { it.nombreProducto }
+            .ifBlank { "sin líneas" }
+    val recomendacionTiempo = when {
+        promedioGeneral == null ->
+            "Todavía no tengo ventas medidas; desde esta versión " +
+                "empiezo a contar cuánto tarda cada venta y aquí " +
+                "verás dónde se atora el cajero."
+        promedioGeneral > 180 ->
+            "Ojo: la venta promedio pasa de 3 minutos. Vale la " +
+                "pena revisar Lo más frecuente (que lo de diario " +
+                "esté a un toque) y el teclado de cantidad; ahí " +
+                "suele esconderse el tiempo perdido."
+        promedioCobro != null && promedioCobro > promedioGeneral * 0.5 ->
+            "La mitad del tiempo se va en la pantalla Cobrar. " +
+                "Revisemos juntos si los montos rápidos y el " +
+                "cambio están quedando claros para el cajero."
+        else ->
+            "El ritmo va sano 💜 Si un día el promedio sube, " +
+                "aquí lo notamos y buscamos qué optimizar."
+    }
+
     // Mejor dia de los ultimos 70.
     val mejorDia = ventasPorDia.maxByOrNull { it.value }
 
@@ -257,6 +312,71 @@ fun MuseScreen(
                     detalle = mejorDia?.key ?: "",
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = SuperficieGarza
+                ),
+                elevation = CardDefaults.cardElevation(2.dp)
+            ) {
+                Column(Modifier.padding(18.dp)) {
+                    Text(
+                        "⏱️ Tiempos de venta por cajero",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VerdeOscuro
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    if (tiemposPorCajero.isEmpty()) {
+                        Text(
+                            recomendacionTiempo,
+                            fontSize = 16.sp, color = CafeGarza
+                        )
+                    } else {
+                        tiemposPorCajero.forEach { (datos, n) ->
+                            Text(
+                                "• ${datos.first}: promedio " +
+                                    textoSeg(datos.second.roundToLong().toInt()) +
+                                    " · típica " + textoSeg(datos.third) +
+                                    " ($n ventas medidas)",
+                                fontSize = 16.sp, color = CafeGarza
+                            )
+                        }
+                        if (promedioCobro != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "En pantalla Cobrar: promedio " +
+                                    textoSeg(
+                                        promedioCobro.roundToLong().toInt()
+                                    ) + " por venta.",
+                                fontSize = 15.sp, color = CafeGarza
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Las más lentas:",
+                            fontWeight = FontWeight.Bold,
+                            color = VerdeOscuro
+                        )
+                        masLentas.forEach { t ->
+                            Text(
+                                "• " + formatoHora.format(
+                                    java.util.Date(t.fechaHoraCreacion)
+                                ) + " · " + textoSeg(t.duracionVentaSeg) +
+                                    " · " + productosDe(t.id),
+                                fontSize = 15.sp, color = CafeGarza
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            recomendacionTiempo,
+                            fontSize = 16.sp, color = CafeGarza
+                        )
+                    }
+                }
             }
 
             Card(

@@ -246,7 +246,16 @@ data class Ticket(
     @androidx.room.ColumnInfo(defaultValue = "0")
     val recibidoCentavos: Long = 0,
     @androidx.room.ColumnInfo(defaultValue = "0")
-    val cambioCentavos: Long = 0
+    val cambioCentavos: Long = 0,
+    // Tiempos de venta (v10): segundos desde que se agrego el
+    // primer producto hasta confirmar el cobro, y de esos,
+    // cuantos en la pantalla Cobrar. 0 = no medido (ticket
+    // anterior, guardado o reabierto). Sirve para detectar
+    // donde se atora el cajero y optimizar.
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val duracionVentaSeg: Int = 0,
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val duracionCobroSeg: Int = 0
 )
 
 // Saldo pendiente de un POR_COBRAR (total menos abonos).

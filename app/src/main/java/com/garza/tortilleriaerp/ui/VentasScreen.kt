@@ -269,9 +269,12 @@ fun VentasScreen(
 
     fun cobrar() {
         if (!validar(exigirCliente = false)) return
-        val listo = if (borrador.cliente.isBlank())
-            borrador.copy(cliente = "Público en general")
-        else borrador
+        val conTiempo = borrador.copy(
+            inicioCobroEn = System.currentTimeMillis()
+        )
+        val listo = if (conTiempo.cliente.isBlank())
+            conTiempo.copy(cliente = "Público en general")
+        else conTiempo
         onBorradorChange(listo)
         onCobrar(listo)
     }
@@ -574,6 +577,9 @@ fun VentasScreen(
             onConfirmar = { cantidad ->
                 onBorradorChange(
                     borrador.copy(
+                        inicioVentaEn = if (borrador.lineas.isEmpty())
+                            System.currentTimeMillis()
+                        else borrador.inicioVentaEn,
                         lineas = borrador.lineas + LineaBorrador(
                             productoId = producto.id,
                             nombre = producto.nombre,
@@ -598,6 +604,9 @@ fun VentasScreen(
             onConfirmar = { producto, cantidad ->
                 onBorradorChange(
                     borrador.copy(
+                        inicioVentaEn = if (borrador.lineas.isEmpty())
+                            System.currentTimeMillis()
+                        else borrador.inicioVentaEn,
                         lineas = borrador.lineas + LineaBorrador(
                             productoId = producto.id,
                             // Nombre + variante: el vendedor y el
