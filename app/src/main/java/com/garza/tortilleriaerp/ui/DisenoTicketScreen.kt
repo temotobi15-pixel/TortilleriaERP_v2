@@ -455,7 +455,7 @@ fun DisenoTicketScreen(
                             textoEjemplo(c),
                             fontFamily = FontFamily.Monospace,
                             fontSize = if (c.anchoTicket == 58) 13.sp else 11.sp,
-                            color = Color.Black,
+                            color = CafeGarza,
                             modifier = Modifier.padding(14.dp)
                         )
                     }

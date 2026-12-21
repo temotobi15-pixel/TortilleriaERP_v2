@@ -8,6 +8,7 @@ import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.Configuracion
 import com.garza.tortilleriaerp.data.saldoCentavos
 import com.garza.tortilleriaerp.data.textoFormaPago
+import com.garza.tortilleriaerp.data.PagoTicket
 import com.garza.tortilleriaerp.data.Ticket
 import com.garza.tortilleriaerp.data.TicketDetalle
 import java.util.UUID
@@ -29,7 +30,8 @@ object TicketTexto {
         config: Configuracion,
         ticket: Ticket,
         detalles: List<TicketDetalle>,
-        vendedor: String
+        vendedor: String,
+        pagos: List<PagoTicket> = emptyList()
     ): String {
         val ancho = if (config.anchoTicket == 58) 32 else 48
         val sb = StringBuilder()
@@ -109,12 +111,33 @@ object TicketTexto {
         } else {
             fila("Total", pesos(ticket.totalCentavos))
         }
-        fila("Forma de pago", textoFormaPago(ticket.formaPago))
+        // Desglose por metodo (pagos divididos/abonos):
+        // una fila por forma con su suma, en vez de solo
+        // "Mixto". Sin pagos cargados, como antes.
+        if (pagos.isNotEmpty()) {
+            pagos.groupBy { it.formaPago }
+                .entries
+                .sortedBy { it.key }
+                .forEach { (forma, pagosForma) ->
+                    fila(
+                        textoFormaPago(forma),
+                        pesos(pagosForma.sumOf {
+                            it.montoCentavos
+                        })
+                    )
+                }
+        } else {
+            fila("Forma de pago", textoFormaPago(ticket.formaPago))
+        }
         if (ticket.recibidoCentavos > 0) {
             fila("Pagaron con", pesos(ticket.recibidoCentavos))
             fila("Cambio", pesos(ticket.cambioCentavos))
         }
-        if (ticket.montoAbonadoCentavos > 0) {
+        // Abonado solo si aun queda saldo (si ya se liquido
+        // seria el total repetido).
+        if (ticket.montoAbonadoCentavos > 0 &&
+            ticket.saldoCentavos() > 0
+        ) {
             fila("Abonado", pesos(ticket.montoAbonadoCentavos))
         }
         if (ticket.saldoCentavos() > 0) {
@@ -255,7 +278,10 @@ suspend fun imprimirTicket(
     val vendedor = ticket.cobradoPorId?.let { id ->
         db.usuarioDao().porId(id)?.nombre ?: ""
     } ?: ""
-    val texto = TicketTexto.generar(config, ticket, detalles, vendedor)
+    val pagos = db.pagoTicketDao().deTicket(folio)
+    val texto = TicketTexto.generar(
+        config, ticket, detalles, vendedor, pagos
+    )
     return withContext(Dispatchers.IO) {
         ImpresoraBluetooth.imprimir(config.impresoraMac, texto) == null
     }
@@ -343,8 +369,8 @@ suspend fun imprimirAbono(
     val config = db.configuracionDao().obtener() ?: return false
     if (config.impresoraMac.isBlank()) return false
     val ticket = db.ticketDao().porId(folio) ?: return false
-    val pago = db.pagoTicketDao().deTicket(folio).lastOrNull()
-        ?: return false
+    val pagos = db.pagoTicketDao().deTicket(folio)
+    val pago = pagos.lastOrNull() ?: return false
     val ancho = if (config.anchoTicket == 58) 32 else 48
     fun fila(izquierda: String, derecha: String): String {
         val espacio = ancho - izquierda.length - derecha.length
@@ -367,6 +393,15 @@ suspend fun imprimirAbono(
         append(fila("Abono", pesos(pago.montoCentavos)))
         append(fila("Forma de pago", textoFormaPago(pago.formaPago)))
         append(fila("Total del ticket", pesos(ticket.totalCentavos)))
+        // Acumulado por metodo, no solo el ultimo pago.
+        pagos.groupBy { it.formaPago }
+            .entries.sortedBy { it.key }
+            .forEach { (forma, pagosForma) ->
+                append(fila(
+                    "Abonado " + textoFormaPago(forma),
+                    pesos(pagosForma.sumOf { it.montoCentavos })
+                ))
+            }
         append(fila("Abonado", pesos(ticket.montoAbonadoCentavos)))
         append(fila("SALDO POR COBRAR", pesos(ticket.saldoCentavos())))
         append("-".repeat(ancho)).append("\n")

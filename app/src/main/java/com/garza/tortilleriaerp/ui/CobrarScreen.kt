@@ -3,6 +3,8 @@ package com.garza.tortilleriaerp.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -44,6 +46,7 @@ import com.garza.tortilleriaerp.data.FormaPago
 import com.garza.tortilleriaerp.data.TicketBorrador
 import com.garza.tortilleriaerp.data.Unidad
 import com.garza.tortilleriaerp.data.Usuario
+import com.garza.tortilleriaerp.data.PagoEntrada
 import com.garza.tortilleriaerp.data.guardarTicket
 import com.garza.tortilleriaerp.util.cantidadTexto
 import com.garza.tortilleriaerp.util.pesos
@@ -70,6 +73,13 @@ import kotlinx.coroutines.launch
  * visibles sin desplazar. En vertical se compacta igual y
  * solo desplaza si el teléfono es muy bajo.
  */
+// Una fila del cobro dividido: forma + monto tecleado.
+// La ultima fila no se teclea: es el resto automatico.
+private data class FilaPagoDividido(
+    val formaPago: String,
+    val texto: String = ""
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CobrarScreen(
@@ -85,6 +95,19 @@ fun CobrarScreen(
     val alcance = rememberCoroutineScope()
     var formaPago by remember { mutableStateOf(FormaPago.EFECTIVO) }
     var recibidoTexto by remember { mutableStateOf("") }
+    // Cobro dividido (compilacion 6): solo al tocar
+    // "Dividir" cambia la columna derecha; el cobro de un
+    // solo metodo queda identico a antes.
+    var dividido by remember { mutableStateOf(false) }
+    var filasDividido by remember {
+        mutableStateOf(
+            listOf(
+                FilaPagoDividido(FormaPago.EFECTIVO),
+                FilaPagoDividido(FormaPago.TARJETA)
+            )
+        )
+    }
+    var errorCobro by remember { mutableStateOf<String?>(null) }
     var procesando by remember { mutableStateOf(false) }
     var folioParaImprimir by remember { mutableStateOf<Long?>(null) }
     var folioSinImpresora by remember { mutableStateOf<Long?>(null) }
@@ -114,8 +137,36 @@ fun CobrarScreen(
     val recibido = textoAPesosCentavos(recibidoTexto)
     val esEfectivo = formaPago == FormaPago.EFECTIVO
     val cambio = if (esEfectivo && recibido != null) recibido - total else null
-    val puedeConfirmar = !procesando && !diaCerrado && !faltaPesar &&
-        (!esEfectivo || (recibido != null && recibido >= total))
+    // Sobra lo ya abonado (lo por pesar peso menos): no
+    // confirmar en silencio.
+    val sobraCentavos = (borradorEfectivo.montoAbonadoCentavos -
+        borradorEfectivo.totalCentavos).coerceAtLeast(0)
+    // Montos del dividido: filas tecleadas + resto final.
+    val montosTecleados = filasDividido.dropLast(1).map {
+        textoAPesosCentavos(it.texto)
+    }
+    val restoDividido = total -
+        montosTecleados.sumOf { it ?: 0L }
+    val montosDividido: List<Long?> =
+        montosTecleados + restoDividido
+    val parteEfectivoDividido = filasDividido
+        .zip(montosDividido)
+        .filter { it.first.formaPago == FormaPago.EFECTIVO }
+        .sumOf { it.second ?: 0L }
+    val cambioDividido = if (parteEfectivoDividido > 0 &&
+        recibido != null
+    ) recibido - parteEfectivoDividido else null
+    val divididoValido = montosTecleados.all {
+        it != null && it > 0
+    } && restoDividido > 0 &&
+        (parteEfectivoDividido == 0L ||
+            (recibido != null &&
+                recibido >= parteEfectivoDividido))
+    val puedeConfirmar = !procesando && !diaCerrado &&
+        !faltaPesar && sobraCentavos == 0L &&
+        if (dividido) divididoValido
+        else (!esEfectivo ||
+            (recibido != null && recibido >= total))
 
     // Cobro expres (compilacion 5): botones de billetes
     // comunes que se SUMAN al tocarlos (200 + 200 = 400),
@@ -124,16 +175,43 @@ fun CobrarScreen(
     fun confirmar() {
         if (!puedeConfirmar) return
         procesando = true
+        errorCobro = null
         alcance.launch {
-            val folio = guardarTicket(
-                db, borradorEfectivo, EstadoTicket.COBRADO, formaPago,
-                usuario.id,
-                recibidoCentavos = if (esEfectivo)
-                    recibido ?: total else 0,
-                cambioCentavos = if (esEfectivo)
-                    (cambio ?: 0).coerceAtLeast(0) else 0
-            )
+            val folio = if (dividido) {
+                guardarTicket(
+                    db, borradorEfectivo, EstadoTicket.COBRADO,
+                    null, usuario.id,
+                    // Recibido/cambio: solo parte efectivo.
+                    recibidoCentavos =
+                        if (parteEfectivoDividido > 0)
+                            recibido ?: parteEfectivoDividido
+                        else 0,
+                    cambioCentavos =
+                        (cambioDividido ?: 0).coerceAtLeast(0),
+                    pagos = filasDividido.zip(montosDividido)
+                        .map { (fila, monto) ->
+                            PagoEntrada(
+                                fila.formaPago, monto ?: 0L
+                            )
+                        }
+                )
+            } else {
+                guardarTicket(
+                    db, borradorEfectivo, EstadoTicket.COBRADO,
+                    formaPago, usuario.id,
+                    recibidoCentavos = if (esEfectivo)
+                        recibido ?: total else 0,
+                    cambioCentavos = if (esEfectivo)
+                        (cambio ?: 0).coerceAtLeast(0) else 0
+                )
+            }
             procesando = false
+            if (folio <= 0) {
+                errorCobro = "No se pudo cobrar: revisa los " +
+                    "montos (la suma debe ser el saldo) o lo " +
+                    "ya abonado. No se registro ningun pago."
+                return@launch
+            }
             // Siempre preguntar antes de imprimir si hay una
             // impresora guardada en Diseño del ticket. Sin
             // impresora, aviso breve y la venta sigue normal.
@@ -187,6 +265,16 @@ fun CobrarScreen(
                         procesando = procesando,
                         puedeConfirmar = puedeConfirmar,
                         faltaPesar = faltaPesar,
+                        dividido = dividido,
+                        onDividido = { dividido = it },
+                        filasDividido = filasDividido,
+                        onFilasDividido = { filasDividido = it },
+                        montosDividido = montosDividido,
+                        parteEfectivoDividido =
+                            parteEfectivoDividido,
+                        cambioDividido = cambioDividido,
+                        sobraCentavos = sobraCentavos,
+                        errorCobro = errorCobro,
                         onConfirmar = { confirmar() },
                         onVolver = onVolver,
                         conAlturaFija = true,
@@ -226,6 +314,16 @@ fun CobrarScreen(
                         procesando = procesando,
                         puedeConfirmar = puedeConfirmar,
                         faltaPesar = faltaPesar,
+                        dividido = dividido,
+                        onDividido = { dividido = it },
+                        filasDividido = filasDividido,
+                        onFilasDividido = { filasDividido = it },
+                        montosDividido = montosDividido,
+                        parteEfectivoDividido =
+                            parteEfectivoDividido,
+                        cambioDividido = cambioDividido,
+                        sobraCentavos = sobraCentavos,
+                        errorCobro = errorCobro,
                         onConfirmar = { confirmar() },
                         onVolver = onVolver,
                         conAlturaFija = false,
@@ -426,7 +524,7 @@ private fun ResumenCobro(borrador: TicketBorrador) {
 
 // Columna derecha: método, efectivo, montos rápidos, cambio
 // y botones. Todo visible sin desplazar en horizontal.
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ControlesCobro(
     formaPago: String,
@@ -441,32 +539,238 @@ private fun ControlesCobro(
     procesando: Boolean,
     puedeConfirmar: Boolean,
     faltaPesar: Boolean = false,
+    dividido: Boolean = false,
+    onDividido: (Boolean) -> Unit = {},
+    filasDividido: List<FilaPagoDividido> = emptyList(),
+    onFilasDividido: (List<FilaPagoDividido>) -> Unit = {},
+    montosDividido: List<Long?> = emptyList(),
+    parteEfectivoDividido: Long = 0,
+    cambioDividido: Long? = null,
+    sobraCentavos: Long = 0,
+    errorCobro: String? = null,
     onConfirmar: () -> Unit,
     onVolver: () -> Unit,
     conAlturaFija: Boolean,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             FilterChip(
-                selected = formaPago == FormaPago.EFECTIVO,
-                onClick = { onFormaPago(FormaPago.EFECTIVO) },
+                selected = !dividido &&
+                    formaPago == FormaPago.EFECTIVO,
+                onClick = {
+                    onDividido(false)
+                    onFormaPago(FormaPago.EFECTIVO)
+                },
                 label = { Text("Efectivo", fontSize = 16.sp) }
             )
             FilterChip(
-                selected = formaPago == FormaPago.TARJETA,
-                onClick = { onFormaPago(FormaPago.TARJETA) },
+                selected = !dividido &&
+                    formaPago == FormaPago.TARJETA,
+                onClick = {
+                    onDividido(false)
+                    onFormaPago(FormaPago.TARJETA)
+                },
                 label = { Text("Tarjeta", fontSize = 16.sp) }
             )
             FilterChip(
-                selected = formaPago == FormaPago.TRANSFERENCIA,
-                onClick = { onFormaPago(FormaPago.TRANSFERENCIA) },
+                selected = !dividido &&
+                    formaPago == FormaPago.TRANSFERENCIA,
+                onClick = {
+                    onDividido(false)
+                    onFormaPago(FormaPago.TRANSFERENCIA)
+                },
                 label = { Text("Transferencia", fontSize = 16.sp) }
+            )
+            FilterChip(
+                selected = dividido,
+                onClick = { onDividido(true) },
+                label = { Text("Dividir", fontSize = 16.sp) }
             )
         }
         Spacer(Modifier.height(10.dp))
 
-        if (esEfectivo) {
+        if (sobraCentavos > 0) {
+            Text(
+                "⚠ Sobra ${pesos(sobraCentavos)} ya abonado: " +
+                    "lo abonado pasa del total. Revisa el " +
+                    "ticket antes de cobrar.",
+                color = RojoError,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+        if (errorCobro != null) {
+            Text(
+                errorCobro, color = RojoError,
+                fontWeight = FontWeight.Bold, fontSize = 15.sp
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+
+        if (dividido) {
+            // Filas de pago con desplazamiento propio:
+            // Confirmar/Volver quedan fijos abajo.
+            Column(
+                modifier = (if (conAlturaFija)
+                    Modifier.weight(1f) else Modifier)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    "Divide el saldo en 2 o mas pagos. La " +
+                        "ultima fila es el resto automatico.",
+                    color = CafeClaro, fontSize = 14.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                filasDividido.forEachIndexed { indice, fila ->
+                    val esResto =
+                        indice == filasDividido.lastIndex
+                    FlowRow(
+                        horizontalArrangement =
+                            Arrangement.spacedBy(6.dp),
+                        verticalArrangement =
+                            Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(
+                            FormaPago.EFECTIVO to "Efectivo",
+                            FormaPago.TARJETA to "Tarjeta",
+                            FormaPago.TRANSFERENCIA to "Transf."
+                        ).forEach { (forma, etiqueta) ->
+                            FilterChip(
+                                selected = fila.formaPago == forma,
+                                onClick = {
+                                    onFilasDividido(
+                                        filasDividido.mapIndexed {
+                                                i, f ->
+                                            if (i == indice)
+                                                f.copy(formaPago = forma)
+                                            else f
+                                        }
+                                    )
+                                },
+                                label = { Text(etiqueta) }
+                            )
+                        }
+                        if (filasDividido.size > 2) {
+                            TextButton(onClick = {
+                                onFilasDividido(
+                                    filasDividido.filterIndexed {
+                                            i, _ -> i != indice
+                                    }
+                                )
+                            }) {
+                                Text("Quitar", color = RojoError)
+                            }
+                        }
+                    }
+                    if (esResto) {
+                        val resto = montosDividido
+                            .getOrNull(indice) ?: 0L
+                        Text(
+                            if (resto > 0)
+                                "Resto: ${pesos(resto)}"
+                            else "Resto: ${pesos(resto)} " +
+                                "(revisa los montos)",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (resto > 0) VerdeOscuro
+                                else RojoError
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = fila.texto,
+                            onValueChange = { texto ->
+                                onFilasDividido(
+                                    filasDividido.mapIndexed {
+                                            i, f ->
+                                        if (i == indice)
+                                            f.copy(texto = texto)
+                                        else f
+                                    }
+                                )
+                            },
+                            label = { Text("Monto ($)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                if (filasDividido.size < 4) {
+                    OutlinedButton(
+                        onClick = {
+                            // Nuevo pago antes del resto.
+                            onFilasDividido(
+                                filasDividido.dropLast(1) +
+                                    FilaPagoDividido(
+                                        FormaPago.TRANSFERENCIA
+                                    ) +
+                                    filasDividido.last()
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("+ Otro pago") }
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (parteEfectivoDividido > 0) {
+                    OutlinedTextField(
+                        value = recibidoTexto,
+                        onValueChange = onRecibido,
+                        label = {
+                            Text(
+                                "Pagó con (efectivo " +
+                                    pesos(parteEfectivoDividido) +
+                                    ")"
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    when {
+                        cambioDividido == null -> Text(
+                            "Cambio: —", fontSize = 20.sp,
+                            color = CafeClaro
+                        )
+                        cambioDividido < 0 -> Text(
+                            "Faltan ${pesos(-cambioDividido)} " +
+                                "de la parte en efectivo",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = RojoError
+                        )
+                        cambioDividido == 0L -> Text(
+                            "Exacto, sin cambio",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VerdeOscuro
+                        )
+                        else -> Text(
+                            "Cambio: ${pesos(cambioDividido)}",
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VerdeOscuro
+                        )
+                    }
+                    Text(
+                        "El cambio es solo sobre la parte en " +
+                            "efectivo; tarjeta/transferencia " +
+                            "son montos exactos.",
+                        color = CafeClaro, fontSize = 13.sp
+                    )
+                }
+            }
+        } else if (esEfectivo) {
             OutlinedTextField(
                 value = recibidoTexto,
                 onValueChange = onRecibido,
@@ -592,7 +896,7 @@ private fun ControlesCobro(
             )
         }
 
-        if (conAlturaFija) Spacer(Modifier.weight(1f))
+        if (conAlturaFija && !dividido) Spacer(Modifier.weight(1f))
         else Spacer(Modifier.height(16.dp))
         BotonGrande(
             texto = when {

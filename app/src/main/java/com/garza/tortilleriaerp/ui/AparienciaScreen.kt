@@ -234,7 +234,7 @@ private fun TarjetaEstiloFrecuente(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val borde = if (elegido) SeleccionGarza else Color(0xFFD8D2CC)
+    val borde = if (elegido) SeleccionGarza else DivisorGarza
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
@@ -390,11 +390,11 @@ private fun TarjetaTema(
     elegido: Boolean,
     onClick: () -> Unit
 ) {
-    val borde = if (elegido) tema.principal else Color(0xFFD8D2CC)
+    val borde = if (elegido) tema.principal else DivisorGarza
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.White)
+            .background(SuperficieGarza)
             .border(
                 width = if (elegido) 3.dp else 1.dp,
                 color = borde,
@@ -413,7 +413,10 @@ private fun TarjetaTema(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(tema.encabezado)
+                    .background(
+                        if (tema.esOscuro) Color.Black
+                        else tema.encabezado
+                    )
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
                 Text(
@@ -441,7 +444,7 @@ private fun TarjetaTema(
                 ) {
                     Text(
                         "Cobrar",
-                        color = Color.White,
+                        color = tema.sobrePrincipal,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -482,7 +485,7 @@ private fun TarjetaTema(
                         .size(20.dp)
                         .clip(CircleShape)
                         .background(color)
-                        .border(1.dp, Color(0xFFD8D2CC), CircleShape)
+                        .border(1.dp, DivisorGarza, CircleShape)
                 )
                 Spacer(Modifier.width(6.dp))
             }

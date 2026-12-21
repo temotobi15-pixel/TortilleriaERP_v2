@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PedidoLinea::class,
         PermisoRol::class
     ],
-    version = 17,
+    version = 19,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -56,7 +56,8 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRACION_6_7, MIGRACION_7_8, MIGRACION_8_9,
                     MIGRACION_9_10, MIGRACION_10_11, MIGRACION_11_12,
                     MIGRACION_12_13, MIGRACION_13_14, MIGRACION_14_15,
-                    MIGRACION_15_16, MIGRACION_16_17
+                    MIGRACION_15_16, MIGRACION_16_17,
+                    MIGRACION_17_18, MIGRACION_18_19
                 )
                     .build().also { instancia = it }
             }
@@ -418,5 +419,49 @@ val MIGRACION_16_17 = object : androidx.room.migration.Migration(16, 17) {
                     "`pendienteSubir` INTEGER NOT NULL DEFAULT 1"
             )
         }
+    }
+}
+
+// Migracion 17 -> 18 (compilacion 6, 2026-12-21): reparto
+// de pedidos + avisos locales. Usuario gana enTurnoFecha,
+// Pedido gana asignadoUsuario/asignadoNombre y
+// Configuracion gana avisosPedidos/avisosUsuario (local).
+// Solo agrega columnas con default; no toca datos y el
+// APK se instala encima.
+val MIGRACION_17_18 = object : androidx.room.migration.Migration(17, 18) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `Usuario` ADD COLUMN " +
+                "`enTurnoFecha` TEXT NOT NULL DEFAULT ''"
+        )
+        db.execSQL(
+            "ALTER TABLE `Pedido` ADD COLUMN " +
+                "`asignadoUsuario` TEXT NOT NULL DEFAULT ''"
+        )
+        db.execSQL(
+            "ALTER TABLE `Pedido` ADD COLUMN " +
+                "`asignadoNombre` TEXT NOT NULL DEFAULT ''"
+        )
+        db.execSQL(
+            "ALTER TABLE `Configuracion` ADD COLUMN " +
+                "`avisosPedidos` INTEGER NOT NULL DEFAULT 0"
+        )
+        db.execSQL(
+            "ALTER TABLE `Configuracion` ADD COLUMN " +
+                "`avisosUsuario` TEXT NOT NULL DEFAULT ''"
+        )
+    }
+}
+
+// Migracion 18 -> 19 (compilacion 7): errorSync local en Pedido
+// para mostrar en su tarjeta por que no subio (ej. fecha
+// invalida). Solo agrega una columna con default; ningun dato
+// se toca y el pedido atorado se conserva tal cual.
+val MIGRACION_18_19 = object : androidx.room.migration.Migration(18, 19) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `Pedido` ADD COLUMN " +
+                "`errorSync` TEXT NOT NULL DEFAULT ''"
+        )
     }
 }

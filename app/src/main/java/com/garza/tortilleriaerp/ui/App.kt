@@ -21,6 +21,7 @@ import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.Seccion
 import com.garza.tortilleriaerp.data.TicketBorrador
 import com.garza.tortilleriaerp.data.Usuario
+import com.garza.tortilleriaerp.data.NotificacionesPedidos
 import com.garza.tortilleriaerp.data.iniciarVigilanciaRed
 import com.garza.tortilleriaerp.data.programarSincronizacionAutomatica
 import com.garza.tortilleriaerp.data.sembrarSiHaceFalta
@@ -66,6 +67,9 @@ fun GarzaApp(db: AppDatabase) {
         // login) y en cuanto vuelva internet. Sin red no
         // pasa nada: se entra con la copia local.
         iniciarVigilanciaRed(contexto, db)
+        // Avisos locales de pedidos en este aparato.
+        NotificacionesPedidos.iniciar(contexto)
+        NotificacionesPedidos.reprogramar(db)
         programarSincronizacionAutomatica(db)
     }
     // Si en otro aparato cambian el rol o desactivan al
@@ -257,7 +261,12 @@ fun GarzaApp(db: AppDatabase) {
             PedidosScreen(
                 db = db,
                 usuario = usuario,
-                onVolver = { pantalla = Pantalla.INICIO }
+                onVolver = { pantalla = Pantalla.INICIO },
+                onImprimirAbono = { folio ->
+                    alcance.launch {
+                        imprimirAbono(contexto, db, folio)
+                    }
+                }
             )
         }
         pantalla == Pantalla.ROLES && usuario.rol == Rol.ADMIN -> {

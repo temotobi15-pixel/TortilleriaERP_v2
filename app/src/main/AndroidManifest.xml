@@ -32,6 +32,17 @@
     <uses-permission
         android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Avisos locales de pedidos proximos (compilacion 6):
+         notificacion 15 min antes / vencido en el celular
+         del despachador, alarma local y reprogramar tras
+         reinicio o actualizacion. Sin push todavia. -->
+    <uses-permission
+        android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
 
     <application
         android:allowBackup="true"
@@ -63,5 +74,20 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Alarma de un pedido proximo (15 min antes). -->
+        <receiver
+            android:name="com.garza.tortilleriaerp.data.AvisoPedidoReceiver"
+            android:exported="false" />
+
+        <!-- Tras reinicio/actualizacion, reprogramar avisos. -->
+        <receiver
+            android:name="com.garza.tortilleriaerp.data.ArranqueAvisosReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

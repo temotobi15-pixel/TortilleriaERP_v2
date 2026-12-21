@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,12 +37,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.EstadoPedido
+import com.garza.tortilleriaerp.data.EstadoTicket
 import com.garza.tortilleriaerp.data.Pedido
+import com.garza.tortilleriaerp.data.cambiarEstadoPedido
+import com.garza.tortilleriaerp.data.saldoCentavos
+import com.garza.tortilleriaerp.util.horaAmPm
+import com.garza.tortilleriaerp.util.pesos
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /*
  * Semaforo de pedidos (compilacion 2, ajuste compilacion
@@ -57,8 +64,11 @@ import kotlinx.coroutines.delay
  */
 @Composable
 fun SemaforoPedidos(db: AppDatabase) {
+    val alcance = rememberCoroutineScope()
     val ayer = LocalDate.now().minusDays(1).toString()
     val pedidos by db.pedidoDao().visibles(ayer)
+        .collectAsState(initial = emptyList())
+    val ticketsPedidos by db.ticketDao().dePedidos()
         .collectAsState(initial = emptyList())
     var ahora by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) {
@@ -175,7 +185,7 @@ fun SemaforoPedidos(db: AppDatabase) {
                                     .padding(vertical = 6.dp)
                             ) {
                                 Text(
-                                    "${pedido.horaRecogida} · " +
+                                    "${horaAmPm(pedido.horaRecogida)} · " +
                                         pedido.cliente +
                                         if (pedido.estado ==
                                             EstadoPedido.LISTO
@@ -184,14 +194,53 @@ fun SemaforoPedidos(db: AppDatabase) {
                                     color = CafeGarza,
                                     fontSize = 17.sp
                                 )
+                                val ticket = ticketsPedidos
+                                    .firstOrNull {
+                                        it.pedidoUuid ==
+                                            pedido.uuid ||
+                                            (pedido.ticketUuid
+                                                .isNotBlank() &&
+                                                it.uuid ==
+                                                pedido.ticketUuid)
+                                    }
+                                val responsableTexto =
+                                    if (pedido.asignadoUsuario
+                                            .isBlank()
+                                    ) "Sin responsable"
+                                    else "Responsable: " +
+                                        pedido.asignadoNombre
+                                            .ifBlank {
+                                                pedido
+                                                    .asignadoUsuario
+                                            }
+                                val dineroTexto = when {
+                                    ticket == null -> ""
+                                    ticket.estado ==
+                                        EstadoTicket.COBRADO &&
+                                        ticket.saldoCentavos() ==
+                                        0L ->
+                                        " · Pagado · falta entregar"
+                                    ticket.montoAbonadoCentavos >
+                                        0 ->
+                                        " · Abonado " +
+                                            pesos(
+                                                ticket
+                                                    .montoAbonadoCentavos
+                                            ) + " · Falta " +
+                                            pesos(
+                                                ticket
+                                                    .saldoCentavos()
+                                            )
+                                    else -> ""
+                                }
                                 if (pedido.estado ==
                                     EstadoPedido.LISTO
                                 ) {
                                     Text(
                                         "En espera de entrega" +
-                                            " · Tomado por: " +
-                                            pedido.creadoPorNombre
-                                                .ifBlank { "—" },
+                                            " · " +
+                                            responsableTexto +
+                                            dineroTexto,
                                         color = VerdeOscuro,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -205,14 +254,35 @@ fun SemaforoPedidos(db: AppDatabase) {
                                             else -> "¡Ya es hora! " +
                                                 "(${-faltan} min de " +
                                                 "retraso)"
-                                        } + " · Tomado por: " +
-                                            pedido.creadoPorNombre
-                                                .ifBlank { "—" },
+                                        } + " · " +
+                                            responsableTexto +
+                                            dineroTexto,
                                         color = if (faltan < 60)
                                             RojoError else CafeClaro,
                                         fontWeight = if (faltan < 60)
                                             FontWeight.Bold
                                         else FontWeight.Normal
+                                    )
+                                    // Marcar listo sin salir
+                                    // de Ventas: misma funcion
+                                    // que Pedidos; el dialogo
+                                    // no se cierra y la lista
+                                    // se refresca sola.
+                                    // Entregado sigue solo al
+                                    // cobrar en Ventas.
+                                    BotonGrande(
+                                        texto = "Marcar listo",
+                                        onClick = {
+                                            alcance.launch {
+                                                cambiarEstadoPedido(
+                                                    db, pedido,
+                                                    EstadoPedido.LISTO
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 6.dp)
                                     )
                                 }
                             }

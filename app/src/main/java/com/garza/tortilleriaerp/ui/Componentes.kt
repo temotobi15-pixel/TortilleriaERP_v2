@@ -38,7 +38,12 @@ import androidx.compose.ui.unit.sp
 fun EncabezadoGarza(
     titulo: String,
     onVolver: (() -> Unit)? = null,
-    accionDerecha: @Composable (() -> Unit)? = null
+    accionDerecha: @Composable (() -> Unit)? = null,
+    // Detalle 21 dic (Ventas): botones a la izquierda, junto
+    // a Volver y antes del logo, para que el panel del ticket
+    // suba hasta el margen superior. Opcional: las demas
+    // pantallas no lo pasan y se ven igual que hoy.
+    accionIzquierda: @Composable (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -61,6 +66,7 @@ fun EncabezadoGarza(
                 )
             }
         }
+        if (accionIzquierda != null) accionIzquierda()
         // Logo nuevo (milpa C, desde 1989) en la parte de
         // arriba de toda la app.
         Image(
@@ -82,7 +88,11 @@ fun EncabezadoGarza(
             Text(
                 "Molino y Tortillería • $titulo",
                 color = Color(0xFFD7CCC8),
-                fontSize = 13.sp
+                fontSize = 13.sp,
+                // Una sola linea: con botones a la izquierda
+                // (Ventas) el titulo se recorta con puntos
+                // suspensivos en vez de hacer crecer la barra.
+                maxLines = 1
             )
         }
         if (accionDerecha != null) accionDerecha()
@@ -109,7 +119,8 @@ fun BotonGrande(
             // negro para que se lea.
             contentColor = if (color == VerdeGarza)
                 SobrePrincipalGarza else Color.White,
-            disabledContainerColor = Color(0xFFBDBDBD)
+            disabledContainerColor = DivisorGarza,
+            disabledContentColor = CafeClaro
         )
     ) {
         Text(texto, fontSize = 17.sp, fontWeight = FontWeight.Bold)

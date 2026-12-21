@@ -100,6 +100,22 @@ interface ProductoDao {
         nombre: String, categoria: String, variante: String, excluirId: Long
     ): Int
 
+    // Uso historico de un producto (detalle 21 dic, eliminar
+    // duplicado): solo para avisar antes de eliminar. Las
+    // lineas guardan nombre y precio propios, asi que el
+    // historial no se rompe al desactivarlo.
+    @Query(
+        "SELECT COUNT(*) FROM TicketDetalle " +
+            "WHERE productoId = :productoId"
+    )
+    suspend fun contarLineasTicket(productoId: Long): Int
+
+    @Query(
+        "SELECT COUNT(*) FROM PedidoLinea " +
+            "WHERE productoId = :productoId"
+    )
+    suspend fun contarLineasPedido(productoId: Long): Int
+
 
     // Sincronización: foto completa del catálogo (suspend).
     @Query("SELECT * FROM Producto ORDER BY categoria, nombre")
@@ -190,6 +206,12 @@ interface TicketDao {
     @Query("SELECT * FROM Ticket WHERE uuid = :uuid LIMIT 1")
     suspend fun porUuid(uuid: String): Ticket?
 
+    // Tickets enlazados a pedidos, tambien los ya COBRADO
+    // de un pedido pagado por adelantado que aun no se
+    // entrega: Pedidos muestra abonado/falta con esto.
+    @Query("SELECT * FROM Ticket WHERE pedidoUuid != ''")
+    fun dePedidos(): Flow<List<Ticket>>
+
     @Query(
         "SELECT * FROM Ticket WHERE pedidoUuid = :pedidoUuid " +
             "AND pedidoUuid != '' LIMIT 1"
@@ -274,6 +296,16 @@ data class VentaPorUsuario(
     val totalCentavos: Long
 )
 
+// Uso reciente de cada variante (compilacion 8): lineas en
+// tickets locales de los ultimos 70 dias y cantidad total,
+// para ordenar las variantes de mas pedida a menos y
+// preseleccionar la mas usada. Solo lectura, sin esquema nuevo.
+data class UsoVariante(
+    val productoId: Long,
+    val lineas: Int,
+    val cantidad: Double
+)
+
 @Dao
 interface TicketDetalleDao {
     @Query(
@@ -281,6 +313,25 @@ interface TicketDetalleDao {
             "WHERE porPesar = 1"
     )
     fun ticketIdsConPorPesar(): Flow<List<Long>>
+
+    // Devueltos (total o parcial) y eliminados no cuentan:
+    // solo COBRADO y POR_COBRAR. La cantidad por pesar no se
+    // suma (es lo pedido en otra unidad, no kg reales); su
+    // linea si cuenta como pedido de esa variante.
+    @Query(
+        "SELECT d.productoId AS productoId, " +
+            "COUNT(*) AS lineas, " +
+            "COALESCE(SUM(CASE WHEN d.porPesar = 0 " +
+            "THEN d.cantidad ELSE 0 END), 0) AS cantidad " +
+            "FROM TicketDetalle d " +
+            "INNER JOIN Ticket t ON t.id = d.ticketId " +
+            "WHERE t.fechaDia >= :desdeDia " +
+            "AND t.estado IN ('COBRADO', 'POR_COBRAR') " +
+            "GROUP BY d.productoId"
+    )
+    fun usoRecientePorProducto(
+        desdeDia: String
+    ): Flow<List<UsoVariante>>
 
     @Insert
     suspend fun insertarTodas(lineas: List<TicketDetalle>)
@@ -654,6 +705,7 @@ interface PedidoDao {
     // Marca subido solo si nadie lo edito mientras subia.
     @Query(
         "UPDATE Pedido SET pendienteSubir = 0, uuid = :uuid, " +
+            "errorSync = '', " +
             "origenTablet = :origen, actualizadoEn = :actualizadoEnNuevo " +
             "WHERE id = :id AND actualizadoEn = :actualizadoEnAnterior"
     )
@@ -667,6 +719,13 @@ interface PedidoDao {
             "WHERE id = :id"
     )
     suspend fun fijarUuid(id: Long, uuid: String, origen: String)
+
+    // Error de subida de un solo pedido: queda pendiente y
+    // visible en su tarjeta; no bloquea a ningun otro.
+    @Query(
+        "UPDATE Pedido SET errorSync = :error WHERE id = :id"
+    )
+    suspend fun marcarErrorSync(id: Long, error: String)
 
     @Query(
         "UPDATE PedidoLinea SET pendienteSubir = 0, uuid = :uuid, " +

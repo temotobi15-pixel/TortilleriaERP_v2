@@ -196,7 +196,20 @@ val VerdeOscuro: Color get() = EstadoTema.tema.oscuro
 val CafeGarza: Color get() = EstadoTema.tema.encabezado
 val CafeClaro: Color get() = EstadoTema.tema.textoSuave
 val CremaFondo: Color get() = EstadoTema.tema.fondo
-val RojoError = Color(0xFFC62828)
+// Rojo de error legible tambien sobre negro.
+val RojoError: Color
+    get() = if (EstadoTema.tema.esOscuro) Color(0xFFFF8A80)
+        else Color(0xFFC62828)
+// Divisores/bordes suaves que siguen al tema.
+val DivisorGarza: Color
+    get() = if (EstadoTema.tema.esOscuro) Color(0xFF444444)
+        else Color(0xFFE5DDD5)
+// Fondo de seleccion suave (menu elegido, chip): tinte
+// claro en temas claros, gris oscuro en alto contraste
+// para que el texto del tema siempre se lea encima.
+val SeleccionSuaveGarza: Color
+    get() = if (EstadoTema.tema.esOscuro) Color(0xFF2A2A2A)
+        else Color(0xFFE8F5E9)
 val SuperficieGarza: Color get() = EstadoTema.tema.superficie
 val SobrePrincipalGarza: Color
     get() = EstadoTema.tema.sobrePrincipal

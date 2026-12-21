@@ -24,6 +24,7 @@ import java.net.URL
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
+import com.garza.tortilleriaerp.util.normalizarFechaPedido
 
 /*
  * SINCRONIZACIÓN FASE 1 — catálogo compartido (Supabase).
@@ -342,6 +343,9 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 } catch (e: Exception) {
                     // No atorar la sincronizacion por esto.
                 }
+                // Avisos locales: reprogramar con lo que
+                // ya se conoce, haya o no Supabase.
+                NotificacionesPedidos.reprogramar(db)
                 val config = db.configuracionDao().obtener()
                     ?: return@withContext ResultadoSync(
                         false, "Falta la configuración de la app.",
@@ -376,11 +380,24 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 // ventas y catalogo no se atoran.
                 var pedidosAlDia = 0
                 var errorPedidos: String? = null
+                // Subir y bajar van por separado: si UN pedido
+                // pendiente falla al subir (dato raro, red a
+                // medias), la bajada igual corre y esta tablet
+                // sí ve los pedidos de hoy de las demás. Antes
+                // iban en el mismo try y ese único pedido
+                // dejaba la pantalla vacía aunque hubiera
+                // internet (visto 2026-12-21, compilación 91).
                 try {
                     pedidosAlDia = subirPedidos(db, url, llave, config)
-                    pedidosAlDia += bajarPedidos(db, url, llave)
                 } catch (e: Exception) {
                     errorPedidos = e.message ?: "sin conexión"
+                }
+                try {
+                    pedidosAlDia += bajarPedidos(db, url, llave)
+                } catch (e: Exception) {
+                    if (errorPedidos == null) {
+                        errorPedidos = e.message ?: "sin conexión"
+                    }
                 }
                 // Usuarios y permisos globales: bajar primero
                 // (el cambio mas reciente gana por nombre de
@@ -480,6 +497,9 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                     // No atorar la sincronizacion por esto.
                 }
 
+                // Pedidos/tickets recien bajados: avisos
+                // al momento si me asignaron algo proximo.
+                NotificacionesPedidos.reprogramar(db)
                 if (errorCatalogo == null && errorVentas == null &&
                     errorTickets == null && errorPedidos == null
                 ) {
@@ -643,6 +663,7 @@ private suspend fun sincronizarUsuariosInterno(
             }
             put("activo", u.activo)
             put("cambiar_contrasena", u.cambiarContrasena)
+            put("en_turno_fecha", u.enTurnoFecha)
             put("actualizado_en", iso(fecha))
             put("origen_tablet", origen)
         }
@@ -670,6 +691,11 @@ private suspend fun sincronizarUsuariosInterno(
             else o.optString("codigo_qr").takeIf { it.isNotBlank() },
             activo = o.optBoolean("activo", true),
             cambiarContrasena = o.optBoolean("cambiar_contrasena", false),
+            enTurnoFecha = o.optString("en_turno_fecha")
+                .ifBlank {
+                    if (local?.pendienteSubir == true)
+                        local.enTurnoFecha else ""
+                },
             actualizadoEn = fechaRemota,
             pendienteSubir = false
         )
@@ -709,6 +735,8 @@ private suspend fun sincronizarUsuariosInterno(
                         local.activo == remoto.activo &&
                         local.cambiarContrasena ==
                         remoto.cambiarContrasena &&
+                        local.enTurnoFecha ==
+                        remoto.enTurnoFecha &&
                         local.pagoPorBolaCentavos ==
                         remoto.pagoPorBolaCentavos
                 if (mismaPersona &&
@@ -760,13 +788,35 @@ private suspend fun sincronizarUsuariosInterno(
     if (porSubir.isNotEmpty()) {
         val cuerpo = JSONArray()
         porSubir.forEach { (u, fecha) -> cuerpo.put(jsonUsuario(u, fecha)) }
-        peticion(
-            "$url/rest/v1/usuarios_app?on_conflict=usuario",
-            llave, "POST", cuerpo.toString(), upsert = true
-        )
+        var sinColumnaTurno = false
+        try {
+            peticion(
+                "$url/rest/v1/usuarios_app?on_conflict=usuario",
+                llave, "POST", cuerpo.toString(), upsert = true
+            )
+        } catch (e: Exception) {
+            // supabase-reparto.sql aun sin correr: reintentar
+            // sin en_turno_fecha para que el usuario igual
+            // suba; el turno sube solo en cuanto corra el SQL.
+            sinColumnaTurno = true
+            for (i in 0 until cuerpo.length()) {
+                cuerpo.getJSONObject(i).remove("en_turno_fecha")
+            }
+            peticion(
+                "$url/rest/v1/usuarios_app?on_conflict=usuario",
+                llave, "POST", cuerpo.toString(), upsert = true
+            )
+        }
         porSubir.forEach { (u, fecha) ->
+            // Si se quito un en-turno no vacio, queda
+            // pendiente para que suba tras correr el SQL.
+            val siguePendiente = sinColumnaTurno &&
+                u.enTurnoFecha.isNotBlank()
             db.usuarioDao().actualizar(
-                u.copy(actualizadoEn = fecha, pendienteSubir = false)
+                u.copy(
+                    actualizadoEn = fecha,
+                    pendienteSubir = siguePendiente
+                )
             )
             alDia++
         }
@@ -1502,6 +1552,7 @@ private suspend fun bajarTicketsCompartidos(
     val lineasPorTicket = mutableMapOf<String, List<JSONObject>>()
     val pagosPorTicket = mutableMapOf<String, List<JSONObject>>()
     for (lote in uuids.chunked(50)) {
+      try {
         val lista = lote.joinToString(",")
         val lineas = JSONArray(
             peticion(
@@ -1714,6 +1765,50 @@ private suspend fun bajarTicketsCompartidos(
                 )
             )
         }
+        // Recalcular lo abonado desde los pagos: si dos
+        // tablets abonaron sin red, la foto
+        // monto_abonado_centavos del ticket es del ultimo
+        // que subio y el saldo se veria mayor (cobro de
+        // mas). La suma de PagoTicket manda.
+        try {
+            val pagosLocales = db.pagoTicketDao()
+                .deTicket(ticketId)
+            if (pagosLocales.isNotEmpty()) {
+                val suma = pagosLocales
+                    .sumOf { it.montoCentavos }
+                val actual = db.ticketDao().porId(ticketId)
+                if (actual != null &&
+                    suma != actual.montoAbonadoCentavos
+                ) {
+                    val hayPorPesar = db.ticketDetalleDao()
+                        .deTicket(ticketId).any { it.porPesar }
+                    val cierra = actual.estado ==
+                        EstadoTicket.POR_COBRAR &&
+                        !hayPorPesar && actual.totalCentavos > 0 &&
+                        suma >= actual.totalCentavos
+                    db.ticketDao().actualizar(
+                        actual.copy(
+                            montoAbonadoCentavos = suma,
+                            estado = if (cierra)
+                                EstadoTicket.COBRADO
+                                else actual.estado,
+                            formaPago = if (cierra) {
+                                val formas = pagosLocales
+                                    .map { it.formaPago }.toSet()
+                                if (formas.size > 1)
+                                    FormaPago.MIXTO
+                                else formas.first()
+                            } else actual.formaPago,
+                            fechaHoraCobro = if (cierra)
+                                pagosLocales.maxOf { it.fechaHora }
+                                else actual.fechaHoraCobro
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            // No atorar la bajada por el recalculo.
+        }
         alDia++
     }
     return alDia
@@ -1742,7 +1837,38 @@ private suspend fun subirPedidos(
     // con indicador visible. Antes subian en lote: un solo
     // error dejaba TODOS los pedidos nuevos sin llegar a la
     // nube, y la TV nunca los veia.
-    for (pedido in db.pedidoDao().pendientesSubir()) {
+    for (pedidoCrudo in db.pedidoDao().pendientesSubir()) {
+        // Fecha canonica antes de subir. Si se puede corregir
+        // sin adivinar se corrige aqui mismo y sube; si no
+        // (ej. "2026-24-20": no se sabe el mes) este pedido
+        // queda pendiente con el error en su tarjeta y los
+        // demas suben y bajan igual. Nunca se pierde ni se
+        // mueve de dia a ciegas.
+        val fechaCanonica = normalizarFechaPedido(
+            pedidoCrudo.fechaRecogida
+        )
+        if (fechaCanonica == null) {
+            db.pedidoDao().marcarErrorSync(
+                pedidoCrudo.id,
+                "Fecha inválida \"" + pedidoCrudo.fechaRecogida +
+                    "\": toca Editar pedido y elige la fecha " +
+                    "en el calendario. No se ha perdido."
+            )
+            if (primerError == null) primerError = Exception(
+                "1 pedido con fecha inválida (" +
+                    pedidoCrudo.cliente + "): corrígela en " +
+                    "Pedidos > Próximos. Los demás sí " +
+                    "sincronizaron."
+            )
+            continue
+        }
+        val pedido = if (fechaCanonica != pedidoCrudo.fechaRecogida) {
+            val corregido = pedidoCrudo.copy(
+                fechaRecogida = fechaCanonica, errorSync = ""
+            )
+            db.pedidoDao().actualizar(corregido)
+            corregido
+        } else pedidoCrudo
         try {
             val uuid = pedido.uuid.ifBlank {
                 UUID.randomUUID().toString()
@@ -1754,7 +1880,7 @@ private suspend fun subirPedidos(
                 put("uuid", uuid)
                 put("cliente", pedido.cliente)
                 put("telefono", pedido.telefono)
-                put("fecha_recogida", pedido.fechaRecogida)
+                put("fecha_recogida", fechaCanonica)
                 put("hora_recogida", pedido.horaRecogida)
                 put("estado", pedido.estado)
                 put("total_centavos", pedido.totalCentavos)
@@ -1767,21 +1893,42 @@ private suspend fun subirPedidos(
                 put("origen_tablet", origen)
                 put("actualizado_en", iso(actualizado))
                 put("ticket_uuid", pedido.ticketUuid)
+                put("asignado_usuario", pedido.asignadoUsuario)
+                put("asignado_nombre", pedido.asignadoNombre)
             })
+            var quitoAsignado = false
             try {
                 subirLote(url, llave, "pedido", cuerpo)
             } catch (e: Exception) {
-                // SQL de enlace aun sin correr: reintentar sin
-                // ticket_uuid para que el pedido igual suba.
+                // SQL de enlace/reparto aun sin correr:
+                // reintentar sin esas columnas para que el
+                // pedido igual suba.
                 cuerpo.getJSONObject(0).remove("ticket_uuid")
+                cuerpo.getJSONObject(0).remove("asignado_usuario")
+                cuerpo.getJSONObject(0).remove("asignado_nombre")
                 subirLote(url, llave, "pedido", cuerpo)
+                quitoAsignado =
+                    pedido.asignadoUsuario.isNotBlank()
             }
-            db.pedidoDao().marcarSubido(
-                pedido.id, uuid, origen, actualizado,
-                pedido.actualizadoEn
-            )
+            if (quitoAsignado) {
+                // La asignacion aun no sube: fijar uuid/
+                // origen pero dejar pendiente para que
+                // suba sola en cuanto corran el SQL (el
+                // aviso "sin subir" ya lo hace visible).
+                db.pedidoDao().fijarUuid(pedido.id, uuid, origen)
+            } else {
+                db.pedidoDao().marcarSubido(
+                    pedido.id, uuid, origen, actualizado,
+                    pedido.actualizadoEn
+                )
+            }
             subidos++
         } catch (e: Exception) {
+            db.pedidoDao().marcarErrorSync(
+                pedido.id,
+                "No subió: " + (e.message ?: "sin conexión")
+                    .take(180)
+            )
             if (primerError == null) primerError = e
         }
     }
@@ -1792,6 +1939,9 @@ private suspend fun subirPedidos(
     for (linea in db.pedidoDao().lineasPendientesSubir()) {
         try {
             val padre = db.pedidoDao().porId(linea.pedidoId) ?: continue
+            if (normalizarFechaPedido(padre.fechaRecogida) == null) {
+                continue
+            }
             var pedidoUuid = padre.uuid
             if (pedidoUuid.isBlank()) {
                 // El pedido no subio todavia: su linea espera
@@ -1882,10 +2032,27 @@ private suspend fun reconciliarPedidosConTickets(db: AppDatabase) {
             ?: pedido.uuid.takeIf { it.isNotBlank() }
                 ?.let { db.ticketDao().porPedidoUuid(it) }
             ?: continue
-        if (ticket.estado == EstadoTicket.COBRADO) {
+        if (ticket.estado == EstadoTicket.COBRADO &&
+            pedido.puedeEntregarseSolo(
+                java.time.LocalDate.now().toString()
+            )
+        ) {
             db.pedidoDao().actualizar(
                 pedido.copy(
                     estado = EstadoPedido.ENTREGADO,
+                    ticketUuid = ticket.uuid,
+                    actualizadoEn = ahora,
+                    pendienteSubir = true
+                )
+            )
+        } else if (pedido.ticketUuid.isBlank() &&
+            ticket.uuid.isNotBlank()
+        ) {
+            // Cobrado por adelantado (recogida futura y
+            // aun no Listo): sigue activo como "Pagado ·
+            // falta entregar", solo se cierra el enlace.
+            db.pedidoDao().actualizar(
+                pedido.copy(
                     ticketUuid = ticket.uuid,
                     actualizadoEn = ahora,
                     pendienteSubir = true
@@ -1968,10 +2135,14 @@ private suspend fun bajarPedidos(
             }.add(o)
         }
         lineasPorPedido.putAll(agrupadas)
+      } catch (e: Exception) {
+        // Sin lineas de este lote: los pedidos igual bajan.
+      }
     }
 
     var alDia = 0
     for (i in 0 until remotos.length()) {
+      try {
         val o = remotos.getJSONObject(i)
         val uuid = o.optString("uuid")
         if (uuid.isBlank()) continue
@@ -2000,7 +2171,17 @@ private suspend fun bajarPedidos(
             pendienteSubir = false,
             origenTablet = o.optString("origen_tablet"),
             ticketUuid = o.optString("ticket_uuid")
-                .ifBlank { existente?.ticketUuid ?: "" }
+                .ifBlank { existente?.ticketUuid ?: "" },
+            asignadoUsuario = o.optString("asignado_usuario")
+                .ifBlank {
+                    if (existente?.pendienteSubir == true)
+                        existente.asignadoUsuario else ""
+                },
+            asignadoNombre = o.optString("asignado_nombre")
+                .ifBlank {
+                    if (existente?.pendienteSubir == true)
+                        existente.asignadoNombre else ""
+                }
         )
         val pedidoId = if (existente == null) {
             db.pedidoDao().insertar(pedido)
@@ -2046,6 +2227,9 @@ private suspend fun bajarPedidos(
             }
         }
         alDia++
+      } catch (e: Exception) {
+        // Un registro remoto raro no esconde los demas.
+      }
     }
     return alDia
 }

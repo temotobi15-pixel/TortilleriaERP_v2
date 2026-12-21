@@ -5,6 +5,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.time.LocalDate
 import kotlin.math.roundToLong
 
 // $214.29 — el dinero siempre viaja en centavos enteros.
@@ -41,11 +42,30 @@ fun hoyFechaDia(): String =
 fun fechaDiaDe(millis: Long): String =
     SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(millis))
 
+// Horas SIEMPRE en 12h con AM/PM para quien las lee
+// (despachadores se confunden con 24h, 21 dic). Solo
+// presentacion: los datos guardados no cambian.
 fun horaTexto(millis: Long): String =
-    SimpleDateFormat("HH:mm", Locale.US).format(Date(millis))
+    SimpleDateFormat("h:mm a", Locale.US).format(Date(millis))
 
 fun fechaHoraTexto(millis: Long): String =
-    SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).format(Date(millis))
+    SimpleDateFormat("dd/MM/yyyy h:mm a", Locale.US).format(Date(millis))
+
+// "13:30" (24h, como se guarda horaRecogida) -> "1:30 PM".
+// Si el texto no parsea, se devuelve tal cual.
+fun horaAmPm(hora24: String): String {
+    val partes = hora24.trim().split(":")
+    val hora = partes.getOrNull(0)?.toIntOrNull() ?: return hora24
+    val minuto = partes.getOrNull(1)?.toIntOrNull() ?: 0
+    if (hora !in 0..23 || minuto !in 0..59) return hora24
+    val sufijo = if (hora < 12) "AM" else "PM"
+    val hora12 = when {
+        hora == 0 -> 12
+        hora > 12 -> hora - 12
+        else -> hora
+    }
+    return String.format(Locale.US, "%d:%02d %s", hora12, minuto, sufijo)
+}
 
 // Rango [inicio, fin] en milisegundos de un día "yyyy-MM-dd".
 fun rangoDelDia(fechaDia: String): Pair<Long, Long> {
@@ -62,3 +82,37 @@ fun rangoDelDia(fechaDia: String): Pair<Long, Long> {
     val hasta = calendario.timeInMillis - 1
     return desde to hasta
 }
+
+// Fecha de pedido canonica "yyyy-MM-dd" o null si no se puede
+// saber sin adivinar. Acepta la ya canonica, "yyyy-dd-MM" solo
+// cuando el intercambio es inequivoco (dia > 12 y mes <= 12) y
+// "dd/MM/yyyy"/"dd-MM-yyyy". "2026-24-20" da null a proposito:
+// 24 y 20 no dicen cual es el mes, y adivinar moveria el pedido
+// a otro dia. Ese pedido queda visible para corregirlo a mano.
+fun normalizarFechaPedido(texto: String): String? {
+    val limpio = texto.trim()
+    fun valida(anio: Int, mes: Int, dia: Int): String? = try {
+        LocalDate.of(anio, mes, dia).toString()
+    } catch (e: Exception) {
+        null
+    }
+    val iso = Regex("^(\d{4})-(\d{1,2})-(\d{1,2})$")
+        .matchEntire(limpio)
+    if (iso != null) {
+        val (anio, a, b) = iso.destructured
+        val anioN = anio.toInt(); val aN = a.toInt(); val bN = b.toInt()
+        valida(anioN, aN, bN)?.let { return it }
+        if (aN > 12 && bN in 1..12) return valida(anioN, bN, aN)
+        return null
+    }
+    val latina = Regex("^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$")
+        .matchEntire(limpio)
+    if (latina != null) {
+        val (dia, mes, anio) = latina.destructured
+        return valida(anio.toInt(), mes.toInt(), dia.toInt())
+    }
+    return null
+}
+
+fun esFechaPedidoValida(texto: String): Boolean =
+    normalizarFechaPedido(texto) == texto.trim()

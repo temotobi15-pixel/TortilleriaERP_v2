@@ -45,9 +45,11 @@ import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.Seguridad
+import com.garza.tortilleriaerp.data.marcarEnTurno
 import com.garza.tortilleriaerp.data.programarSubidaUsuarios
 import com.garza.tortilleriaerp.data.sincronizarUsuarios
 import com.garza.tortilleriaerp.data.Usuario
+import com.garza.tortilleriaerp.util.hoyFechaDia
 import com.garza.tortilleriaerp.util.pesos
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
 import kotlinx.coroutines.flow.first
@@ -89,6 +91,7 @@ fun UsuariosScreen(
 ) {
     val usuarios by db.usuarioDao().todos()
         .collectAsState(initial = emptyList())
+    val alcance = rememberCoroutineScope()
     var editando by remember { mutableStateOf<Usuario?>(null) }
     var creandoNuevo by remember { mutableStateOf(false) }
     // Al abrir, traer usuarios creados en otros aparatos.
@@ -121,14 +124,16 @@ fun UsuariosScreen(
                                     .size(48.dp)
                                     .background(
                                         if (usuario.activo) VerdeGarza
-                                        else CafeClaro,
+                                        else DivisorGarza,
                                         CircleShape
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     usuario.nombre.take(1).uppercase(),
-                                    color = Color.White,
+                                    color = if (usuario.activo)
+                                        SobrePrincipalGarza
+                                        else CafeGarza,
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -158,16 +163,45 @@ fun UsuariosScreen(
                                     color = CafeClaro
                                 )
                             }
+                            if (usuario.activo &&
+                                (usuario.rol == Rol.MOSTRADOR ||
+                                    usuario.rol == Rol.REPARTIDOR)
+                            ) {
+                                Column(
+                                    horizontalAlignment =
+                                        Alignment.CenterHorizontally
+                                ) {
+                                    Switch(
+                                        checked = usuario
+                                            .enTurnoFecha ==
+                                            hoyFechaDia(),
+                                        onCheckedChange = { enTurno ->
+                                            alcance.launch {
+                                                marcarEnTurno(
+                                                    db, usuario,
+                                                    enTurno
+                                                )
+                                            }
+                                        }
+                                    )
+                                    Text(
+                                        "En turno hoy",
+                                        fontSize = 11.sp,
+                                        color = CafeClaro
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                            }
                             Text("Editar", color = VerdeOscuro)
                         }
-                        HorizontalDivider(color = Color(0xFFEEEEEE))
+                        HorizontalDivider(color = DivisorGarza)
                     }
                 }
             }
             FloatingActionButton(
                 onClick = { creandoNuevo = true },
                 containerColor = VerdeGarza,
-                contentColor = Color.White,
+                contentColor = SobrePrincipalGarza,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(16.dp)
@@ -277,7 +311,10 @@ private fun FormularioUsuario(
                     // Global: este cambio es el mas reciente
                     // y sube solo a los demas aparatos.
                     actualizadoEn = System.currentTimeMillis(),
-                    pendienteSubir = true
+                    pendienteSubir = true,
+                    // Editar no borra el en-turno de hoy.
+                    enTurnoFecha =
+                        usuarioInicial?.enTurnoFecha ?: ""
                 )
                 if (usuarioInicial == null) {
                     db.usuarioDao().insertar(guardado)

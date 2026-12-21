@@ -208,7 +208,12 @@ data class Usuario(
     @androidx.room.ColumnInfo(defaultValue = "0")
     val actualizadoEn: Long = 0,
     @androidx.room.ColumnInfo(defaultValue = "1")
-    val pendienteSubir: Boolean = true
+    val pendienteSubir: Boolean = true,
+    // En turno (v18): "yyyy-MM-dd" del dia en que se marco
+    // en turno; en turno hoy = igual a hoy. Se apaga solo
+    // al dia siguiente. Viaja con la sync de usuarios.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val enTurnoFecha: String = ""
 )
 
 @Entity(
@@ -580,7 +585,15 @@ data class Configuracion(
     // guardar un pedido. El Admin lo ajusta en Apariencia
     // (por tablet, como el estilo de frecuentes).
     @androidx.room.ColumnInfo(defaultValue = "20")
-    val capacidadPedidosKgHora: Double = 20.0
+    val capacidadPedidosKgHora: Double = 20.0,
+    // Avisos de pedidos en ESTE aparato (v18, local, no
+    // sincroniza): interruptor + de quien es el celular
+    // (usuario global en minusculas). En tablets
+    // compartidas queda apagado: ya tienen semaforo.
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val avisosPedidos: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val avisosUsuario: String = ""
 )
 
 @Entity(
@@ -671,7 +684,20 @@ data class Pedido(
     // POR_COBRAR que se ve en Ventas; "" = aun sin ticket
     // (pedidos anteriores a v14, se enlaza al editarlos).
     @androidx.room.ColumnInfo(defaultValue = "''")
-    val ticketUuid: String = ""
+    val ticketUuid: String = "",
+    // Responsable/despachador asignado (v18): identidad =
+    // usuario global en minusculas + foto del nombre para
+    // mostrar (mismo patron que creadoPorNombre).
+    // "" = sin responsable.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val asignadoUsuario: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val asignadoNombre: String = "",
+    // Ultimo error al subir ESTE pedido (v19), solo local:
+    // nunca viaja a Supabase. "" = sin error. Se muestra en
+    // su tarjeta para corregirlo sin esconder los demas.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val errorSync: String = ""
 )
 
 @Entity(
@@ -726,3 +752,56 @@ data class PermisoRol(
     @androidx.room.ColumnInfo(defaultValue = "1")
     val pendienteSubir: Boolean = true
 )
+
+// ---------- Ayudas de pedidos (v18, compartidas) ----------
+
+// Kilos estimados de una linea de pedido (misma estimacion
+// de la tarjeta de capacidad): kg directo; por pesar en
+// piezas de producto por kg = 0.1 kg c/u; por pesar en
+// litros de producto por kg = 1 kg; piezas/litros normales
+// no cuentan como kilos de tortillera.
+fun kgEstimadosPedido(
+    cantidad: Double,
+    unidad: String,
+    porPesar: Boolean,
+    unidadVenta: String
+): Double = when {
+    unidad == Unidad.KG -> cantidad
+    porPesar && unidad == Unidad.PIEZA &&
+        unidadVenta == Unidad.KG -> cantidad * 0.1
+    porPesar && unidad == Unidad.LITRO &&
+        unidadVenta == Unidad.KG -> cantidad
+    else -> 0.0
+}
+
+fun PedidoLinea.kgEstimados(): Double = kgEstimadosPedido(
+    cantidad, unidad, porPesar, unidadVenta
+)
+
+// Minutos hasta la recogida (negativo = vencido).
+fun Pedido.minutosParaRecogida(
+    ahora: java.time.LocalDateTime =
+        java.time.LocalDateTime.now()
+): Long {
+    val fecha = try {
+        java.time.LocalDate.parse(fechaRecogida)
+    } catch (e: Exception) {
+        ahora.toLocalDate()
+    }
+    val partes = horaRecogida.split(":")
+    val hora = java.time.LocalTime.of(
+        (partes.getOrNull(0)?.toIntOrNull() ?: 12).coerceIn(0, 23),
+        (partes.getOrNull(1)?.toIntOrNull() ?: 0).coerceIn(0, 59)
+    )
+    return java.time.temporal.ChronoUnit.MINUTES.between(
+        ahora, java.time.LocalDateTime.of(fecha, hora)
+    )
+}
+
+// Liquidar por adelantado NO es entregar: el pedido solo
+// pasa a Entregado solo (al cobrar/abonar el saldo) si ya
+// esta Listo o su recogida es hoy/vencida. Si liquida
+// antes, sigue Pendiente/Listo como "Pagado · falta
+// entregar" y se marca entregado a mano (saldo 0).
+fun Pedido.puedeEntregarseSolo(hoy: String): Boolean =
+    estado == EstadoPedido.LISTO || fechaRecogida <= hoy

@@ -1,5 +1,10 @@
 package com.garza.tortilleriaerp.ui
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -46,12 +52,25 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.EstadoPedido
+import com.garza.tortilleriaerp.data.EstadoTicket
+import com.garza.tortilleriaerp.data.FormaPago
+import com.garza.tortilleriaerp.data.NotificacionesPedidos
+import com.garza.tortilleriaerp.data.Rol
+import com.garza.tortilleriaerp.data.Ticket
+import com.garza.tortilleriaerp.data.asignarResponsable
+import com.garza.tortilleriaerp.data.calcularReparto
+import com.garza.tortilleriaerp.data.despachadoresEnTurno
+import com.garza.tortilleriaerp.data.marcarEnTurno
+import com.garza.tortilleriaerp.data.repartirPedidos
+import com.garza.tortilleriaerp.data.saldoCentavos
 import com.garza.tortilleriaerp.data.LineaPedidoEntrada
 import com.garza.tortilleriaerp.data.Pedido
 import com.garza.tortilleriaerp.data.PedidoLinea
@@ -61,8 +80,11 @@ import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.cambiarEstadoPedido
 import com.garza.tortilleriaerp.data.guardarPedidoConTicket
 import com.garza.tortilleriaerp.data.sincronizarCatalogo
+import com.garza.tortilleriaerp.util.horaAmPm
+import com.garza.tortilleriaerp.util.normalizarFechaPedido
 import com.garza.tortilleriaerp.util.hoyFechaDia
 import com.garza.tortilleriaerp.util.pesos
+import com.garza.tortilleriaerp.util.textoAPesosCentavos
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -81,16 +103,41 @@ import kotlinx.coroutines.launch
  */
 private enum class VistaPedidos { HOY, MANANA, PROXIMOS, ENTREGADOS }
 
+private enum class FiltroPedidos { TODOS, MIS, SIN_RESPONSABLE }
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
+fun PedidosScreen(
+    db: AppDatabase,
+    usuario: Usuario,
+    onVolver: () -> Unit,
+    onImprimirAbono: ((folio: Long) -> Unit)? = null
+) {
     val alcance = rememberCoroutineScope()
+    val contexto = LocalContext.current
     val hoy = hoyFechaDia()
     val manana = LocalDate.parse(hoy).plusDays(1).toString()
     val ayer = LocalDate.parse(hoy).minusDays(1).toString()
     var vista by remember { mutableStateOf(VistaPedidos.HOY) }
     var creando by remember { mutableStateOf(false) }
     var editando by remember { mutableStateOf<Pedido?>(null) }
+    var mensaje by remember { mutableStateOf<String?>(null) }
+    var mostrarPreviaReparto by remember { mutableStateOf(false) }
+    var folioAbonoImprimir by remember {
+        mutableStateOf<Long?>(null)
+    }
+    // En celular de despachador arranca en Mis pedidos;
+    // en tablet, en Todos.
+    val esCelular =
+        LocalConfiguration.current.smallestScreenWidthDp < 600
+    var filtro by remember {
+        mutableStateOf(
+            if (esCelular &&
+                (usuario.rol == Rol.MOSTRADOR ||
+                    usuario.rol == Rol.REPARTIDOR)
+            ) FiltroPedidos.MIS else FiltroPedidos.TODOS
+        )
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -110,6 +157,29 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
     val limiteKgHora =
         (configuracion?.capacidadPedidosKgHora ?: 20.0)
             .takeIf { it > 0 } ?: 20.0
+    // Ticket enlazado de cada pedido (abonado/falta,
+    // pagado por adelantado): tambien los ya cobrados.
+    val ticketsPedidos by db.ticketDao().dePedidos()
+        .collectAsState(initial = emptyList())
+    val ticketPorPedidoUuid = ticketsPedidos
+        .filter { it.pedidoUuid.isNotBlank() }
+        .associateBy { it.pedidoUuid }
+    val ticketPorUuid = ticketsPedidos
+        .filter { it.uuid.isNotBlank() }
+        .associateBy { it.uuid }
+    fun ticketDe(pedido: Pedido): Ticket? =
+        ticketPorPedidoUuid[pedido.uuid]
+            ?: ticketPorUuid[pedido.ticketUuid]
+    val usuarios by db.usuarioDao().todos()
+        .collectAsState(initial = emptyList())
+    val yoFresco = usuarios.firstOrNull { it.id == usuario.id }
+        ?: usuario
+    val elegibles = despachadoresEnTurno(usuarios, hoy)
+    val sinResponsableHoy = pedidos.count {
+        it.estado == EstadoPedido.PENDIENTE &&
+            it.fechaRecogida <= hoy &&
+            it.asignadoUsuario.isBlank()
+    }
 
     fun activo(p: Pedido) = p.estado == EstadoPedido.PENDIENTE ||
         p.estado == EstadoPedido.LISTO
@@ -133,6 +203,18 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                 .thenByDescending { it.horaRecogida }
         )
     }
+    val visiblesFiltrados = when (filtro) {
+        FiltroPedidos.TODOS -> visibles
+        FiltroPedidos.MIS -> visibles.filter {
+            it.asignadoUsuario.equals(
+                usuario.usuario, ignoreCase = true
+            )
+        }
+        FiltroPedidos.SIN_RESPONSABLE -> visibles.filter {
+            it.asignadoUsuario.isBlank() &&
+                it.estado == EstadoPedido.PENDIENTE
+        }
+    }
     val sinSubir = pedidos.count { it.pendienteSubir }
     // Resumen para producir del dia en vista (hoy/manana).
     val fechaResumen = when (vista) {
@@ -150,6 +232,61 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
         .groupBy { it.nombreProducto to it.unidad }
         .mapValues { (_, ls) -> ls.sumOf { it.cantidad } }
         .entries.sortedByDescending { it.value }
+
+    fun guardarAvisos(encendido: Boolean) {
+        alcance.launch {
+            val config = db.configuracionDao().obtener()
+            if (config == null) {
+                db.configuracionDao().insertar(
+                    com.garza.tortilleriaerp.data.Configuracion(
+                        avisosPedidos = encendido,
+                        avisosUsuario = if (encendido)
+                            usuario.usuario.lowercase() else ""
+                    )
+                )
+            } else {
+                db.configuracionDao().actualizar(
+                    config.copy(
+                        avisosPedidos = encendido,
+                        avisosUsuario = if (encendido)
+                            usuario.usuario.lowercase()
+                        else config.avisosUsuario
+                    )
+                )
+            }
+            NotificacionesPedidos.iniciar(contexto)
+            NotificacionesPedidos.reprogramar(db)
+        }
+    }
+    val permisoAvisos = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { concedido ->
+        if (concedido) {
+            guardarAvisos(true)
+        } else {
+            mensaje = "Sin permiso de notificaciones no " +
+                "puedo avisar en este celular. El semáforo " +
+                "sigue funcionando con la app abierta."
+        }
+    }
+
+    fun cambiarEstadoConAviso(pedido: Pedido, estado: String) {
+        alcance.launch {
+            val hecho = cambiarEstadoPedido(db, pedido, estado)
+            mensaje = if (hecho) null else when (estado) {
+                EstadoPedido.CANCELADO ->
+                    "No se puede cancelar ${pedido.cliente}: " +
+                        "ya tiene abonos. El dinero quedaría " +
+                        "en el limbo; cóbralo o devuelve el " +
+                        "abono primero."
+                EstadoPedido.ENTREGADO ->
+                    "Solo se marca entregado a mano con " +
+                        "saldo $0 y ya pesado. Con saldo se " +
+                        "entrega al cobrar en Ventas."
+                else -> "No se pudo cambiar el estado."
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         EncabezadoGarza(
@@ -187,6 +324,219 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                         texto = "+ Nuevo pedido",
                         onClick = { creando = true },
                         modifier = Modifier.width(240.dp)
+                    )
+                }
+            }
+            item(key = "controles") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = SuperficieGarza
+                    )
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        if (usuario.rol == Rol.MOSTRADOR ||
+                            usuario.rol == Rol.REPARTIDOR
+                        ) {
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Estoy en turno hoy",
+                                    modifier = Modifier.weight(1f),
+                                    color = CafeGarza,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Switch(
+                                    checked =
+                                        yoFresco.enTurnoFecha == hoy,
+                                    onCheckedChange = { enTurno ->
+                                        alcance.launch {
+                                            marcarEnTurno(
+                                                db, yoFresco, enTurno
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Avisarme en este celular",
+                                    color = CafeGarza,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                val duenoAvisos = usuarios
+                                    .firstOrNull {
+                                        it.usuario.equals(
+                                            configuracion
+                                                ?.avisosUsuario
+                                                .orEmpty(),
+                                            ignoreCase = true
+                                        )
+                                    }
+                                Text(
+                                    if (configuracion
+                                            ?.avisosPedidos == true &&
+                                        duenoAvisos != null
+                                    ) "Avisos para: " +
+                                        duenoAvisos.nombre +
+                                        " · 15 min antes y " +
+                                        "vencidos, aunque la " +
+                                        "app esté cerrada"
+                                    else "15 min antes y " +
+                                        "vencidos, aunque la " +
+                                        "app esté cerrada. En " +
+                                        "tablets compartidas " +
+                                        "déjalo apagado.",
+                                    color = CafeClaro,
+                                    fontSize = 13.sp
+                                )
+                            }
+                            Switch(
+                                checked = configuracion
+                                    ?.avisosPedidos == true &&
+                                    configuracion?.avisosUsuario
+                                        ?.equals(
+                                            usuario.usuario,
+                                            ignoreCase = true
+                                        ) == true,
+                                onCheckedChange = { encender ->
+                                    if (!encender) {
+                                        guardarAvisos(false)
+                                    } else if (
+                                        Build.VERSION.SDK_INT >= 33
+                                    ) {
+                                        permisoAvisos.launch(
+                                            Manifest.permission
+                                                .POST_NOTIFICATIONS
+                                        )
+                                    } else {
+                                        guardarAvisos(true)
+                                    }
+                                }
+                            )
+                        }
+                        if (configuracion?.avisosPedidos == true &&
+                            !NotificacionesPedidos
+                                .puedeAlarmaExacta(contexto)
+                        ) {
+                            TextButton(onClick = {
+                                NotificacionesPedidos
+                                    .abrirAjusteAlarmaExacta(
+                                        contexto
+                                    )
+                            }) {
+                                Text(
+                                    "Para avisos puntuales " +
+                                        "permite Alarmas y " +
+                                        "recordatorios"
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        BotonGrande(
+                            texto = "Repartir · " +
+                                "$sinResponsableHoy sin " +
+                                "responsable",
+                            onClick = {
+                                mensaje = when {
+                                    sinResponsableHoy == 0 ->
+                                        "No hay pedidos de hoy " +
+                                            "sin responsable."
+                                    elegibles.isEmpty() ->
+                                        "Marca quién está en " +
+                                            "turno hoy (cada " +
+                                            "despachador en su " +
+                                            "celular, o Admin en " +
+                                            "Usuarios) y luego " +
+                                            "toca Repartir."
+                                    else -> null
+                                }
+                                if (sinResponsableHoy > 0 &&
+                                    elegibles.isNotEmpty()
+                                ) {
+                                    mostrarPreviaReparto = true
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            habilitado = sinResponsableHoy > 0
+                        )
+                        Text(
+                            "En turno hoy: " +
+                                if (elegibles.isEmpty())
+                                    "nadie marcado"
+                                else elegibles.joinToString {
+                                    it.nombre
+                                },
+                            color = CafeClaro, fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+            item(key = "filtro") {
+                FlowRow(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp),
+                    verticalArrangement =
+                        Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = filtro == FiltroPedidos.TODOS,
+                        onClick = { filtro = FiltroPedidos.TODOS },
+                        label = {
+                            Text("Todos (${visibles.size})")
+                        }
+                    )
+                    FilterChip(
+                        selected = filtro == FiltroPedidos.MIS,
+                        onClick = { filtro = FiltroPedidos.MIS },
+                        label = {
+                            Text(
+                                "Mis pedidos (" +
+                                    visibles.count {
+                                        it.asignadoUsuario.equals(
+                                            usuario.usuario,
+                                            ignoreCase = true
+                                        )
+                                    } + ")"
+                            )
+                        }
+                    )
+                    FilterChip(
+                        selected = filtro ==
+                            FiltroPedidos.SIN_RESPONSABLE,
+                        onClick = {
+                            filtro =
+                                FiltroPedidos.SIN_RESPONSABLE
+                        },
+                        label = {
+                            Text(
+                                "Sin responsable (" +
+                                    visibles.count {
+                                        it.asignadoUsuario
+                                            .isBlank() &&
+                                            it.estado ==
+                                            EstadoPedido.PENDIENTE
+                                    } + ")"
+                            )
+                        }
+                    )
+                }
+            }
+            if (mensaje != null) {
+                item(key = "mensaje") {
+                    Text(
+                        mensaje!!,
+                        color = RojoError,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
                     )
                 }
             }
@@ -239,8 +589,10 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                             FilaMonto(
                                 etiqueta = "Por cobrar de pedidos",
                                 monto = pesos(
-                                    activosResumen.sumOf {
-                                        it.totalCentavos
+                                    activosResumen.sumOf { pedido ->
+                                        ticketDe(pedido)
+                                            ?.saldoCentavos()
+                                            ?: pedido.totalCentavos
                                     }
                                 ) + if (activosResumen.any { pedido ->
                                         lineasPorPedido[pedido.id]
@@ -263,7 +615,7 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                     )
                 }
             }
-            if (visibles.isEmpty()) {
+            if (visiblesFiltrados.isEmpty()) {
                 item(key = "vacio") {
                     Text(
                         when (vista) {
@@ -285,7 +637,7 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
             if (vista == VistaPedidos.PROXIMOS ||
                 vista == VistaPedidos.ENTREGADOS
             ) {
-                visibles.groupBy { it.fechaRecogida }
+                visiblesFiltrados.groupBy { it.fechaRecogida }
                     .forEach { (fecha, delDia) ->
                         item(key = "fecha-$fecha") {
                             Text(
@@ -311,10 +663,18 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                                 pedido = pedido,
                                 lineas = lineasPorPedido[pedido.id]
                                     .orEmpty(),
+                                ticket = ticketDe(pedido),
+                                usuarios = usuarios,
+                                hoy = hoy,
                                 onEstado = { estado ->
+                                    cambiarEstadoConAviso(
+                                        pedido, estado
+                                    )
+                                },
+                                onAsignar = { responsable ->
                                     alcance.launch {
-                                        cambiarEstadoPedido(
-                                            db, pedido, estado
+                                        asignarResponsable(
+                                            db, pedido, responsable
                                         )
                                     }
                                 },
@@ -323,13 +683,21 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                         }
                     }
             } else {
-                items(visibles, key = { it.id }) { pedido ->
+                items(visiblesFiltrados, key = { it.id }) { pedido ->
                     TarjetaPedido(
                         pedido = pedido,
                         lineas = lineasPorPedido[pedido.id].orEmpty(),
+                        ticket = ticketDe(pedido),
+                        usuarios = usuarios,
+                        hoy = hoy,
                         onEstado = { estado ->
+                            cambiarEstadoConAviso(pedido, estado)
+                        },
+                        onAsignar = { responsable ->
                             alcance.launch {
-                                cambiarEstadoPedido(db, pedido, estado)
+                                asignarResponsable(
+                                    db, pedido, responsable
+                                )
                             }
                         },
                         onEditar = { editando = pedido }
@@ -353,12 +721,30 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
             lineasExistentes = lineasPorPedido,
             limiteKgHora = limiteKgHora,
             onCancelar = { creando = false },
-            onGuardar = { cliente, telefono, fecha, hora, nota, entradas ->
+            onGuardar = { cliente, telefono, fecha, hora, nota,
+                    entradas, abono, formaAbono ->
                 alcance.launch {
-                    guardarPedidoConTicket(
+                    val pedidoId = guardarPedidoConTicket(
                         db, null, cliente, telefono, fecha, hora,
-                        nota, entradas, usuario
+                        nota, entradas, usuario,
+                        abonoCentavos = abono,
+                        abonoFormaPago = formaAbono
                     )
+                    if (pedidoId <= 0) {
+                        mensaje = "No se guardó el pedido: " +
+                            "revisa el abono y el total."
+                    } else if (abono > 0 &&
+                        onImprimirAbono != null
+                    ) {
+                        val pedido = db.pedidoDao()
+                            .porId(pedidoId)
+                        val ticket = pedido?.ticketUuid
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { db.ticketDao().porUuid(it) }
+                        if (ticket != null) {
+                            folioAbonoImprimir = ticket.id
+                        }
+                    }
                 }
                 creando = false
             }
@@ -375,15 +761,150 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
             pedidosExistentes = pedidos,
             lineasExistentes = lineasPorPedido,
             limiteKgHora = limiteKgHora,
+            abonadoInicial = ticketDe(pedidoEditar)
+                ?.montoAbonadoCentavos ?: 0,
+            pagadoCompleto = ticketDe(pedidoEditar)?.estado ==
+                EstadoTicket.COBRADO,
             onCancelar = { editando = null },
-            onGuardar = { cliente, telefono, fecha, hora, nota, entradas ->
+            onGuardar = { cliente, telefono, fecha, hora, nota,
+                    entradas, abono, formaAbono ->
                 alcance.launch {
-                    guardarPedidoConTicket(
-                        db, pedidoEditar, cliente, telefono, fecha,
-                        hora, nota, entradas, usuario
+                    val pedidoId = guardarPedidoConTicket(
+                        db, pedidoEditar, cliente, telefono,
+                        fecha, hora, nota, entradas, usuario,
+                        abonoCentavos = abono,
+                        abonoFormaPago = formaAbono
                     )
+                    if (pedidoId <= 0) {
+                        mensaje = "No se guardaron los " +
+                            "cambios: el total no puede " +
+                            "quedar abajo de lo ya abonado " +
+                            "ni cambiar si ya está pagado " +
+                            "completo."
+                    } else if (abono > 0 &&
+                        onImprimirAbono != null
+                    ) {
+                        val pedido = db.pedidoDao()
+                            .porId(pedidoId)
+                        val ticket = pedido?.ticketUuid
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { db.ticketDao().porUuid(it) }
+                        if (ticket != null) {
+                            folioAbonoImprimir = ticket.id
+                        }
+                    }
                 }
                 editando = null
+            }
+        )
+    }
+
+    if (mostrarPreviaReparto) {
+        val reparto = calcularReparto(
+            pedidos, lineasPorPedido, elegibles, hoy
+        )
+        AlertDialog(
+            onDismissRequest = { mostrarPreviaReparto = false },
+            title = { Text("Repartir pedidos de hoy") },
+            text = {
+                Column {
+                    Text(
+                        "Equilibra conteo, kilos, hora de " +
+                            "recogida y urgencia: los rojos " +
+                            "no le caen todos a uno. Los que " +
+                            "ya tienen responsable no se mueven.",
+                        color = CafeClaro, fontSize = 14.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    elegibles.forEach { despachador ->
+                        val nuevos = reparto.entries
+                            .filter {
+                                it.value.usuario.equals(
+                                    despachador.usuario,
+                                    ignoreCase = true
+                                )
+                            }
+                            .mapNotNull { entrada ->
+                                pedidos.firstOrNull {
+                                    it.id == entrada.key
+                                }
+                            }
+                            .sortedBy { it.horaRecogida }
+                        val yaTenia = pedidos.count {
+                            it.estado ==
+                                EstadoPedido.PENDIENTE &&
+                                it.fechaRecogida <= hoy &&
+                                it.asignadoUsuario.equals(
+                                    despachador.usuario,
+                                    ignoreCase = true
+                                )
+                        }
+                        val kgNuevos = nuevos.sumOf { pedido ->
+                            lineasPorPedido[pedido.id].orEmpty()
+                                .sumOf { kgDeLinea(it) }
+                        }
+                        Text(
+                            "${despachador.nombre}: " +
+                                "${nuevos.size} nuevo(s) · " +
+                                formatoKg(kgNuevos) +
+                                if (nuevos.isNotEmpty())
+                                    " · " + nuevos.joinToString {
+                                        horaAmPm(it.horaRecogida)
+                                    }
+                                else "",
+                            fontWeight = FontWeight.Bold,
+                            color = CafeGarza
+                        )
+                        if (yaTenia > 0) {
+                            Text(
+                                "  ya tenía $yaTenia asignado(s)",
+                                color = CafeClaro,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                BotonGrande(
+                    texto = "Confirmar reparto",
+                    onClick = {
+                        mostrarPreviaReparto = false
+                        alcance.launch {
+                            val cuantos = repartirPedidos(db)
+                            mensaje = if (cuantos > 0)
+                                null
+                            else "No se repartió nada: " +
+                                "revisa quién está en turno."
+                        }
+                    },
+                    modifier = Modifier.width(240.dp)
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { mostrarPreviaReparto = false }
+                ) { Text("Cancelar") }
+            }
+        )
+    }
+
+    val folioAbono = folioAbonoImprimir
+    if (folioAbono != null) {
+        AlertDialog(
+            onDismissRequest = { folioAbonoImprimir = null },
+            title = { Text("Abono registrado") },
+            text = { Text("¿Imprimir recibo de abono?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    folioAbonoImprimir = null
+                    onImprimirAbono?.invoke(folioAbono)
+                }) { Text("Sí, imprimir") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { folioAbonoImprimir = null }
+                ) { Text("No") }
             }
         )
     }
@@ -408,9 +929,20 @@ private fun fechaLegible(fecha: String): String = try {
 private fun TarjetaPedido(
     pedido: Pedido,
     lineas: List<PedidoLinea>,
+    ticket: Ticket? = null,
+    usuarios: List<Usuario> = emptyList(),
+    hoy: String = hoyFechaDia(),
     onEstado: (String) -> Unit,
+    onAsignar: (Usuario?) -> Unit = {},
     onEditar: () -> Unit
 ) {
+    var mostrarSelector by remember { mutableStateOf(false) }
+    val abonado = ticket?.montoAbonadoCentavos ?: 0
+    val saldo = ticket?.saldoCentavos() ?: pedido.totalCentavos
+    val hayPorPesar = lineas.any { it.porPesar }
+    val pagadoCompleto = ticket != null &&
+        ticket.estado == EstadoTicket.COBRADO &&
+        saldo == 0L && !hayPorPesar
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -424,7 +956,7 @@ private fun TarjetaPedido(
             Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${pedido.horaRecogida} · ${pedido.cliente}",
+                    "${horaAmPm(pedido.horaRecogida)} · ${pedido.cliente}",
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
                     color = CafeGarza,
@@ -488,12 +1020,84 @@ private fun TarjetaPedido(
                     fontWeight = FontWeight.Bold
                 )
             }
+            // Error de ESTE pedido (ej. fecha invalida): visible
+            // aqui, con salida por Editar; no esconde los demas.
+            val errorVisible = pedido.errorSync.ifBlank {
+                if (normalizarFechaPedido(
+                        pedido.fechaRecogida
+                    ) == null
+                ) "Fecha inválida \"" + pedido.fechaRecogida +
+                    "\": toca Editar pedido y elige la fecha " +
+                    "en el calendario. No se ha perdido."
+                else ""
+            }
+            if (errorVisible.isNotBlank()) {
+                Text(
+                    "⚠ " + errorVisible,
+                    color = RojoError,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
             Text(
                 "Tomado por: " +
                     pedido.creadoPorNombre.ifBlank { "—" },
                 color = CafeClaro,
                 fontSize = 14.sp
             )
+            // Responsable visible; tocar (solo Pendiente)
+            // abre el selector para reasignar a mano.
+            Text(
+                if (pedido.asignadoUsuario.isBlank())
+                    "Sin responsable" +
+                        if (pedido.estado ==
+                            EstadoPedido.PENDIENTE
+                        ) " · toca para asignar" else ""
+                else "Responsable: " +
+                    pedido.asignadoNombre.ifBlank {
+                        pedido.asignadoUsuario
+                    } + if (pedido.estado ==
+                        EstadoPedido.PENDIENTE
+                    ) " · toca para cambiar" else "",
+                color = if (pedido.asignadoUsuario.isBlank() &&
+                    pedido.estado == EstadoPedido.PENDIENTE
+                ) RojoError else VerdeOscuro,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = if (pedido.estado ==
+                    EstadoPedido.PENDIENTE
+                ) Modifier.clickable { mostrarSelector = true }
+                else Modifier
+            )
+            if (abonado > 0 || pagadoCompleto) {
+                Text(
+                    when {
+                        pagadoCompleto &&
+                            pedido.estado !=
+                            EstadoPedido.ENTREGADO ->
+                            "Pagado · falta entregar"
+                        pagadoCompleto -> "Pagado completo"
+                        hayPorPesar ->
+                            "Abonado ${pesos(abonado)} · " +
+                                "Falta ${pesos(saldo)} + por pesar"
+                        else ->
+                            "Abonado ${pesos(abonado)} · " +
+                                "Falta ${pesos(saldo)}"
+                    },
+                    color = VerdeOscuro,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (abonado > 0 &&
+                pedido.estado != EstadoPedido.ENTREGADO &&
+                pedido.estado != EstadoPedido.CANCELADO
+            ) {
+                Text(
+                    "Con abonos no se puede cancelar.",
+                    color = CafeClaro, fontSize = 12.sp
+                )
+            }
             if (pedido.telefono.isNotBlank()) {
                 Text("Tel. ${pedido.telefono}", color = CafeClaro)
             }
@@ -512,10 +1116,13 @@ private fun TarjetaPedido(
                 Text("Nota: ${pedido.nota}", color = CafeClaro)
             }
             if (pedido.estado == EstadoPedido.LISTO) {
-                // Sin boton Entregado: pasa a Entregado solo al
-                // cobrar su ticket guardado en Ventas.
+                // Sin boton Entregado con saldo: pasa a
+                // Entregado solo al cobrar en Ventas. Con
+                // saldo 0 (pagado anticipado) si hay boton.
                 Text(
-                    "En espera de entrega · se entrega al " +
+                    if (pagadoCompleto)
+                        "En espera de entrega · ya pagado"
+                    else "En espera de entrega · se entrega al " +
                         "cobrar su ticket en Ventas",
                     color = VerdeOscuro,
                     fontSize = 14.sp,
@@ -526,21 +1133,35 @@ private fun TarjetaPedido(
             // Acciones segun estado (texto, esPrincipal, accion).
             val acciones: List<Triple<String, Boolean, () -> Unit>> =
                 when (pedido.estado) {
-                    EstadoPedido.PENDIENTE -> listOf(
-                        Triple("Marcar listo", true) {
-                            onEstado(EstadoPedido.LISTO)
-                        },
-                        Triple("Editar pedido", false) { onEditar() },
-                        Triple("Cancelar", false) {
-                            onEstado(EstadoPedido.CANCELADO)
-                        }
-                    )
-                    EstadoPedido.LISTO -> listOf(
-                        Triple("Editar pedido", false) { onEditar() },
-                        Triple("Cancelar", false) {
-                            onEstado(EstadoPedido.CANCELADO)
-                        }
-                    )
+                    EstadoPedido.PENDIENTE ->
+                        (if (pagadoCompleto) listOf(
+                            Triple("Marcar entregado", true) {
+                                onEstado(EstadoPedido.ENTREGADO)
+                            }
+                        ) else emptyList()) + listOf(
+                            Triple("Marcar listo", !pagadoCompleto) {
+                                onEstado(EstadoPedido.LISTO)
+                            },
+                            Triple("Editar pedido", false) {
+                                onEditar()
+                            },
+                            Triple("Cancelar", false) {
+                                onEstado(EstadoPedido.CANCELADO)
+                            }
+                        )
+                    EstadoPedido.LISTO ->
+                        (if (pagadoCompleto) listOf(
+                            Triple("Marcar entregado", true) {
+                                onEstado(EstadoPedido.ENTREGADO)
+                            }
+                        ) else emptyList()) + listOf(
+                            Triple("Editar pedido", false) {
+                                onEditar()
+                            },
+                            Triple("Cancelar", false) {
+                                onEstado(EstadoPedido.CANCELADO)
+                            }
+                        )
                     // Entregado = ya cobrado en Ventas: no se
                     // edita ni se reabre, o quedaria un pedido
                     // activo cuyo ticket ya se cobro (sin forma
@@ -615,6 +1236,84 @@ private fun TarjetaPedido(
             }
         }
     }
+    if (mostrarSelector) {
+        val enTurno = usuarios.filter {
+            it.activo && it.enTurnoFecha == hoy
+        }
+        val demas = usuarios.filter {
+            it.activo && it.enTurnoFecha != hoy
+        }
+        AlertDialog(
+            onDismissRequest = { mostrarSelector = false },
+            title = {
+                Text(
+                    "Responsable de ${pedido.cliente} " +
+                        horaAmPm(pedido.horaRecogida)
+                )
+            },
+            text = {
+                LazyColumn {
+                    if (enTurno.isNotEmpty()) {
+                        item {
+                            Text(
+                                "En turno hoy",
+                                fontWeight = FontWeight.Bold,
+                                color = VerdeOscuro
+                            )
+                        }
+                        items(enTurno, key = { it.id }) { u ->
+                            TextButton(onClick = {
+                                mostrarSelector = false
+                                onAsignar(u)
+                            }) {
+                                Text(
+                                    u.nombre + " · " +
+                                        textoRol(u.rol)
+                                )
+                            }
+                        }
+                    }
+                    if (demas.isNotEmpty()) {
+                        item {
+                            Text(
+                                "Demás activos",
+                                fontWeight = FontWeight.Bold,
+                                color = CafeClaro
+                            )
+                        }
+                        items(demas, key = { it.id }) { u ->
+                            TextButton(onClick = {
+                                mostrarSelector = false
+                                onAsignar(u)
+                            }) {
+                                Text(
+                                    u.nombre + " · " +
+                                        textoRol(u.rol)
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        TextButton(onClick = {
+                            mostrarSelector = false
+                            onAsignar(null)
+                        }) {
+                            Text(
+                                "Sin responsable",
+                                color = RojoError
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = { mostrarSelector = false }
+                ) { Text("Cancelar") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -656,11 +1355,14 @@ private fun DialogoPedido(
     pedidosExistentes: List<Pedido> = emptyList(),
     lineasExistentes: Map<Long, List<PedidoLinea>> = emptyMap(),
     limiteKgHora: Double = 20.0,
+    abonadoInicial: Long = 0,
+    pagadoCompleto: Boolean = false,
     onCancelar: () -> Unit,
     onGuardar: (
         cliente: String, telefono: String, fecha: String,
         hora: String, nota: String,
-        lineas: List<LineaPedidoEntrada>
+        lineas: List<LineaPedidoEntrada>,
+        abonoCentavos: Long, abonoFormaPago: String
     ) -> Unit
 ) {
     val hoy = hoyFechaDia()
@@ -670,6 +1372,10 @@ private fun DialogoPedido(
     var fecha by remember { mutableStateOf(fechaInicial) }
     var hora by remember { mutableStateOf(inicial?.horaRecogida ?: "12:00") }
     var nota by remember { mutableStateOf(inicial?.nota ?: "") }
+    var abonoTexto by remember { mutableStateOf("") }
+    var abonoForma by remember {
+        mutableStateOf(FormaPago.EFECTIVO)
+    }
     var buscar by remember { mutableStateOf("") }
     var cantidadTexto by remember { mutableStateOf("") }
     var mostrarCalendario by remember { mutableStateOf(false) }
@@ -1164,6 +1870,69 @@ private fun DialogoPedido(
                                 " + por pesar" else "",
                             negrita = true
                         )
+                        if (abonadoInicial > 0) {
+                            FilaMonto(
+                                etiqueta = "Ya abonado",
+                                monto = pesos(abonadoInicial)
+                            )
+                        }
+                        if (!pagadoCompleto) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "¿Dejó abono? (opcional)",
+                                fontWeight = FontWeight.Bold,
+                                color = CafeGarza
+                            )
+                            Text(
+                                "Vacío = sin abono. Si liquida " +
+                                    "todo por adelantado queda " +
+                                    "\"Pagado · falta entregar\", " +
+                                    "no se marca entregado.",
+                                color = CafeClaro, fontSize = 13.sp
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = abonoTexto,
+                                onValueChange = {
+                                    abonoTexto = it
+                                },
+                                label = { Text("Abono ($)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType =
+                                        KeyboardType.Decimal
+                                ),
+                                modifier = Modifier.width(200.dp)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    FormaPago.EFECTIVO to "Efectivo",
+                                    FormaPago.TARJETA to "Tarjeta",
+                                    FormaPago.TRANSFERENCIA to
+                                        "Transferencia"
+                                ).forEach { (forma, etiqueta) ->
+                                    FilterChip(
+                                        selected =
+                                            abonoForma == forma,
+                                        onClick = {
+                                            abonoForma = forma
+                                        },
+                                        label = { Text(etiqueta) }
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                "Pagado completo: el total ya " +
+                                    "no se puede cambiar.",
+                                color = VerdeOscuro,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                         if (fecha < hoy) {
                             Spacer(Modifier.height(6.dp))
                             Text(
@@ -1196,18 +1965,55 @@ private fun DialogoPedido(
                 texto = if (inicial == null) "Guardar pedido"
                 else "Guardar cambios",
                 onClick = {
+                    val totalBorrador = borrador.sumOf {
+                        it.subtotalCentavos
+                    }
+                    val hayPorPesarBorrador =
+                        borrador.any { it.porPesar }
+                    val saldoBorrador = totalBorrador -
+                        abonadoInicial
+                    val abono = if (abonoTexto.isBlank()) 0L
+                        else textoAPesosCentavos(abonoTexto)
                     when {
                         cliente.isBlank() ->
                             error = "Pon el nombre del cliente"
+                        normalizarFechaPedido(fecha) == null ->
+                            error = "Esa fecha no es válida: " +
+                                "tócala y elige el día en " +
+                                "el calendario"
                         seleccionado != null ->
                             error = "Toca Agregar al pedido para " +
                                 "incluir ese producto, o busca otro"
                         borrador.isEmpty() ->
                             error = "Agrega al menos un producto"
+                        pagadoCompleto && inicial != null &&
+                            totalBorrador !=
+                            inicial.totalCentavos ->
+                            error = "Ya está pagado completo: " +
+                                "el total no se puede cambiar"
+                        !hayPorPesarBorrador &&
+                            totalBorrador < abonadoInicial ->
+                            error = "El total no puede quedar " +
+                                "abajo de lo ya abonado (" +
+                                pesos(abonadoInicial) + ")"
+                        abono == null || abono < 0 ->
+                            error = "Revisa el monto del abono"
+                        abono > saldoBorrador.coerceAtLeast(0) ->
+                            error = "El abono pasa del saldo (" +
+                                pesos(
+                                    saldoBorrador.coerceAtLeast(0)
+                                ) + ")"
+                        hayPorPesarBorrador && abono > 0 &&
+                            abono >= saldoBorrador ->
+                            error = "Con productos por pesar el " +
+                                "abono no puede cerrar el " +
+                                "saldo sin pesar; deja menos " +
+                                "que " + pesos(saldoBorrador)
                         else -> onGuardar(
-                            cliente.trim(), telefono.trim(), fecha,
+                            cliente.trim(), telefono.trim(),
+                            normalizarFechaPedido(fecha) ?: fecha,
                             hora.padStart(5, '0'), nota.trim(),
-                            borrador.toList()
+                            borrador.toList(), abono, abonoForma
                         )
                     }
                 },
@@ -1256,7 +2062,7 @@ private fun DialogoPedido(
         val estadoHora = rememberTimePickerState(
             initialHour = partes.getOrNull(0)?.toIntOrNull() ?: 12,
             initialMinute = partes.getOrNull(1)?.toIntOrNull() ?: 0,
-            is24Hour = true
+            is24Hour = false
         )
         AlertDialog(
             onDismissRequest = { mostrarReloj = false },
@@ -1298,7 +2104,7 @@ private fun CampoFecha(fecha: String, onClick: () -> Unit) {
 private fun CampoHora(hora: String, onClick: () -> Unit) {
     Box(Modifier.fillMaxWidth()) {
         OutlinedTextField(
-            value = hora,
+            value = horaAmPm(hora),
             onValueChange = {},
             readOnly = true,
             label = { Text("Hora 🕐") },
@@ -1464,9 +2270,8 @@ private fun TarjetaCapacidadDia(
             porHora.forEach { (hora, kg) ->
                 val pasa = kg > limiteKgHora
                 FilaMonto(
-                    etiqueta = String.format(
-                        "%02d:00-%02d:00", hora, (hora + 1) % 24
-                    ),
+                    etiqueta = horaAmPm("$hora:00") + "–" +
+                        horaAmPm("${(hora + 1) % 24}:00"),
                     monto = formatoKg(kg) +
                         if (pasa) " ⚠ pasa el límite" else "",
                     negrita = pasa,
@@ -1540,14 +2345,14 @@ private fun AvisoCapacidadPedido(
                             lineasExistentes, excluirPedidoId
                         )
                         "Sugerencia: a las " +
-                            String.format("%02d:00", sugerencia) +
+                            horaAmPm("$sugerencia:00") +
                             " hay espacio (" +
                             formatoKg(kgSugerencia) +
                             " comprometidos). Igual puedes " +
                             "guardarlo a la hora elegida."
                     } else {
                         "Ninguna hora mas tarde hoy (hasta las " +
-                            "20:00) tiene espacio para todo " +
+                            "8:00 PM) tiene espacio para todo " +
                             "este pedido. Igual puedes " +
                             "guardarlo a la hora elegida."
                     },
@@ -1558,7 +2363,7 @@ private fun AvisoCapacidadPedido(
     } else {
         Text(
             "Capacidad " +
-                String.format("%02d:00", horaElegida) + ": " +
+                horaAmPm("$horaElegida:00") + ": " +
                 formatoKg(kgOtros) + " comprometidos + " +
                 formatoKg(kgEste) + " de este pedido = " +
                 formatoKg(kgTotal) + " (limite " +

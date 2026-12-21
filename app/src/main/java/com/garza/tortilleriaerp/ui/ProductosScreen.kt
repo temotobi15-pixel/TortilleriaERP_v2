@@ -35,6 +35,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -78,7 +83,14 @@ import kotlinx.coroutines.withContext
  * Pantalla 4 — Alta productos (ficha en 18-fichas-pantallas-pendientes.txt).
  * Lista + formulario: nombre, categoría, variante, precio, unidad
  * KG/PIEZA, foto opcional (local o por URL, ver ImagenProducto.kt),
- * activo. Nada se borra: se desactiva.
+ * activo. Nada se borra de la base: eliminar un producto (solo
+ * Admin, detalle 21 dic) lo desactiva (activo=false, fuera de
+ * frecuentes) y deja de aparecer en Ventas, buscadores y en
+ * esta lista; queda en "desactivados" por si hay que
+ * reactivarlo, y el historial conserva nombre y precio de
+ * cada linea. El activo=false ya viaja por la sincronizacion
+ * del catalogo (sube la tablet Admin, bajan las demas), sin
+ * SQL nuevo.
  *
  * Acomodo estilo Loyverse (2026-12-18): en horizontal (tablet)
  * dos paneles — menú izquierdo (Artículos / Categorías y la lista
@@ -131,15 +143,51 @@ fun ProductosScreen(
     var seccion by remember { mutableStateOf("Artículos") }
     // Categoría que filtra los artículos; null = todos.
     var categoriaFiltro by remember { mutableStateOf<String?>(null) }
+    // Detalle 21 dic: lupa para buscar un producto por nombre
+    // dentro de Articulos (respeta el filtro de categoria).
+    var buscarProducto by remember { mutableStateOf("") }
+    // Detalle 21 dic: los eliminados/desactivados no se ven en
+    // la lista; este interruptor los muestra para reactivar.
+    var verDesactivados by remember { mutableStateOf(false) }
+    val cuantosDesactivados = productos.count { !it.activo }
     val contextoProductos = LocalContext.current
     LaunchedEffect(Unit) {
         iniciarVigilanciaRed(contextoProductos, db)
     }
 
-    val productosVisibles = if (categoriaFiltro == null) productos
-    else productos.filter {
-        it.categoria.equals(categoriaFiltro, ignoreCase = true)
-    }
+    // Detalle 21 dic: orden alfabetico siempre (sin importar
+    // acentos ni mayusculas; las variantes de un mismo nombre
+    // quedan juntas y ordenadas por variante) y lupa tolerante
+    // a acentos y singular/plural, como el buscador de
+    // Pedidos. Solo presentacion/filtro: no cambia precios
+    // ni datos.
+    val productosVisibles = productos
+        .filter { verDesactivados || it.activo }
+        .filter {
+            categoriaFiltro == null ||
+                it.categoria.equals(
+                    categoriaFiltro, ignoreCase = true
+                )
+        }
+        .filter { producto ->
+            if (buscarProducto.isBlank()) true
+            else {
+                val texto = raizBusquedaProductos(
+                    producto.nombre + " " + producto.variante
+                )
+                raizBusquedaProductos(buscarProducto)
+                    .split(" ")
+                    .filter { it.isNotBlank() }
+                    .all { texto.contains(it) }
+            }
+        }
+        .sortedWith(
+            compareBy(
+                { claveAlfabeticaProductos(it.nombre) },
+                { claveAlfabeticaProductos(it.variante) },
+                { it.precioCentavos }
+            )
+        )
 
     // Lista derecha: artículos filtrados o categorías, siempre
     // desplazable ocupando todo el alto disponible, con el
@@ -172,6 +220,58 @@ fun ProductosScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                 }
+                if (seccion != "Categorías") {
+                    OutlinedTextField(
+                        value = buscarProducto,
+                        onValueChange = { buscarProducto = it },
+                        label = { Text("Buscar producto") },
+                        singleLine = true,
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription = "Buscar"
+                            )
+                        },
+                        trailingIcon = {
+                            if (buscarProducto.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        buscarProducto = ""
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription =
+                                            "Limpiar búsqueda"
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = 12.dp, vertical = 4.dp
+                            )
+                    )
+                    if (cuantosDesactivados > 0) {
+                        TextButton(
+                            onClick = {
+                                verDesactivados = !verDesactivados
+                            },
+                            modifier = Modifier.padding(
+                                horizontal = 4.dp
+                            )
+                        ) {
+                            Text(
+                                if (verDesactivados)
+                                    "Ocultar desactivados " +
+                                        "($cuantosDesactivados)"
+                                else "Ver desactivados " +
+                                    "($cuantosDesactivados)"
+                            )
+                        }
+                    }
+                }
                 if (seccion == "Categorías") {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
@@ -179,7 +279,9 @@ fun ProductosScreen(
                     ) {
                         items(categorias, key = { it.lowercase() }) { nombreCat ->
                             val cuantos = productos.count {
-                                it.categoria.equals(nombreCat, ignoreCase = true)
+                                it.activo && it.categoria.equals(
+                                    nombreCat, ignoreCase = true
+                                )
                             }
                             Row(
                                 modifier = Modifier
@@ -217,7 +319,7 @@ fun ProductosScreen(
                                 }
                                 Text("Editar", color = VerdeOscuro)
                             }
-                            HorizontalDivider(color = Color(0xFFEEEEEE))
+                            HorizontalDivider(color = DivisorGarza)
                         }
                     }
                 } else {
@@ -225,6 +327,21 @@ fun ProductosScreen(
                         Text(
                             if (productos.isEmpty())
                                 "Todavía no hay productos. Toca + para crear el primero."
+                            else if (buscarProducto.isNotBlank())
+                                "Sin resultados para «" +
+                                    buscarProducto.trim() +
+                                    "» en " +
+                                    (categoriaFiltro
+                                        ?: "todos los artículos") +
+                                    ". Revisa el nombre o toca " +
+                                    "la X para limpiar la " +
+                                    "búsqueda."
+                            else if (!verDesactivados &&
+                                cuantosDesactivados > 0
+                            )
+                                "No hay artículos activos aquí. " +
+                                    "Los eliminados/desactivados " +
+                                    "están en «Ver desactivados»."
                             else "No hay artículos en esta categoría.",
                             color = CafeClaro,
                             modifier = Modifier.padding(12.dp)
@@ -238,7 +355,7 @@ fun ProductosScreen(
                                     producto.categoria.lowercase()
                                 ] ?: ColorCategoria.GRIS
                             ) { editando = producto }
-                            HorizontalDivider(color = Color(0xFFEEEEEE))
+                            HorizontalDivider(color = DivisorGarza)
                         }
                     }
                 }
@@ -249,7 +366,7 @@ fun ProductosScreen(
                     else creandoNuevo = true
                 },
                 containerColor = VerdeGarza,
-                contentColor = Color.White,
+                contentColor = SobrePrincipalGarza,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(16.dp)
@@ -267,7 +384,7 @@ fun ProductosScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    if (elegida) Color(0xFFE8F5E9) else Color.Transparent
+                    if (elegida) SeleccionSuaveGarza else Color.Transparent
                 )
                 .clickable { seccion = nombre }
                 .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -294,11 +411,11 @@ fun ProductosScreen(
                         modifier = Modifier
                             .width(260.dp)
                             .fillMaxHeight()
-                            .background(Color(0xFFFAF3E3))
+                            .background(SuperficieGarza)
                     ) {
                         OpcionMenu("Artículos")
                         OpcionMenu("Categorías")
-                        HorizontalDivider(color = Color(0xFFE0D5C1))
+                        HorizontalDivider(color = DivisorGarza)
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "Filtrar por categoría",
@@ -316,7 +433,7 @@ fun ProductosScreen(
                                         .fillMaxWidth()
                                         .background(
                                             if (categoriaFiltro == null)
-                                                Color(0xFFE8F5E9)
+                                                SeleccionSuaveGarza
                                             else Color.Transparent
                                         )
                                         .clickable {
@@ -337,7 +454,7 @@ fun ProductosScreen(
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        "${productos.size}",
+                                        "${productos.count { it.activo }}",
                                         fontSize = 13.sp,
                                         color = CafeClaro
                                     )
@@ -359,7 +476,7 @@ fun ProductosScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(
-                                            if (elegida) Color(0xFFE8F5E9)
+                                            if (elegida) SeleccionSuaveGarza
                                             else Color.Transparent
                                         )
                                         .clickable {
@@ -425,7 +542,7 @@ fun ProductosScreen(
                         modifier = Modifier
                             .width(1.dp)
                             .fillMaxHeight()
-                            .background(Color(0xFFE0D5C1))
+                            .background(DivisorGarza)
                     )
                     PanelLista(modifier = Modifier.weight(1f).fillMaxHeight())
                 }
@@ -491,7 +608,12 @@ fun ProductosScreen(
             db = db,
             productoInicial = enEdicion,
             categorias = categorias,
-            onCerrar = { editando = null }
+            onCerrar = { editando = null },
+            esAdmin = esAdmin,
+            onEliminado = { texto ->
+                editando = null
+                mensaje = texto
+            }
         )
     }
     if (creandoCategoria) {
@@ -598,7 +720,7 @@ private fun ChipCategoria(
     Row(
         modifier = Modifier
             .background(
-                if (elegida) Color(0xFFE8F5E9) else SuperficieGarza,
+                if (elegida) SeleccionSuaveGarza else SuperficieGarza,
                 RoundedCornerShape(50)
             )
             .border(
@@ -710,7 +832,9 @@ fun DialogoCategoria(
                             if (color == nombreColor) {
                                 Text(
                                     "✓",
-                                    color = Color.White,
+                                    color = if (
+                                        nombreColor == "AMARILLO"
+                                    ) Color.Black else Color.White,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -844,7 +968,11 @@ private fun FormularioProducto(
     db: AppDatabase,
     productoInicial: Producto?,
     categorias: List<String>,
-    onCerrar: () -> Unit
+    onCerrar: () -> Unit,
+    // Eliminar (solo Admin, solo al editar un producto activo):
+    // baja logica activo=false, como eliminar categoria.
+    esAdmin: Boolean = false,
+    onEliminado: (String) -> Unit = {}
 ) {
     val contexto = LocalContext.current
     val alcance = rememberCoroutineScope()
@@ -871,6 +999,10 @@ private fun FormularioProducto(
     }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmarPrecio by remember { mutableStateOf(false) }
+    // Detalle 21 dic: eliminar producto duplicado.
+    var confirmandoEliminar by remember { mutableStateOf(false) }
+    var textoEliminar by remember { mutableStateOf("") }
+    var eliminando by remember { mutableStateOf(false) }
     var creandoCategoria by remember { mutableStateOf(false) }
     var categoriasLocales by remember { mutableStateOf(categorias) }
 
@@ -1114,6 +1246,111 @@ private fun FormularioProducto(
                     Text("Activo (se ve en Ventas)", fontSize = 16.sp)
                     Switch(checked = activo, onCheckedChange = { activo = it })
                 }
+                val inicial = productoInicial
+                if (inicial != null && !inicial.activo) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Este producto está eliminado/desactivado: " +
+                            "no aparece en Ventas. Para que vuelva, " +
+                            "enciende «Activo» y guarda.",
+                        fontSize = 13.sp,
+                        color = CafeClaro
+                    )
+                }
+                if (esAdmin && inicial != null && inicial.activo) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = {
+                            // Se arma el aviso con el uso real:
+                            // ventas, pedidos, frecuente y si
+                            // este aparato sube el catalogo.
+                            alcance.launch {
+                                val ventas = db.productoDao()
+                                    .contarLineasTicket(inicial.id)
+                                val pedidos = db.productoDao()
+                                    .contarLineasPedido(inicial.id)
+                                val hermanas = db.productoDao()
+                                    .todosAhora().count {
+                                        it.id != inicial.id &&
+                                            it.activo &&
+                                            it.nombre.equals(
+                                                inicial.nombre,
+                                                ignoreCase = true
+                                            )
+                                    }
+                                val subeCatalogo = db
+                                    .configuracionDao().obtener()
+                                    ?.esTabletAdmin == true
+                                val unidadTexto = when (
+                                    inicial.unidad
+                                ) {
+                                    Unidad.KG -> " /kg"
+                                    Unidad.LITRO -> " /litro"
+                                    else -> " /pieza"
+                                }
+                                textoEliminar =
+                                    "¿Eliminar «" + inicial.nombre +
+                                    " • " + inicial.variante +
+                                    "» (" +
+                                    pesos(inicial.precioCentavos) +
+                                    unidadTexto + ", " +
+                                    inicial.categoria + ")?\n\n" +
+                                    when {
+                                        ventas > 0 || pedidos > 0 ->
+                                            "Ya se usó: " +
+                                            "$ventas línea(s) en " +
+                                            "tickets y $pedidos " +
+                                            "en pedidos. El " +
+                                            "historial se conserva " +
+                                            "igual (cada línea " +
+                                            "guarda su nombre y " +
+                                            "precio); solo deja de " +
+                                            "aparecer para vender.\n\n"
+                                        else ->
+                                            "No tiene ventas ni " +
+                                            "pedidos registrados.\n\n"
+                                    } +
+                                    if (inicial.frecuente)
+                                        "Está en «Lo más " +
+                                        "frecuente»: también " +
+                                        "sale de ahí.\n\n"
+                                    else "" +
+                                    if (hermanas > 0)
+                                        "Solo se elimina esta " +
+                                        "variante; las demás de " +
+                                        "«" + inicial.nombre +
+                                        "» se quedan.\n\n"
+                                    else "" +
+                                    "Deja de aparecer en Ventas, " +
+                                    "en los buscadores y en esta " +
+                                    "lista (queda en «Ver " +
+                                    "desactivados» por si hay " +
+                                    "que reactivarlo). " +
+                                    if (subeCatalogo)
+                                        "Se sincroniza solo a " +
+                                        "las demás tablets y " +
+                                        "celulares."
+                                    else
+                                        "OJO: este aparato no " +
+                                        "sube el catálogo (solo " +
+                                        "la tablet Admin lo " +
+                                        "hace): aquí se quita, " +
+                                        "pero en los demás " +
+                                        "seguirá apareciendo " +
+                                        "hasta eliminarlo desde " +
+                                        "la tablet Admin."
+                                confirmandoEliminar = true
+                            }
+                        },
+                        enabled = !eliminando,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "Eliminar producto",
+                            color = RojoError
+                        )
+                    }
+                }
                 if (error != null) {
                     Spacer(Modifier.height(8.dp))
                     Text(error!!, color = RojoError)
@@ -1137,6 +1374,65 @@ private fun FormularioProducto(
             TextButton(onClick = onCerrar) { Text("Cancelar") }
         }
     )
+
+    if (confirmandoEliminar) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!eliminando) confirmandoEliminar = false
+            },
+            title = { Text("Eliminar producto") },
+            text = { Text(textoEliminar) },
+            confirmButton = {
+                TextButton(
+                    enabled = !eliminando,
+                    onClick = {
+                        val inicial = productoInicial
+                            ?: return@TextButton
+                        eliminando = true
+                        alcance.launch {
+                            // Baja logica sobre la version
+                            // guardada (no la del formulario):
+                            // activo=false y fuera de
+                            // frecuentes. Viaja por sync como
+                            // cualquier edicion del catalogo.
+                            val actual = db.productoDao()
+                                .todosAhora()
+                                .firstOrNull { it.id == inicial.id }
+                                ?: inicial
+                            db.productoDao().actualizar(
+                                actual.copy(
+                                    activo = false,
+                                    frecuente = false,
+                                    actualizadoEn =
+                                        System.currentTimeMillis()
+                                )
+                            )
+                            programarSubidaAutomatica(db)
+                            confirmandoEliminar = false
+                            onEliminado(
+                                "«" + actual.nombre + " • " +
+                                    actual.variante +
+                                    "» eliminado. Ya no aparece " +
+                                    "en Ventas ni en Productos " +
+                                    "(queda en «Ver " +
+                                    "desactivados»); el " +
+                                    "historial se conserva."
+                            )
+                            onCerrar()
+                        }
+                    }
+                ) {
+                    Text("Sí, eliminar", color = RojoError)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !eliminando,
+                    onClick = { confirmandoEliminar = false }
+                ) { Text("Cancelar") }
+            }
+        )
+    }
 
     if (confirmarPrecio) {
         AlertDialog(
@@ -1196,7 +1492,7 @@ fun SelectorLista(
             label = { Text(etiqueta) },
             trailingIcon = { Text("▼") },
             colors = OutlinedTextFieldDefaults.colors(
-                disabledTextColor = Color.Black,
+                disabledTextColor = CafeGarza,
                 disabledBorderColor = CafeClaro,
                 disabledLabelColor = CafeClaro,
                 disabledTrailingIconColor = CafeClaro
@@ -1221,4 +1517,38 @@ fun SelectorLista(
             }
         }
     }
+}
+
+// Detalle 21 dic: clave para ordenar alfabeticamente sin
+// importar acentos ni mayusculas. Los numeros se rellenan
+// para que "2" vaya antes que "10".
+private fun claveAlfabeticaProductos(texto: String): String {
+    val sinAcentos = java.text.Normalizer.normalize(
+        texto.trim().lowercase(), java.text.Normalizer.Form.NFD
+    ).replace(Regex("\\p{Mn}+"), "")
+    return Regex("\\d+").replace(sinAcentos) {
+        it.value.padStart(6, '0')
+    }
+}
+
+// Misma busqueda tolerante de Pedidos (raizBusqueda alla es
+// privada de su archivo; se copia aqui en vez de tocar
+// PedidosScreen solo para compartirla): minusculas, sin
+// acentos y raiz singular de cada palabra, para que
+// "gordita" encuentre "Gorditas" y "sopes" encuentre "Sope".
+private fun raizBusquedaProductos(texto: String): String {
+    val sinAcentos = java.text.Normalizer.normalize(
+        texto.lowercase(), java.text.Normalizer.Form.NFD
+    ).replace(Regex("\\p{Mn}+"), "")
+    return sinAcentos.split(Regex("[^a-z0-9]+"))
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { palabra ->
+            when {
+                palabra.length > 4 && palabra.endsWith("es") ->
+                    palabra.dropLast(2)
+                palabra.length > 3 && palabra.endsWith("s") ->
+                    palabra.dropLast(1)
+                else -> palabra
+            }
+        }
 }

@@ -1,5 +1,7 @@
 package com.garza.tortilleriaerp.ui
 
+import android.content.Context
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -81,6 +83,7 @@ import com.garza.tortilleriaerp.data.EstadoTicket
 import com.garza.tortilleriaerp.data.LineaBorrador
 import com.garza.tortilleriaerp.data.Producto
 import com.garza.tortilleriaerp.data.TicketBorrador
+import com.garza.tortilleriaerp.data.UsoVariante
 import com.garza.tortilleriaerp.data.Unidad
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.cargarBorrador
@@ -90,6 +93,9 @@ import com.garza.tortilleriaerp.util.cantidadTexto
 import com.garza.tortilleriaerp.util.fechaHoraTexto
 import com.garza.tortilleriaerp.util.pesos
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 import kotlin.math.roundToLong
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -97,7 +103,8 @@ import kotlinx.coroutines.launch
 /*
  * Pantalla 5 — Ventas / Tickets (APROBADA).
  * Pestañas Tortilla | Masa | Fritura, cuadros de producto, tocar
- * pide kg/piezas, líneas con Editar/Quitar, total, Cobrar,
+ * pide kg/litros (por pieza entra +1 por toque, sin
+ * teclado), líneas con Editar/Quitar, total, Cobrar,
  * Guardar sin cobrar / Tickets guardados (el mismo botón cambia
  * solo), Cancelar. Menú ☰: Recibos, Entrada/Retiro, Terminar turno.
  * Horizontal: productos izquierda, ticket derecha. Vertical: columna.
@@ -155,6 +162,28 @@ fun VentasScreen(
         }
     }
     var categoria by remember { mutableStateOf(PESTANA_FRECUENTES) }
+    // Detalle 21 dic: cada vendedor acomoda el orden de las
+    // pestanas de categorias a su gusto, en su propio aparato
+    // y con su propio usuario (tablet compartida: cada quien
+    // ve el suyo). Solo preferencias locales: NO se sincroniza,
+    // NO toca Room ni el catalogo, cualquier vendedor puede
+    // (no solo Admin). Se reordena en un modo deliberado
+    // ("Ordenar" al final de las pestanas, flechas en cada
+    // categoria, "Hecho" para salir) para no mover nada por
+    // accidente vendiendo. "Lo mas frecuente" queda fija
+    // primero: no es una categoria.
+    var ordenandoCategorias by remember { mutableStateOf(false) }
+    var ordenCategoriasGuardado by remember(usuario.usuario) {
+        mutableStateOf(
+            contextoVentas.getSharedPreferences(
+                "garza_ventas", Context.MODE_PRIVATE
+            ).getString(
+                "orden_categorias_" + usuario.usuario.lowercase(),
+                null
+            )?.split("\u001F")?.filter { it.isNotBlank() }
+                ?: emptyList()
+        )
+    }
     // Modo edición de favoritos (solo Admin, estilo Loyverse).
     var editandoFrecuentes by remember { mutableStateOf(false) }
     var eligiendoFrecuente by remember { mutableStateOf(false) }
@@ -225,10 +254,43 @@ fun VentasScreen(
     // productos con ese texto o sea una base (Tortilla/Masa/
     // Fritura): antes la excepción de "en uso" y las base fijas
     // la hacían seguir saliendo tras borrarla.
-    val categorias = (listOf(PESTANA_FRECUENTES) +
+    val categoriasCatalogo = (
         categoriasGuardadas.filter { it.activo }.map { it.nombre } +
-        categoriasEnUso).distinctBy { it.lowercase() }
+            categoriasEnUso
+        ).distinctBy { it.lowercase() }
         .filterNot { it.lowercase() in eliminadas }
+        .filterNot { it == PESTANA_FRECUENTES }
+    // Orden personal del vendedor: primero las que ya acomodo
+    // (si una desaparecio del catalogo simplemente no sale y
+    // no rompe nada); las nuevas que aparezcan van al final,
+    // en el orden del catalogo, sin perder lo guardado.
+    val enOrdenGuardado = ordenCategoriasGuardado.mapNotNull {
+        guardada ->
+        categoriasCatalogo.firstOrNull {
+            it.equals(guardada, ignoreCase = true)
+        }
+    }.distinctBy { it.lowercase() }
+    val categorias = listOf(PESTANA_FRECUENTES) + enOrdenGuardado +
+        categoriasCatalogo.filterNot { cat ->
+            enOrdenGuardado.any { it.equals(cat, ignoreCase = true) }
+        }
+    fun moverCategoria(nombre: String, delta: Int) {
+        val lista = categorias.drop(1).toMutableList()
+        val desde = lista.indexOfFirst {
+            it.equals(nombre, ignoreCase = true)
+        }
+        val hasta = desde + delta
+        if (desde < 0 || hasta !in lista.indices) return
+        val movida = lista.removeAt(desde)
+        lista.add(hasta, movida)
+        ordenCategoriasGuardado = lista
+        contextoVentas.getSharedPreferences(
+            "garza_ventas", Context.MODE_PRIVATE
+        ).edit().putString(
+            "orden_categorias_" + usuario.usuario.lowercase(),
+            lista.joinToString("\u001F")
+        ).apply()
+    }
     val categoriaActual =
         if (categoria in categorias) categoria else categorias.first()
     val esFrecuentes = categoriaActual == PESTANA_FRECUENTES
@@ -247,16 +309,84 @@ fun VentasScreen(
     val flujoActivos = remember { db.productoDao().activosTodos() }
     val productosActivos by flujoActivos
         .collectAsState(initial = emptyList())
+    // Uso reciente de variantes (compilacion 8): ultimos 70
+    // dias de tickets locales, igual ventana que la seccion
+    // Muse. Sirve solo para ordenar el dialogo de variantes
+    // de mas pedida a menos y preseleccionar la mas usada;
+    // sin historial el orden queda como hoy.
+    val desdeDiaUso = remember {
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.DAY_OF_YEAR, -70)
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+    }
+    val flujoUsoVariantes = remember(desdeDiaUso) {
+        db.ticketDetalleDao().usoRecientePorProducto(desdeDiaUso)
+    }
+    val usoVariantes by flujoUsoVariantes
+        .collectAsState(initial = emptyList())
+    val usoPorProducto = remember(usoVariantes) {
+        usoVariantes.associateBy { it.productoId }
+    }
     // Estilo de tarjetas de frecuentes elegido en Apariencia
     // (por tablet): FONDO / IZQUIERDA / ARRIBA.
     val flujoConfig = remember { db.configuracionDao().observar() }
     val configActual by flujoConfig.collectAsState(initial = null)
     val estiloFrecuentes = configActual?.estiloFrecuentes ?: "FONDO"
 
-    // Ni cobrar ni guardar exigen cliente: al cobrar va
-    // "Público en general" y al guardar sin cobrar se identifica
-    // con folio + fecha/hora (ver guardarTicket).
-    fun validar(exigirCliente: Boolean): Boolean {
+    // Detalle 21 dic: producto por PIEZA (no granel) se agrega
+    // +1 por toque, sin abrir cantidad/teclado; toques repetidos
+    // suman en la misma linea (que pasa al final del ticket
+    // para que siempre se vea lo que acaba de entrar). KG y
+    // LITRO siguen pidiendo cantidad como hasta hoy. Nunca se
+    // suma sobre una linea por pesar: esas solo nacen en
+    // Pedidos y se cobran al pesar.
+    fun agregarUnaPieza(producto: Producto, nombre: String) {
+        val indice = borrador.lineas.indexOfFirst { linea ->
+            linea.productoId == producto.id &&
+                linea.nombre == nombre &&
+                linea.unidad == Unidad.PIEZA &&
+                linea.precioUnitarioCentavos ==
+                    producto.precioCentavos &&
+                !linea.porPesar && linea.unidadVenta.isBlank()
+        }
+        val lineas = if (indice >= 0) {
+            val linea = borrador.lineas[indice]
+            borrador.lineas.filterIndexed { i, _ -> i != indice } +
+                linea.copy(cantidad = linea.cantidad + 1.0)
+        } else {
+            borrador.lineas + LineaBorrador(
+                productoId = producto.id,
+                nombre = nombre,
+                cantidad = 1.0,
+                unidad = producto.unidad,
+                precioUnitarioCentavos = producto.precioCentavos
+            )
+        }
+        onBorradorChange(
+            borrador.copy(
+                inicioVentaEn = if (borrador.lineas.isEmpty())
+                    System.currentTimeMillis()
+                else borrador.inicioVentaEn,
+                lineas = lineas
+            )
+        )
+        mensaje = null
+    }
+
+    // Toque en un cuadro de producto (categoria, frecuentes o
+    // lupa): pieza entra directo +1; granel pide cantidad.
+    fun tocarProducto(producto: Producto) {
+        if (producto.unidad == Unidad.PIEZA)
+            agregarUnaPieza(producto, producto.nombre)
+        else productoCantidad = producto
+    }
+
+    // Ni cobrar ni guardar exigen cliente (detalle 21 dic):
+    // al cobrar va "Público en general" y al guardar sin
+    // cobrar, si el campo va vacio, se autorrellena con
+    // fecha + hora + folio (ver guardarTicket). Si escribio
+    // cliente, se respeta tal cual en ambos casos.
+    fun validar(): Boolean {
         if (diaCerrado) {
             mensaje = "El día ya está cerrado. No se pueden registrar ventas hoy."
             return false
@@ -274,7 +404,7 @@ fun VentasScreen(
     }
 
     fun cobrar() {
-        if (!validar(exigirCliente = false)) return
+        if (!validar()) return
         val conTiempo = borrador.copy(
             inicioCobroEn = System.currentTimeMillis()
         )
@@ -344,66 +474,87 @@ fun VentasScreen(
             }
         }
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        // Detalle 21 dic: las alertas (semaforo), la lupa y
+        // las rayitas van a la IZQUIERDA de la barra. En
+        // horizontal la barra solo cubre la columna de
+        // productos y el panel del ticket sube hasta el
+        // margen superior de la pantalla, aprovechando el
+        // area que antes quedaba en desuso sobre el ticket
+        // (foto 13:25: el ticket se veia recortado por esa
+        // franja). En vertical la barra sigue arriba de todo
+        // y el ticket va abajo, como hoy.
+        val barraSuperiorVentas: @Composable () -> Unit = {
             EncabezadoGarza(
-                titulo = "Ventas • Tickets",
+                titulo = "Ventas",
                 onVolver = onVolver,
-                accionDerecha = {
+                accionIzquierda = {
                     Row(
                         verticalAlignment =
                             androidx.compose.ui.Alignment.CenterVertically
                     ) {
-                    SemaforoPedidos(db)
-                    IconButton(onClick = { buscando = true }) {
-                        Icon(
-                            Icons.Filled.Search,
-                            contentDescription = "Buscar producto",
-                            tint = Color.White
-                        )
-                    }
-                    IconButton(onClick = {
-                        alcance.launch { estadoMenu.open() }
-                    }) {
-                        Icon(
-                            Icons.Filled.Menu,
-                            contentDescription = "Menú de Ventas",
-                            tint = Color.White
-                        )
-                    }
+                        SemaforoPedidos(db)
+                        IconButton(onClick = { buscando = true }) {
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription =
+                                    "Buscar producto",
+                                tint = Color.White
+                            )
+                        }
+                        IconButton(onClick = {
+                            alcance.launch { estadoMenu.open() }
+                        }) {
+                            Icon(
+                                Icons.Filled.Menu,
+                                contentDescription =
+                                    "Menú de Ventas",
+                                tint = Color.White
+                            )
+                        }
                     }
                 }
             )
-
             IndicadorSincronizacion(
                 modifier = Modifier.padding(
                     horizontal = 16.dp, vertical = 4.dp
                 )
             )
-
             if (diaCerrado) {
                 Text(
                     "El día ya está cerrado. Las ventas se registran mañana.",
                     color = RojoError,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    modifier = Modifier.padding(
+                        horizontal = 16.dp, vertical = 8.dp
+                    )
                 )
             }
-
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(12.dp)
-            ) {
-                val horizontal = maxWidth > maxHeight
-                if (horizontal) {
-                    Row(modifier = Modifier.fillMaxSize()) {
+        }
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val horizontal = maxWidth > maxHeight
+            if (horizontal) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .fillMaxHeight()
+                    ) {
+                        barraSuperiorVentas()
                         PanelProductos(
                             categorias = categorias,
                             coloresCategoria = coloresCategoria,
                             categoria = categoriaActual,
                             onCategoria = { categoria = it },
+                            ordenandoCategorias =
+                                ordenandoCategorias,
+                            onOrdenandoCategorias = {
+                                ordenandoCategorias = it
+                            },
+                            onMoverCategoria = { nombre, delta ->
+                                moverCategoria(nombre, delta)
+                            },
                             productos = productos,
-                            onProducto = { productoCantidad = it },
+                            onProducto = { tocarProducto(it) },
                             onGrupo = { grupoVariantes = it },
                             esFrecuentes = esFrecuentes,
                             estiloFrecuentes = estiloFrecuentes,
@@ -427,10 +578,15 @@ fun VentasScreen(
                                 eligiendoFrecuente = true
                             },
                             modifier = Modifier
-                                .weight(1.4f)
-                                .fillMaxHeight()
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(
+                                    start = 12.dp, top = 4.dp,
+                                    bottom = 12.dp
+                                )
                         )
-                        Spacer(Modifier.width(12.dp))
+                    }
+                    Spacer(Modifier.width(12.dp))
                         PanelTicket(
                             borrador = borrador,
                             onBorradorChange = onBorradorChange,
@@ -451,7 +607,7 @@ fun VentasScreen(
                             onGuardarOTickets = {
                                 if (borrador.lineas.isEmpty()) {
                                     mostrarGuardados = true
-                                } else if (validar(exigirCliente = true) && !guardando) {
+                                } else if (validar() && !guardando) {
                                     guardando = true
                                     alcance.launch {
                                         val folio = guardarTicket(
@@ -479,20 +635,42 @@ fun VentasScreen(
                                 onBorradorChange(TicketBorrador())
                                 mensaje = null
                             },
+                            // Hasta el margen superior: sin
+                            // padding arriba, la tarjeta del
+                            // ticket aprovecha toda la franja
+                            // que antes ocupaba la barra.
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .padding(
+                                    end = 12.dp, bottom = 12.dp
+                                )
                         )
-                    }
-                } else {
-                    Column(modifier = Modifier.fillMaxSize()) {
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    barraSuperiorVentas()
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(12.dp)
+                    ) {
                         PanelProductos(
                             categorias = categorias,
                             coloresCategoria = coloresCategoria,
                             categoria = categoriaActual,
                             onCategoria = { categoria = it },
+                            ordenandoCategorias =
+                                ordenandoCategorias,
+                            onOrdenandoCategorias = {
+                                ordenandoCategorias = it
+                            },
+                            onMoverCategoria = { nombre, delta ->
+                                moverCategoria(nombre, delta)
+                            },
                             productos = productos,
-                            onProducto = { productoCantidad = it },
+                            onProducto = { tocarProducto(it) },
                             onGrupo = { grupoVariantes = it },
                             esFrecuentes = esFrecuentes,
                             estiloFrecuentes = estiloFrecuentes,
@@ -540,7 +718,7 @@ fun VentasScreen(
                             onGuardarOTickets = {
                                 if (borrador.lineas.isEmpty()) {
                                     mostrarGuardados = true
-                                } else if (validar(exigirCliente = true) && !guardando) {
+                                } else if (validar() && !guardando) {
                                     guardando = true
                                     alcance.launch {
                                         val folio = guardarTicket(
@@ -611,28 +789,42 @@ fun VentasScreen(
     val grupo = grupoVariantes
     if (grupo != null && grupo.isNotEmpty()) {
         DialogoVariantes(
-            grupo = grupo,
+            // Mas pedida primero: el dialogo preselecciona la
+            // primera, asi que la mas usada queda elegida por
+            // defecto (ej. Tortilla Normal, no Color).
+            grupo = ordenarVariantesPorUso(grupo, usoPorProducto),
             onCancelar = { grupoVariantes = null },
             onConfirmar = { producto, cantidad ->
-                onBorradorChange(
-                    borrador.copy(
-                        inicioVentaEn = if (borrador.lineas.isEmpty())
-                            System.currentTimeMillis()
-                        else borrador.inicioVentaEn,
-                        lineas = borrador.lineas + LineaBorrador(
-                            productoId = producto.id,
-                            // Nombre + variante: el vendedor y el
-                            // ticket impreso distinguen la opcion.
-                            nombre = nombreConVariante(producto),
-                            cantidad = cantidad,
-                            unidad = producto.unidad,
-                            precioUnitarioCentavos =
-                                producto.precioCentavos
+                // Variante por pieza: +1 directo a la variante
+                // elegida, sumando en su linea si ya estaba.
+                // Variante por kg/litro: cantidad como hoy.
+                if (producto.unidad == Unidad.PIEZA) {
+                    agregarUnaPieza(
+                        producto, nombreConVariante(producto)
+                    )
+                } else {
+                    onBorradorChange(
+                        borrador.copy(
+                            inicioVentaEn =
+                                if (borrador.lineas.isEmpty())
+                                    System.currentTimeMillis()
+                                else borrador.inicioVentaEn,
+                            lineas = borrador.lineas + LineaBorrador(
+                                productoId = producto.id,
+                                // Nombre + variante: el vendedor
+                                // y el ticket impreso distinguen
+                                // la opcion.
+                                nombre = nombreConVariante(producto),
+                                cantidad = cantidad,
+                                unidad = producto.unidad,
+                                precioUnitarioCentavos =
+                                    producto.precioCentavos
+                            )
                         )
                     )
-                )
+                    mensaje = null
+                }
                 grupoVariantes = null
-                mensaje = null
             }
         )
     }
@@ -646,7 +838,7 @@ fun VentasScreen(
             onElegir = { grupo ->
                 buscando = false
                 if (grupo.size > 1) grupoVariantes = grupo
-                else productoCantidad = grupo.first()
+                else tocarProducto(grupo.first())
             }
         )
     }
@@ -1032,6 +1224,11 @@ private fun PanelProductos(
     coloresCategoria: Map<String, String>,
     categoria: String,
     onCategoria: (String) -> Unit,
+    // Orden personal de pestanas (detalle 21 dic): modo
+    // deliberado con flechas, para cualquier vendedor.
+    ordenandoCategorias: Boolean = false,
+    onOrdenandoCategorias: (Boolean) -> Unit = {},
+    onMoverCategoria: (String, Int) -> Unit = {},
     productos: List<Producto>,
     onProducto: (Producto) -> Unit,
     onGrupo: (List<Producto>) -> Unit,
@@ -1065,10 +1262,14 @@ private fun PanelProductos(
             containerColor = SuperficieGarza,
             edgePadding = 0.dp
         ) {
-            categorias.forEach { cat ->
+            categorias.forEachIndexed { indice, cat ->
                 Tab(
                     selected = cat == categoria,
-                    onClick = { onCategoria(cat) },
+                    // Ordenando, tocar la pestana no cambia de
+                    // categoria: solo las flechas mueven.
+                    onClick = {
+                        if (!ordenandoCategorias) onCategoria(cat)
+                    },
                     text = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (cat == PESTANA_FRECUENTES) {
@@ -1093,10 +1294,75 @@ private fun PanelProductos(
                                 color = if (cat == categoria)
                                     VerdeOscuro else CafeClaro
                             )
+                            if (ordenandoCategorias &&
+                                cat != PESTANA_FRECUENTES
+                            ) {
+                                Text(
+                                    "◀",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (indice > 1)
+                                        VerdeOscuro else CafeClaro,
+                                    modifier = Modifier
+                                        .clickable {
+                                            onMoverCategoria(cat, -1)
+                                        }
+                                        .padding(
+                                            horizontal = 8.dp,
+                                            vertical = 6.dp
+                                        )
+                                )
+                                Text(
+                                    "▶",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (
+                                        indice <
+                                        categorias.lastIndex
+                                    ) VerdeOscuro else CafeClaro,
+                                    modifier = Modifier
+                                        .clickable {
+                                            onMoverCategoria(cat, 1)
+                                        }
+                                        .padding(
+                                            horizontal = 8.dp,
+                                            vertical = 6.dp
+                                        )
+                                )
+                            }
                         }
                     }
                 )
             }
+            // Entrada/salida del modo ordenar: una pestana mas
+            // al final, sin quitar alto a la venta. No es una
+            // categoria y nunca queda seleccionada.
+            Tab(
+                selected = false,
+                onClick = {
+                    onOrdenandoCategorias(!ordenandoCategorias)
+                },
+                text = {
+                    Text(
+                        if (ordenandoCategorias) "Hecho"
+                        else "⇅ Ordenar",
+                        fontWeight = FontWeight.Bold,
+                        color = VerdeOscuro
+                    )
+                }
+            )
+        }
+        if (ordenandoCategorias) {
+            Text(
+                "Toca ◀ ▶ para acomodar tus " +
+                    "categorías. El orden es solo tuyo, " +
+                    "en este aparato.",
+                color = CafeClaro,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(
+                    horizontal = 4.dp, vertical = 6.dp
+                )
+            )
         }
         if (esFrecuentes && esAdmin) {
             Row(
@@ -1399,7 +1665,9 @@ private fun PanelTicket(
     // Al agregar un producto, la lista baja sola al último
     // renglón para que el vendedor siempre vea lo que acaba
     // de entrar al ticket.
-    LaunchedEffect(borrador.lineas.size) {
+    // Tambien al sumar +1 en una linea existente (el tamano
+    // no cambia, pero el total si): esa linea queda al final.
+    LaunchedEffect(borrador.lineas.size, borrador.totalCentavos) {
         if (borrador.lineas.isNotEmpty()) {
             estadoListaTicket.animateScrollToItem(
                 borrador.lineas.lastIndex
@@ -1427,7 +1695,10 @@ private fun PanelTicket(
             OutlinedTextField(
                 value = borrador.cliente,
                 onValueChange = { onBorradorChange(borrador.copy(cliente = it)) },
-                label = { Text("Cliente / Pedido (opcional al cobrar)") },
+                label = { Text("Cliente / Pedido (opcional)") },
+                placeholder = {
+                    Text("Vacío: se guarda con fecha, hora y folio")
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1584,7 +1855,21 @@ private fun PanelTicket(
                     // errores pasan y corregirlos debe ser rapido.
                     OutlinedButton(
                         onClick = {
-                            val nuevas = borrador.lineas.dropLast(1)
+                            // Si la ultima linea es por pieza y
+                            // lleva mas de 1 (toques +1 sumados),
+                            // deshacer resta 1 unidad; si no,
+                            // quita la linea completa como hoy.
+                            val ultima = borrador.lineas.lastOrNull()
+                            val nuevas = if (ultima != null &&
+                                ultima.unidad == Unidad.PIEZA &&
+                                !ultima.porPesar &&
+                                ultima.cantidad > 1.0
+                            ) {
+                                borrador.lineas.dropLast(1) +
+                                    ultima.copy(
+                                        cantidad = ultima.cantidad - 1.0
+                                    )
+                            } else borrador.lineas.dropLast(1)
                             onBorradorChange(
                                 borrador.copy(
                                     lineas = nuevas,
@@ -1904,6 +2189,28 @@ private fun nombreConVariante(producto: Producto): String {
     }
 }
 
+// Orden de variantes por uso reciente (compilacion 8):
+// mas lineas en tickets primero, empate por cantidad total
+// (kg/piezas/litros segun la variante) y empate final por el
+// orden actual del grupo, para que sin historial nada se
+// mueva. No toca precios ni nombres, solo el orden visual y
+// cual queda preseleccionada.
+private fun ordenarVariantesPorUso(
+    grupo: List<Producto>,
+    usoPorProducto: Map<Long, UsoVariante>
+): List<Producto> {
+    if (grupo.size < 2 || usoPorProducto.isEmpty()) return grupo
+    return grupo.withIndex()
+        .sortedWith(
+            compareByDescending<IndexedValue<Producto>> {
+                usoPorProducto[it.value.id]?.lineas ?: 0
+            }.thenByDescending {
+                usoPorProducto[it.value.id]?.cantidad ?: 0.0
+            }.thenBy { it.index }
+        )
+        .map { it.value }
+}
+
 /*
  * Variantes estilo Loyverse: al tocar el boton de un producto
  * con variantes se despliegan las opciones (variante + precio),
@@ -1980,11 +2287,25 @@ private fun DialogoVariantes(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("Cantidad", color = VerdeOscuro,
-                    fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                CampoCantidad(texto, esPieza, rapidas) { texto = it }
-                if (cantidad != null && cantidad > 0) {
+                if (esPieza) {
+                    // Por pieza no se pide cantidad: el boton
+                    // agrega 1 a la variante elegida y tocar
+                    // de nuevo suma otro en la misma linea.
+                    Text(
+                        "Se agrega 1 pieza. Para mas, toca el " +
+                            "producto otra vez o edita la linea " +
+                            "del ticket.",
+                        color = CafeClaro
+                    )
+                } else {
+                    Text("Cantidad", color = VerdeOscuro,
+                        fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    CampoCantidad(texto, esPieza, rapidas) {
+                        texto = it
+                    }
+                }
+                if (!esPieza && cantidad != null && cantidad > 0) {
                     Spacer(Modifier.height(10.dp))
                     Text(
                         "Total: " + pesos(
@@ -2003,13 +2324,13 @@ private fun DialogoVariantes(
         },
         confirmButton = {
             BotonGrande(
-                texto = "Agregar al ticket",
+                texto = if (esPieza) "Agregar 1"
+                    else "Agregar al ticket",
                 onClick = {
                     when {
+                        esPieza -> onConfirmar(elegido, 1.0)
                         cantidad == null || cantidad <= 0 ->
                             error = "Pon una cantidad mayor que 0"
-                        esPieza && cantidad % 1.0 != 0.0 ->
-                            error = "Las piezas van en números enteros"
                         else -> onConfirmar(elegido, cantidad)
                     }
                 },
@@ -2107,7 +2428,7 @@ private fun DialogoAgregarFrecuente(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        HorizontalDivider(color = Color(0xFFEEEEEE))
+                        HorizontalDivider(color = DivisorGarza)
                     }
                 }
             }

@@ -7,6 +7,7 @@ import com.garza.tortilleriaerp.util.hoyFechaDia
 import com.garza.tortilleriaerp.util.rangoDelDia
 import com.garza.tortilleriaerp.util.subtotalCentavos
 import java.util.UUID
+import com.garza.tortilleriaerp.util.normalizarFechaPedido
 
 // ---------- Ticket en curso (todavía no guardado) ----------
 
@@ -58,6 +59,13 @@ data class TicketBorrador(
         get() = (totalCentavos - montoAbonadoCentavos).coerceAtLeast(0)
 }
 
+// Un pago de un cobro dividido (compilacion 6): forma +
+// monto. La suma de la lista debe ser exactamente el saldo.
+data class PagoEntrada(
+    val formaPago: String,
+    val montoCentavos: Long
+)
+
 /*
  * Guarda el ticket en curso (nuevo o uno reabierto de POR_COBRAR)
  * con sus líneas, en una sola transacción: o se guarda todo o nada.
@@ -72,8 +80,16 @@ suspend fun guardarTicket(
     formaPago: String?,
     usuarioId: Long,
     // Con cuánto pagaron (efectivo) y cambio dado (v9).
+    // En cobro dividido guardan solo la parte en efectivo.
     recibidoCentavos: Long = 0,
-    cambioCentavos: Long = 0
+    cambioCentavos: Long = 0,
+    // Cobro dividido (compilacion 6): lista de pagos que
+    // suma el saldo (ej. resto en efectivo + tarjeta, o
+    // mas de dos pagos). Vacia = cobro normal de un solo
+    // metodo con formaPago, identico a antes.
+    // Devuelve -1 si la lista no suma el saldo o si lo ya
+    // abonado pasa del total (sobra): no se guarda nada.
+    pagos: List<PagoEntrada> = emptyList()
 ): Long {
     val ahora = System.currentTimeMillis()
     val folio = db.withTransaction {
@@ -85,15 +101,36 @@ suspend fun guardarTicket(
                 ?.takeIf { it.isNotBlank() } ?: ""
         val abonadoPrevio = existente?.montoAbonadoCentavos ?: 0
         val esCobrado = estado == EstadoTicket.COBRADO
+        // Sobra lo abonado (p. ej. lo por pesar peso menos):
+        // no confirmar en silencio, la pantalla lo explica.
+        if (esCobrado && abonadoPrevio > borrador.totalCentavos) {
+            return@withTransaction -1L
+        }
+        val saldoACobrar = borrador.totalCentavos - abonadoPrevio
+        if (esCobrado && pagos.isNotEmpty() &&
+            (pagos.any {
+                it.montoCentavos <= 0 ||
+                    it.formaPago !in FormaPago.TODAS
+            } || pagos.sumOf { it.montoCentavos } != saldoACobrar)
+        ) {
+            return@withTransaction -1L
+        }
         val pagosPrevios = existente?.let {
             db.pagoTicketDao().deTicket(it.id)
         } ?: emptyList()
-        // Forma final: MIXTO si los abonos fueron con otra forma.
+        // Forma final: MIXTO si entre abonos previos y los
+        // pagos de este cobro hay mas de una forma.
+        val formasDeEsteCobro = if (pagos.isNotEmpty()) {
+            pagos.map { it.formaPago }.toSet()
+        } else {
+            setOfNotNull(formaPago)
+        }
         val formaFinal = when {
             !esCobrado -> existente?.formaPago
-            formaPago == null -> existente?.formaPago
-            pagosPrevios.any { it.formaPago != formaPago } -> FormaPago.MIXTO
-            else -> formaPago
+            formasDeEsteCobro.isEmpty() -> existente?.formaPago
+            (pagosPrevios.map { it.formaPago }.toSet() +
+                formasDeEsteCobro).size > 1 -> FormaPago.MIXTO
+            else -> formasDeEsteCobro.first()
         }
         val ticket = Ticket(
             id = existente?.id ?: 0,
@@ -155,19 +192,49 @@ suspend fun guardarTicket(
             db.ticketDetalleDao().borrarDeTicket(ticket.id)
             ticket.id
         }
-        // Guardado sin cliente: queda identificado como
-        // "Ticket #folio · dd/MM/yyyy HH:mm" en todas las
-        // tablets (el nombre viaja en la sincronización).
+        // Guardado sin cobrar y sin cliente (detalle 21 dic):
+        // NO se pregunta el cliente; queda identificado con
+        // la estampa "dd/MM/yyyy h:mm AM · Ticket #folio"
+        // (fecha y hora de creacion + folio real ya asignado)
+        // en todas las tablets: el nombre viaja en la
+        // sincronizacion como cualquier cliente escrito. Si
+        // escribio cliente se respeta tal cual, y un ticket
+        // reabierto conserva su nombre/estampa anterior.
+        var clienteGuardado = ticket.cliente
         if (!esCobrado && ticket.cliente.isBlank()) {
+            clienteGuardado =
+                fechaHoraTexto(ticket.fechaHoraCreacion) +
+                    " · Ticket #$ticketId"
             db.ticketDao().actualizar(
                 ticket.copy(
                     id = ticketId,
-                    cliente = "Ticket #$ticketId · " +
-                        fechaHoraTexto(ticket.fechaHoraCreacion)
+                    cliente = clienteGuardado
                 )
             )
         }
-        if (esCobrado && formaPago != null) {
+        if (esCobrado && pagos.isNotEmpty()) {
+            // Cobro dividido: un PagoTicket por fila, todos
+            // en esta misma transaccion (o entran todos o
+            // ninguno). La caja/corte ya separan por forma
+            // y fecha de pago, sin cambios.
+            pagos.forEach { pago ->
+                db.pagoTicketDao().insertar(
+                    PagoTicket(
+                        ticketId = ticketId,
+                        montoCentavos = pago.montoCentavos,
+                        formaPago = pago.formaPago,
+                        usuarioId = usuarioId,
+                        fechaHora = ahora,
+                        fechaDia = hoyFechaDia(),
+                        esAbono = abonadoPrevio > 0,
+                        uuid = UUID.randomUUID().toString(),
+                        actualizadoEn = ahora,
+                        pendienteSubir = true,
+                        origenTablet = origen
+                    )
+                )
+            }
+        } else if (esCobrado && formaPago != null) {
             val montoPago = borrador.totalCentavos - abonadoPrevio
             if (montoPago > 0) {
                 db.pagoTicketDao().insertar(
@@ -219,12 +286,21 @@ suspend fun guardarTicket(
                 if (esCobrado &&
                     pedido.estado != EstadoPedido.CANCELADO
                 ) {
-                    // Entregado y con las lineas ya pesadas:
-                    // el pedido queda con el total real cobrado.
+                    // Con las lineas ya pesadas el pedido
+                    // queda con el total real cobrado. Solo
+                    // pasa a Entregado si ya estaba Listo o
+                    // su recogida es hoy/vencida: liquidar
+                    // por adelantado no es entregar (queda
+                    // "Pagado · falta entregar").
                     db.pedidoDao().actualizar(
                         pedido.copy(
-                            estado = EstadoPedido.ENTREGADO,
-                            cliente = ticket.cliente,
+                            estado = if (
+                                pedido.puedeEntregarseSolo(
+                                    hoyFechaDia()
+                                )
+                            ) EstadoPedido.ENTREGADO
+                            else pedido.estado,
+                            cliente = clienteGuardado,
                             totalCentavos = borrador.totalCentavos,
                             actualizadoEn = ahora,
                             pendienteSubir = true
@@ -256,7 +332,7 @@ suspend fun guardarTicket(
                 } else if (estado == EstadoTicket.POR_COBRAR) {
                     db.pedidoDao().actualizar(
                         pedido.copy(
-                            cliente = ticket.cliente,
+                            cliente = clienteGuardado,
                             totalCentavos = borrador.totalCentavos,
                             actualizadoEn = ahora,
                             pendienteSubir = true
@@ -292,8 +368,11 @@ suspend fun guardarTicket(
     }
     // Subida automática en segundo plano (fase 2a): nunca
     // bloquea vender/cobrar; sin red queda pendiente.
-    programarSubidaVentas(db)
-    programarSubidaPedidos(db)
+    if (folio > 0) {
+        programarSubidaVentas(db)
+        programarSubidaPedidos(db)
+        NotificacionesPedidos.reprogramar(db)
+    }
     return folio
 }
 
@@ -449,8 +528,12 @@ suspend fun registrarAbono(
         )
         if (quedaCobrado && ticket.pedidoUuid.isNotBlank()) {
             db.pedidoDao().porUuid(ticket.pedidoUuid)?.let { pedido ->
-                if (pedido.estado == EstadoPedido.PENDIENTE ||
-                    pedido.estado == EstadoPedido.LISTO
+                // Liquidar por adelantado no entrega: solo
+                // Entregado si Listo o recogida hoy/vencida;
+                // si no, queda "Pagado · falta entregar".
+                if ((pedido.estado == EstadoPedido.PENDIENTE ||
+                    pedido.estado == EstadoPedido.LISTO) &&
+                    pedido.puedeEntregarseSolo(hoyFechaDia())
                 ) {
                     db.pedidoDao().actualizar(
                         pedido.copy(
@@ -467,6 +550,7 @@ suspend fun registrarAbono(
     if (saldoFinal >= 0) {
         programarSubidaVentas(db)
         programarSubidaPedidos(db)
+        NotificacionesPedidos.reprogramar(db)
     }
     return saldoFinal
 }
@@ -571,8 +655,23 @@ suspend fun guardarPedidoConTicket(
     horaRecogida: String,
     nota: String,
     lineas: List<LineaPedidoEntrada>,
-    usuario: Usuario
+    usuario: Usuario,
+    // Abono al capturar (compilacion 6, opcional): se
+    // registra en la misma transaccion sobre el ticket
+    // enlazado. 0 = sin abono, cero toques extra.
+    // Devuelve -1 sin guardar nada si el total nuevo queda
+    // abajo de lo ya abonado, si el abono cerraria un
+    // pedido por pesar sin pesar, o si el ticket ya esta
+    // pagado completo y el total cambiaria.
+    abonoCentavos: Long = 0,
+    abonoFormaPago: String = FormaPago.EFECTIVO
 ): Long {
+    // Fecha canonica o no se guarda nada (-2): una fecha
+    // invalida guardada dejaba el pedido sin subir y, antes,
+    // escondia los demas. El calendario ya da yyyy-MM-dd;
+    // esto cierra la puerta a cualquier otra via.
+    val fechaCanonica = normalizarFechaPedido(fechaRecogida)
+        ?: return -2L
     val ahora = System.currentTimeMillis()
     val pedidoId = db.withTransaction {
         val pedidoUuid = existente?.uuid?.takeIf { it.isNotBlank() }
@@ -593,13 +692,55 @@ suspend fun guardarPedidoConTicket(
             UUID.randomUUID().toString()
         }
         val total = lineas.sumOf { it.subtotalCentavos }
+        val hayPorPesar = lineas.any { it.porPesar }
+        val abonadoPrevio = ticketPrevio?.montoAbonadoCentavos ?: 0
+        // Guardas de dinero: nunca dejar el ticket con
+        // total menor que lo abonado ni resucitar/cambiar
+        // un ticket ya pagado completo.
+        if (ticketCobrado &&
+            total != ticketPrevio?.totalCentavos) {
+            return@withTransaction -1L
+        }
+        if (!ticketCobrado && !hayPorPesar &&
+            total < abonadoPrevio
+        ) {
+            return@withTransaction -1L
+        }
+        if (abonoCentavos < 0 ||
+            (abonoCentavos > 0 &&
+                abonoFormaPago !in FormaPago.TODAS)
+        ) {
+            return@withTransaction -1L
+        }
+        val saldoAntesAbono = (total - abonadoPrevio)
+            .coerceAtLeast(0)
+        if (abonoCentavos > saldoAntesAbono) {
+            return@withTransaction -1L
+        }
+        // Por pesar: el abono no puede cerrar el saldo
+        // conocido sin pesar (igual que registrarAbono).
+        if (hayPorPesar && abonoCentavos > 0 &&
+            abonoCentavos >= saldoAntesAbono
+        ) {
+            return@withTransaction -1L
+        }
+        val abonoCierra = abonoCentavos > 0 && !hayPorPesar &&
+            abonadoPrevio + abonoCentavos >= total && total > 0
+        val estadoPedido = when {
+            existente == null -> EstadoPedido.PENDIENTE
+            abonoCierra &&
+                existente.puedeEntregarseSolo(hoyFechaDia()) &&
+                existente.estado != EstadoPedido.CANCELADO ->
+                EstadoPedido.ENTREGADO
+            else -> existente?.estado ?: EstadoPedido.PENDIENTE
+        }
         val pedido = Pedido(
             id = existente?.id ?: 0,
             cliente = cliente,
             telefono = telefono,
-            fechaRecogida = fechaRecogida,
+            fechaRecogida = fechaCanonica,
             horaRecogida = horaRecogida,
-            estado = existente?.estado ?: EstadoPedido.PENDIENTE,
+            estado = estadoPedido,
             totalCentavos = total,
             nota = nota,
             creadoPorNombre = existente?.creadoPorNombre
@@ -609,7 +750,11 @@ suspend fun guardarPedidoConTicket(
             actualizadoEn = ahora,
             pendienteSubir = true,
             origenTablet = existente?.origenTablet ?: "",
-            ticketUuid = ticketUuid
+            ticketUuid = ticketUuid,
+            // Editar no borra el responsable asignado.
+            asignadoUsuario = existente?.asignadoUsuario ?: "",
+            asignadoNombre = existente?.asignadoNombre ?: "",
+            errorSync = ""
         )
         val id = if (existente == null) {
             db.pedidoDao().insertar(pedido)
@@ -658,14 +803,25 @@ suspend fun guardarPedidoConTicket(
                 fechaDia = ticketPrevio?.fechaDia ?: hoyFechaDia(),
                 cliente = cliente,
                 creadoPorId = ticketPrevio?.creadoPorId ?: usuario.id,
-                estado = EstadoTicket.POR_COBRAR,
-                formaPago = ticketPrevio?.formaPago,
+                estado = if (abonoCierra) EstadoTicket.COBRADO
+                    else EstadoTicket.POR_COBRAR,
+                formaPago = when {
+                    !abonoCierra -> ticketPrevio?.formaPago
+                    ticketPrevio != null &&
+                        db.pagoTicketDao().deTicket(ticketPrevio.id)
+                            .any { it.formaPago != abonoFormaPago } ->
+                        FormaPago.MIXTO
+                    else -> abonoFormaPago
+                },
                 totalCentavos = total,
                 descuentoCentavos =
                     ticketPrevio?.descuentoCentavos ?: 0,
                 descuentoMotivo = ticketPrevio?.descuentoMotivo ?: "",
-                montoAbonadoCentavos =
-                    ticketPrevio?.montoAbonadoCentavos ?: 0,
+                montoAbonadoCentavos = abonadoPrevio + abonoCentavos,
+                fechaHoraCobro = if (abonoCierra) ahora
+                    else ticketPrevio?.fechaHoraCobro,
+                cobradoPorId = if (abonoCierra) usuario.id
+                    else ticketPrevio?.cobradoPorId,
                 uuid = ticketUuid,
                 actualizadoEn = ahora,
                 pendienteSubir = true,
@@ -701,11 +857,32 @@ suspend fun guardarPedidoConTicket(
                     )
                 }
             )
+            if (abonoCentavos > 0) {
+                db.pagoTicketDao().insertar(
+                    PagoTicket(
+                        ticketId = ticketId,
+                        montoCentavos = abonoCentavos,
+                        formaPago = abonoFormaPago,
+                        usuarioId = usuario.id,
+                        fechaHora = ahora,
+                        fechaDia = hoyFechaDia(),
+                        esAbono = true,
+                        uuid = UUID.randomUUID().toString(),
+                        actualizadoEn = ahora,
+                        pendienteSubir = true,
+                        origenTablet =
+                            ticketPrevio?.origenTablet ?: ""
+                    )
+                )
+            }
         }
         id
     }
-    programarSubidaPedidos(db)
-    programarSubidaVentas(db)
+    if (pedidoId > 0) {
+        programarSubidaPedidos(db)
+        programarSubidaVentas(db)
+        NotificacionesPedidos.reprogramar(db)
+    }
     return pedidoId
 }
 
@@ -944,9 +1121,33 @@ suspend fun asegurarTicketsPedidosActivos(db: AppDatabase): Int {
  */
 suspend fun cambiarEstadoPedido(
     db: AppDatabase, pedido: Pedido, estado: String
-) {
+): Boolean {
     val ahora = System.currentTimeMillis()
-    db.withTransaction {
+    val hecho = db.withTransaction {
+        val ticket = pedido.ticketUuid.takeIf { it.isNotBlank() }
+            ?.let { db.ticketDao().porUuid(it) }
+            ?: pedido.uuid.takeIf { it.isNotBlank() }
+                ?.let { db.ticketDao().porPedidoUuid(it) }
+        // Cancelar con abonos dejaria el dinero en el
+        // limbo: se bloquea (la pantalla lo explica).
+        if (estado == EstadoPedido.CANCELADO &&
+            ticket != null && ticket.montoAbonadoCentavos > 0 &&
+            ticket.estado != EstadoTicket.ELIMINADO
+        ) {
+            return@withTransaction false
+        }
+        // Entregado a mano SOLO con saldo 0 y sin por
+        // pesar (pagado por adelantado): la caja ya se
+        // cobro, no se brinca nada. Con saldo, Entregado
+        // sigue siendo solo al cobrar en Ventas.
+        if (estado == EstadoPedido.ENTREGADO) {
+            val lineas = db.pedidoDao().lineasDePedido(pedido.id)
+            val saldoCero = ticket != null &&
+                ticket.estado == EstadoTicket.COBRADO &&
+                ticket.saldoCentavos() == 0L &&
+                lineas.none { it.porPesar }
+            if (!saldoCero) return@withTransaction false
+        }
         db.pedidoDao().actualizar(
             pedido.copy(
                 estado = estado,
@@ -954,8 +1155,6 @@ suspend fun cambiarEstadoPedido(
                 pendienteSubir = true
             )
         )
-        val ticket = pedido.ticketUuid.takeIf { it.isNotBlank() }
-            ?.let { db.ticketDao().porUuid(it) }
         if (ticket != null) {
             when {
                 estado == EstadoPedido.CANCELADO &&
@@ -979,7 +1178,224 @@ suspend fun cambiarEstadoPedido(
                     )
             }
         }
+        true
     }
-    programarSubidaPedidos(db)
-    programarSubidaVentas(db)
+    if (hecho) {
+        programarSubidaPedidos(db)
+        programarSubidaVentas(db)
+        NotificacionesPedidos.reprogramar(db)
+    }
+    return hecho
+}
+
+// ---------- Reparto equitativo entre despachadores (v18) ----------
+
+/*
+ * Despachador = MOSTRADOR o REPARTIDOR activo y en turno
+ * hoy. El reparto es manual con vista previa (boton
+ * Repartir en Pedidos): no automatico al crear, para no
+ * asignar a un ausente si la lista de turno aun no esta
+ * completa en la manana. Solo se reparten PENDIENTES de
+ * hoy (incluye vencidos) sin responsable; los que ya
+ * tienen responsable no se mueven y cuentan para la
+ * carga de su dueno. LISTO/ENTREGADO/CANCELADO nunca se
+ * (re)asignan.
+ *
+ * Peso de un pedido = 2 (conteo) + kgEstimados x factor
+ * hora (1 si recoge en <=120 min, 0.5 si mas tarde) +
+ * urgencia semaforo (3 rojo <60/vencido, 1.5 amarillo
+ * 60-120, 0 si no). Voraz determinista: sin-responsable
+ * ordenados por hora de recogida, luego kg descendente,
+ * luego uuid; cada uno al de menor carga (desempate:
+ * menos pedidos, luego usuario alfabetico). Los rojos se
+ * reparten primero, uno a cada quien antes del segundo.
+ * Determinista: dos tablets con los mismos datos calculan
+ * lo mismo y convergen en vez de pelear.
+ */
+fun despachadoresEnTurno(
+    usuarios: List<Usuario>, hoy: String
+): List<Usuario> = usuarios.filter {
+    it.activo && it.enTurnoFecha == hoy &&
+        (it.rol == Rol.MOSTRADOR || it.rol == Rol.REPARTIDOR)
+}.sortedBy { it.usuario.lowercase() }
+
+private fun pesoPedidoReparto(
+    pedido: Pedido,
+    lineas: List<PedidoLinea>,
+    ahora: java.time.LocalDateTime
+): Double {
+    val minutos = pedido.minutosParaRecogida(ahora)
+    val kg = lineas.sumOf { it.kgEstimados() }
+    val factorHora = if (minutos <= 120) 1.0 else 0.5
+    val urgencia = when {
+        minutos < 60 -> 3.0
+        minutos <= 120 -> 1.5
+        else -> 0.0
+    }
+    return 2.0 + kg * factorHora + urgencia
+}
+
+// Devuelve pedidoId -> despachador asignado (solo los
+// sin responsable que se repartirian). Pura: la vista
+// previa y la confirmacion usan el mismo calculo.
+fun calcularReparto(
+    pedidos: List<Pedido>,
+    lineasPorPedido: Map<Long, List<PedidoLinea>>,
+    elegibles: List<Usuario>,
+    hoy: String,
+    ahora: java.time.LocalDateTime =
+        java.time.LocalDateTime.now()
+): Map<Long, Usuario> {
+    if (elegibles.isEmpty()) return emptyMap()
+    val deHoy = pedidos.filter {
+        it.estado == EstadoPedido.PENDIENTE &&
+            it.fechaRecogida <= hoy
+    }
+    val carga = elegibles.associate {
+        it.usuario.lowercase() to 0.0
+    }.toMutableMap()
+    val conteo = elegibles.associate {
+        it.usuario.lowercase() to 0
+    }.toMutableMap()
+    // Carga ya asignada de cada despachador en turno.
+    deHoy.filter { it.asignadoUsuario.isNotBlank() }
+        .forEach { pedido ->
+            val clave = pedido.asignadoUsuario.lowercase()
+            if (clave in carga) {
+                carga[clave] = carga.getValue(clave) +
+                    pesoPedidoReparto(
+                        pedido,
+                        lineasPorPedido[pedido.id].orEmpty(),
+                        ahora
+                    )
+                conteo[clave] = conteo.getValue(clave) + 1
+            }
+        }
+    val sinResponsable = deHoy
+        .filter { it.asignadoUsuario.isBlank() }
+        .sortedWith(
+            compareBy<Pedido> { it.minutosParaRecogida(ahora) }
+                .thenByDescending { pedido ->
+                    lineasPorPedido[pedido.id].orEmpty()
+                        .sumOf { it.kgEstimados() }
+                }
+                .thenBy { it.uuid }
+                .thenBy { it.id }
+        )
+    val resultado = mutableMapOf<Long, Usuario>()
+    sinResponsable.forEach { pedido ->
+        val elegido = elegibles.minWithOrNull(
+            compareBy<Usuario> {
+                carga.getValue(it.usuario.lowercase())
+            }.thenBy {
+                conteo.getValue(it.usuario.lowercase())
+            }.thenBy { it.usuario.lowercase() }
+        ) ?: return@forEach
+        resultado[pedido.id] = elegido
+        val clave = elegido.usuario.lowercase()
+        carga[clave] = carga.getValue(clave) +
+            pesoPedidoReparto(
+                pedido,
+                lineasPorPedido[pedido.id].orEmpty(),
+                ahora
+            )
+        conteo[clave] = conteo.getValue(clave) + 1
+    }
+    return resultado
+}
+
+// Confirma el reparto recalculando contra Room en
+// transaccion (no usa la foto vieja de la vista previa).
+// Devuelve cuantos pedidos se asignaron.
+suspend fun repartirPedidos(db: AppDatabase): Int {
+    val hoy = hoyFechaDia()
+    val asignados = db.withTransaction {
+        val elegibles = despachadoresEnTurno(
+            db.usuarioDao().todosAhora(), hoy
+        )
+        if (elegibles.isEmpty()) return@withTransaction 0
+        val pedidos = db.pedidoDao().activosAhora()
+        val lineasPorPedido = pedidos.associate { pedido ->
+            pedido.id to db.pedidoDao()
+                .lineasDePedido(pedido.id)
+        }
+        val reparto = calcularReparto(
+            pedidos, lineasPorPedido, elegibles, hoy
+        )
+        val ahora = System.currentTimeMillis()
+        var cuantos = 0
+        reparto.forEach { (pedidoId, despachador) ->
+            val pedido = pedidos.firstOrNull { it.id == pedidoId }
+                ?: return@forEach
+            // Releer: pudo asignarse/cambiar de estado.
+            val fresco = db.pedidoDao().porId(pedidoId)
+                ?: return@forEach
+            if (fresco.estado != EstadoPedido.PENDIENTE ||
+                fresco.asignadoUsuario.isNotBlank()
+            ) return@forEach
+            db.pedidoDao().actualizar(
+                fresco.copy(
+                    asignadoUsuario =
+                        despachador.usuario.lowercase(),
+                    asignadoNombre = despachador.nombre,
+                    actualizadoEn = ahora,
+                    pendienteSubir = true
+                )
+            )
+            cuantos++
+        }
+        cuantos
+    }
+    if (asignados > 0) {
+        programarSubidaPedidos(db)
+        NotificacionesPedidos.reprogramar(db)
+    }
+    return asignados
+}
+
+// Reasignar a mano (o quitar responsable con null). Solo
+// PENDIENTE: un Listo conserva el suyo, entregado y
+// cancelado no se tocan.
+suspend fun asignarResponsable(
+    db: AppDatabase, pedido: Pedido, responsable: Usuario?
+): Boolean {
+    val ahora = System.currentTimeMillis()
+    val hecho = db.withTransaction {
+        val fresco = db.pedidoDao().porId(pedido.id)
+            ?: return@withTransaction false
+        if (fresco.estado != EstadoPedido.PENDIENTE) {
+            return@withTransaction false
+        }
+        db.pedidoDao().actualizar(
+            fresco.copy(
+                asignadoUsuario =
+                    responsable?.usuario?.lowercase() ?: "",
+                asignadoNombre = responsable?.nombre ?: "",
+                actualizadoEn = ahora,
+                pendienteSubir = true
+            )
+        )
+        true
+    }
+    if (hecho) {
+        programarSubidaPedidos(db)
+        NotificacionesPedidos.reprogramar(db)
+    }
+    return hecho
+}
+
+// Marcar/quitar "en turno hoy" (propio o desde Usuarios
+// por Admin). Viaja con la sync de usuarios.
+suspend fun marcarEnTurno(
+    db: AppDatabase, usuario: Usuario, enTurno: Boolean
+) {
+    val fresco = db.usuarioDao().porId(usuario.id) ?: usuario
+    db.usuarioDao().actualizar(
+        fresco.copy(
+            enTurnoFecha = if (enTurno) hoyFechaDia() else "",
+            actualizadoEn = System.currentTimeMillis(),
+            pendienteSubir = true
+        )
+    )
+    programarSubidaUsuarios(db)
 }

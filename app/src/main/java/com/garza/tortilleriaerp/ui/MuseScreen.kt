@@ -1,5 +1,7 @@
 package com.garza.tortilleriaerp.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -17,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -26,6 +30,7 @@ import com.garza.tortilleriaerp.data.EstadoTicket
 import com.garza.tortilleriaerp.data.Unidad
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.saldoCentavos
+import com.garza.tortilleriaerp.util.horaAmPm
 import com.garza.tortilleriaerp.util.pesos
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -133,6 +138,18 @@ fun MuseScreen(
             .get(Calendar.HOUR_OF_DAY)
     }.maxByOrNull { it.value.size }?.key
 
+    // Ventas de hoy por hora, para la grafica de barras.
+    val ventasPorHoraHoy = tickets
+        .filter { it.fechaDia == hoy }
+        .groupBy {
+            Calendar.getInstance()
+                .apply { timeInMillis = it.fechaHoraCreacion }
+                .get(Calendar.HOUR_OF_DAY)
+        }
+        .mapValues { (_, delHora) ->
+            delHora.sumOf { it.totalCentavos }
+        }
+
     // Por cobrar: total, cantidad y el mas antiguo.
     val porCobrar = tickets.filter { it.estado == EstadoTicket.POR_COBRAR }
     val saldoPorCobrar = porCobrar.sumOf { it.saldoCentavos() }
@@ -142,25 +159,66 @@ fun MuseScreen(
             (24L * 60 * 60 * 1000)).toInt()
     }
 
-    // Recomendacion para manana: kg de tortillas vendidos en dias
-    // como manana (promedio), mas un colchon del 10%.
+    // Recomendacion para manana (corregida 21 dic: salian
+    // 218 kg, imposibles; Garza produce 50-120 kg al dia).
+    // La formula anterior promediaba (media) los kg de dias
+    // como manana en 70 dias +10%, sin tope: con el historial
+    // corto de la app (uso real desde ~19 dic) un dia de
+    // pruebas o atipico arrastraba la media, el respaldo
+    // promediaba tambien hoy a medio dia, y contaban completos
+    // los tickets devueltos.
+    // Nueva: MEDIANA de kg de tortilla de dias COMPLETOS
+    // recientes (28 dias, sin hoy), fuera dias atipicos de
+    // mas de 150 kg (pruebas), devueltos y lineas por pesar.
+    // Con al menos 2 dias como manana se usa su mediana; si
+    // no, la de todos los dias completos. Colchon +10% y tope
+    // de cordura de 120 kg (maximo normal de Garza). Sin
+    // minimo: si la mediana sale baja, recomienda bajo, como
+    // pidio temotobi el 20 dic ("no, dejalo asi").
     val diaSemanaManana = mananaCal.get(Calendar.DAY_OF_WEEK)
     val fechaPorTicket = tickets.associate { it.id to it.fechaDia }
+    val estadoPorTicket = tickets.associate { it.id to it.estado }
+    val hace28 = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_YEAR, -28)
+    }
+    val desde28 = formatoDia.format(hace28.time)
     val kgTortillaPorDia = lineas
         .filter {
-            it.unidad == Unidad.KG &&
-                it.nombreProducto.contains("tortilla", ignoreCase = true)
+            it.unidad == Unidad.KG && !it.porPesar &&
+                it.nombreProducto.contains("tortilla", ignoreCase = true) &&
+                estadoPorTicket[it.ticketId] !=
+                    EstadoTicket.DEVUELTO &&
+                estadoPorTicket[it.ticketId] !=
+                    EstadoTicket.DEVUELTO_PARCIAL
         }
         .groupBy { fechaPorTicket[it.ticketId] ?: "" }
         .mapValues { (_, ls) -> ls.sumOf { it.cantidad } }
-    val kgMismosDias = kgTortillaPorDia.filterKeys {
-        it.isNotEmpty() && diaSemana(it) == diaSemanaManana
+    val diasCompletos = kgTortillaPorDia.filterKeys {
+        it.isNotEmpty() && it != hoy && it >= desde28
+    }.filterValues { it > 0 && it <= 150.0 }
+    fun medianaKg(valores: Collection<Double>): Double? {
+        if (valores.isEmpty()) return null
+        val ordenados = valores.sorted()
+        val mitad = ordenados.size / 2
+        return if (ordenados.size % 2 == 1) ordenados[mitad]
+        else (ordenados[mitad - 1] + ordenados[mitad]) / 2
+    }
+    val kgMismosDias = diasCompletos.filterKeys {
+        diaSemana(it) == diaSemanaManana
     }.values
-    val kgRecomendados = if (kgMismosDias.isNotEmpty()) {
-        kgMismosDias.average() * 1.10
-    } else if (kgTortillaPorDia.isNotEmpty()) {
-        kgTortillaPorDia.values.average() * 1.10
-    } else null
+    val usaMismosDias = kgMismosDias.size >= 2
+    val diasBaseRecomendacion = if (usaMismosDias) {
+        kgMismosDias.size
+    } else {
+        diasCompletos.size
+    }
+    val kgSinTope = (if (usaMismosDias) {
+        medianaKg(kgMismosDias)
+    } else {
+        medianaKg(diasCompletos.values)
+    })?.times(1.10)
+    val kgRecomendados = kgSinTope?.coerceAtMost(120.0)
+    val recomendacionConTope = kgSinTope != null && kgSinTope > 120.0
     val bolasRecomendadas = kgRecomendados?.let {
         kotlin.math.ceil(it / 5.0).toInt()
     }
@@ -194,7 +252,7 @@ fun MuseScreen(
         .takeIf { it.isNotEmpty() }?.average()
     val masLentas = medidos.sortedByDescending { it.duracionVentaSeg }
         .take(3)
-    val formatoHora = SimpleDateFormat("HH:mm", Locale.US)
+    val formatoHora = SimpleDateFormat("h:mm a", Locale.US)
     fun productosDe(ticketId: Long): String =
         lineas.filter { it.ticketId == ticketId }
             .joinToString(", ") { it.nombreProducto }
@@ -283,7 +341,7 @@ fun MuseScreen(
                 )
                 TarjetaMuse(
                     titulo = "🕐 Hora pico",
-                    valor = horaPico?.let { "$it:00" } ?: "—",
+                    valor = horaPico?.let { horaAmPm("$it:00") } ?: "—",
                     detalle = "la hora con más tickets; " +
                         "ten todo listo antes",
                     modifier = Modifier.weight(1f)
@@ -314,6 +372,8 @@ fun MuseScreen(
                 )
             }
 
+
+            GraficaVentasPorHora(ventasPorHoraHoy)
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -399,10 +459,26 @@ fun MuseScreen(
                             "Te recomiendo preparar unos " +
                                 "${"%.0f".format(kgRecomendados)} kg de " +
                                 "tortillas (unas $bolasRecomendadas bolas " +
-                                "de 5 kg). Es el promedio de los " +
-                                "${nombreDia(diaSemanaManana)}s recientes " +
-                                "más un colchón del 10%, para que no te " +
-                                "quedes corto ni sobre demasiado."
+                                "de 5 kg). Es la mediana de " +
+                                (if (usaMismosDias) {
+                                    "los ${nombreDia(diaSemanaManana)}s " +
+                                        "recientes"
+                                } else {
+                                    "los últimos " +
+                                        "$diasBaseRecomendacion días " +
+                                        "completos"
+                                }) +
+                                " más un colchón del 10%" +
+                                (if (recomendacionConTope) {
+                                    ", con tope de 120 kg porque la " +
+                                        "cuenta salía más alta de lo " +
+                                        "que Garza produce en un día " +
+                                        "normal; si mañana es día " +
+                                        "fuerte, súbelo a tu criterio"
+                                } else {
+                                    ", para que no te quedes corto " +
+                                        "ni sobre demasiado"
+                                }) + "."
                         } else {
                             "Todavía no tengo historial suficiente para " +
                                 "recomendarte producción; en unos días de " +
@@ -449,6 +525,88 @@ private fun TarjetaMuse(
             if (detalle.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
                 Text(detalle, fontSize = 14.sp, color = VerdeOscuro)
+            }
+        }
+    }
+}
+
+// Grafica simple de barras: ventas de hoy por hora. Sin
+// librerias, solo cajas con altura proporcional al importe.
+@Composable
+private fun GraficaVentasPorHora(ventasPorHora: Map<Int, Long>) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = SuperficieGarza
+        ),
+        elevation = CardDefaults.cardElevation(2.dp)
+    ) {
+        Column(Modifier.padding(18.dp)) {
+            Text(
+                "📊 Ventas de hoy por hora",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = VerdeOscuro
+            )
+            Spacer(Modifier.height(10.dp))
+            if (ventasPorHora.isEmpty()) {
+                Text(
+                    "Todavía no hay ventas hoy; en cuanto vendan, " +
+                        "aquí se dibuja el día hora por hora.",
+                    fontSize = 14.sp,
+                    color = CafeClaro
+                )
+            } else {
+                val horas = ventasPorHora.keys.sorted()
+                val maximo = ventasPorHora.values.maxOrNull() ?: 1L
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    horas.forEach { hora ->
+                        val importe = ventasPorHora[hora] ?: 0L
+                        val fraccion = if (maximo > 0)
+                            importe.toFloat() / maximo else 0f
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment =
+                                Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                pesos(importe).removeSuffix(".00"),
+                                fontSize = 11.sp,
+                                color = CafeClaro
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(34.dp)
+                                    .height(
+                                        (18 + 92 * fraccion).dp
+                                    )
+                                    .background(
+                                        VerdeGarza,
+                                        androidx.compose.foundation.shape
+                                            .RoundedCornerShape(
+                                                topStart = 6.dp,
+                                                topEnd = 6.dp
+                                            )
+                                    )
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                horaAmPm("$hora:00")
+                                    .replace(":00", ""),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CafeGarza
+                            )
+                        }
+                    }
+                }
             }
         }
     }
