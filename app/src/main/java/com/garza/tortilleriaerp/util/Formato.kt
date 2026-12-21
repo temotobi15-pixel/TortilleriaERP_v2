@@ -96,7 +96,7 @@ fun normalizarFechaPedido(texto: String): String? {
     } catch (e: Exception) {
         null
     }
-    val iso = Regex("^(\d{4})-(\d{1,2})-(\d{1,2})$")
+    val iso = Regex("^(\\d{4})-(\\d{1,2})-(\\d{1,2})$")
         .matchEntire(limpio)
     if (iso != null) {
         val (anio, a, b) = iso.destructured
@@ -105,7 +105,7 @@ fun normalizarFechaPedido(texto: String): String? {
         if (aN > 12 && bN in 1..12) return valida(anioN, bN, aN)
         return null
     }
-    val latina = Regex("^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$")
+    val latina = Regex("^(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4})$")
         .matchEntire(limpio)
     if (latina != null) {
         val (dia, mes, anio) = latina.destructured

@@ -1228,7 +1228,7 @@ private fun PanelProductos(
     // deliberado con flechas, para cualquier vendedor.
     ordenandoCategorias: Boolean = false,
     onOrdenandoCategorias: (Boolean) -> Unit = {},
-    onMoverCategoria: (String, Int) -> Unit = {},
+    onMoverCategoria: (String, Int) -> Unit = { _, _ -> },
     productos: List<Producto>,
     onProducto: (Producto) -> Unit,
     onGrupo: (List<Producto>) -> Unit,
