@@ -27,6 +27,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +45,8 @@ import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.Seguridad
+import com.garza.tortilleriaerp.data.programarSubidaUsuarios
+import com.garza.tortilleriaerp.data.sincronizarUsuarios
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.util.pesos
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
@@ -56,18 +59,17 @@ import kotlinx.coroutines.launch
  * demás roles y App.kt también la protege).
  *
  * Alta / edición / desactivar con rol ADMIN, MOSTRADOR,
- * REPARTIDOR o TORTILLERA. La contraseña se guarda con la misma
- * huella SHA-256 del Login (Seguridad), nunca en texto plano.
+ * REPARTIDOR o TORTILLERA. La contraseña se guarda con la
+ * huella PBKDF2 del Login (Seguridad), nunca en texto plano.
  * pagoPorBola solo aparece y se guarda si el rol es TORTILLERA
  * (en los demás queda null, como marca la entidad). Nada se
  * borra: se desactiva con el interruptor Activo.
  *
- * OJO: por ahora los usuarios son LOCALES de cada tablet. Que un
- * usuario creado en la tablet Admin exista en las demás llega en
- * la fase 3 de sincronización (usuarios compartidos). Mientras,
- * hay que crear el mismo usuario en cada tablet donde vaya a
- * entrar. La tabla Usuario ya existía desde el esquema v1, así
- * que NO hay cambio de esquema ni migración.
+ * Usuarios GLOBALES (2026-12-21): crear/editar/desactivar
+ * aqui se refleja en las demas tablets y celulares via
+ * Supabase (el cambio mas reciente gana por nombre de
+ * usuario); sin internet queda pendiente y sube solo.
+ * La contrasena viaja solo como huella PBKDF2 con sal.
  */
 
 // Nombre visible de cada rol.
@@ -89,6 +91,8 @@ fun UsuariosScreen(
         .collectAsState(initial = emptyList())
     var editando by remember { mutableStateOf<Usuario?>(null) }
     var creandoNuevo by remember { mutableStateOf(false) }
+    // Al abrir, traer usuarios creados en otros aparatos.
+    LaunchedEffect(Unit) { sincronizarUsuarios(db) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         EncabezadoGarza(titulo = "Usuarios", onVolver = onVolver)
@@ -96,9 +100,9 @@ fun UsuariosScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 Text(
                     "Toca un usuario para editarlo o desactivarlo. " +
-                        "Los usuarios viven en esta tablet; que se " +
-                        "compartan entre tablets llega en la fase 3 " +
-                        "de sincronización.",
+                        "Los usuarios son globales: lo que cambies " +
+                        "aquí se refleja en las demás tablets y " +
+                        "celulares al sincronizar.",
                     fontSize = 13.sp,
                     color = CafeClaro,
                     modifier = Modifier.padding(16.dp)
@@ -259,9 +263,8 @@ private fun FormularioUsuario(
                     nombre = nombre.trim(),
                     usuario = usuarioLimpio,
                     contrasenaHash = when {
-                        contrasena.isNotEmpty() -> Seguridad.huella(
-                            usuarioLimpio, contrasena
-                        )
+                        contrasena.isNotEmpty() ->
+                            Seguridad.nuevaHuella(contrasena)
                         else -> usuarioInicial?.contrasenaHash ?: ""
                     },
                     rol = rol,
@@ -270,13 +273,18 @@ private fun FormularioUsuario(
                     else usuarioInicial?.codigoQR,
                     activo = activo,
                     cambiarContrasena =
-                        usuarioInicial?.cambiarContrasena ?: false
+                        usuarioInicial?.cambiarContrasena ?: false,
+                    // Global: este cambio es el mas reciente
+                    // y sube solo a los demas aparatos.
+                    actualizadoEn = System.currentTimeMillis(),
+                    pendienteSubir = true
                 )
                 if (usuarioInicial == null) {
                     db.usuarioDao().insertar(guardado)
                 } else {
                     db.usuarioDao().actualizar(guardado)
                 }
+                programarSubidaUsuarios(db)
                 onCerrar()
             }
         }
@@ -307,8 +315,8 @@ private fun FormularioUsuario(
                     onValueChange = { usuarioTexto = it },
                     label = { Text("Usuario (para entrar)") },
                     singleLine = true,
-                    // Al editar no se cambia: la huella de la
-                    // contraseña lleva el usuario como sal.
+                    // Al editar no se cambia: es la identidad
+                    // global del usuario en todos los aparatos.
                     enabled = usuarioInicial == null,
                     modifier = Modifier.fillMaxWidth()
                 )

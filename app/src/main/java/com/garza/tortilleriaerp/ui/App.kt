@@ -21,6 +21,8 @@ import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.Seccion
 import com.garza.tortilleriaerp.data.TicketBorrador
 import com.garza.tortilleriaerp.data.Usuario
+import com.garza.tortilleriaerp.data.iniciarVigilanciaRed
+import com.garza.tortilleriaerp.data.programarSincronizacionAutomatica
 import com.garza.tortilleriaerp.data.sembrarSiHaceFalta
 import com.garza.tortilleriaerp.util.hoyFechaDia
 import com.garza.tortilleriaerp.util.imprimirAbono
@@ -35,8 +37,9 @@ import kotlinx.coroutines.launch
  * VENTAS v1 COMPLETA: Login, Inicio, Ventas, Cobrar, Productos,
  * Recibos, Caja, Turno, Administración y Diseño del ticket con
  * impresión térmica Bluetooth de 58 mm. Usuarios y Apariencia se agregaron el
- * 2026-12-18 (solo Admin; usuarios locales por tablet, la
- * sincronización de usuarios es la fase 3). Producción se
+ * 2026-12-18 (solo Admin). Desde 2026-12-21 los usuarios y
+ * permisos son globales entre tablets y celulares.
+ * Producción se
  * agrega el próximo año.
  */
 enum class Pantalla {
@@ -59,6 +62,27 @@ fun GarzaApp(db: AppDatabase) {
     LaunchedEffect(Unit) {
         sembrarSiHaceFalta(db)
         listo = true
+        // Usuarios globales: sincronizar al abrir (antes del
+        // login) y en cuanto vuelva internet. Sin red no
+        // pasa nada: se entra con la copia local.
+        iniciarVigilanciaRed(contexto, db)
+        programarSincronizacionAutomatica(db)
+    }
+    // Si en otro aparato cambian el rol o desactivan al
+    // usuario en sesion, esta sesion se actualiza sola (y se
+    // cierra si lo desactivaron).
+    val usuariosDb by db.usuarioDao().todos()
+        .collectAsState(initial = emptyList())
+    LaunchedEffect(usuariosDb, sesion?.id) {
+        val actual = sesion ?: return@LaunchedEffect
+        val fresco = usuariosDb.firstOrNull { it.id == actual.id }
+            ?: return@LaunchedEffect
+        if (!fresco.activo) {
+            sesion = null
+            pantalla = Pantalla.LOGIN
+        } else if (fresco != actual) {
+            sesion = fresco
+        }
     }
 
     val configuracion by db.configuracionDao().observar()

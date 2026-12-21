@@ -193,12 +193,22 @@ data class Usuario(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val nombre: String,
     val usuario: String,                 // siempre en minúsculas
-    val contrasenaHash: String,          // huella SHA-256, nunca texto plano
+    // Huella PBKDF2 con sal (ver Seguridad.kt), nunca texto
+    // plano. Huellas viejas SHA-256 se migran al entrar.
+    val contrasenaHash: String,
     val rol: String = Rol.ADMIN,
     val pagoPorBolaCentavos: Long? = null, // solo TORTILLERA (próximo año)
     val codigoQR: String? = null,          // solo TORTILLERA (próximo año)
     val activo: Boolean = true,
-    val cambiarContrasena: Boolean = false // true en el Admin semilla
+    val cambiarContrasena: Boolean = false, // true en el Admin semilla
+    // Usuarios globales (v17): el nombre de usuario es la
+    // identidad en todos los aparatos; el cambio mas reciente
+    // gana. actualizadoEn 0 = anterior a v17 o Admin semilla
+    // sin tocar (ese no sube: baja el Admin global).
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true
 )
 
 @Entity(
@@ -697,9 +707,12 @@ data class PedidoLinea(
     val pendienteSubir: Boolean = true
 )
 
-// Permisos por rol (v15), locales por dispositivo como los
-// usuarios: Admin decide que secciones ve cada rol. Admin
-// siempre ve todo (no se guarda ni se puede quitar).
+// Permisos por rol (v15): Admin decide que secciones ve cada
+// rol. Admin siempre ve todo (no se guarda ni se puede
+// quitar). Desde v17 tambien son globales: viajan a todos
+// los aparatos como los usuarios, el cambio mas reciente
+// gana. Solo se guardan los que Admin toco; el resto usa
+// Seccion.porDefecto en cada aparato.
 @Entity(
     tableName = "PermisoRol",
     primaryKeys = ["rol", "seccion"]
@@ -707,5 +720,9 @@ data class PedidoLinea(
 data class PermisoRol(
     val rol: String,
     val seccion: String,
-    val permitido: Boolean
+    val permitido: Boolean,
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true
 )

@@ -14,6 +14,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -26,15 +27,18 @@ import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.PermisoRol
 import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.Seccion
+import com.garza.tortilleriaerp.data.programarSubidaUsuarios
+import com.garza.tortilleriaerp.data.sincronizarUsuarios
 import kotlinx.coroutines.launch
 
 /*
  * Roles y permisos (solo Admin): que secciones ve cada rol.
  * Admin siempre ve todo y no puede quitarse acceso. Los
- * usuarios y permisos viven en cada dispositivo por ahora
- * (sincronizarlos es la fase 3): el mismo usuario sirve en
- * tablet y celular, sin crear uno para cada aparato; en
- * celular, quien no es Admin solo levanta pedidos.
+ * usuarios y permisos son GLOBALES (2026-12-21): lo que se
+ * marque aqui llega a las demas tablets y celulares al
+ * sincronizar. El mismo usuario sirve en tablet y celular,
+ * sin crear uno para cada aparato; en celular, quien no es
+ * Admin solo levanta pedidos.
  */
 @Composable
 fun RolesScreen(db: AppDatabase, onVolver: () -> Unit) {
@@ -42,6 +46,8 @@ fun RolesScreen(db: AppDatabase, onVolver: () -> Unit) {
     val guardados by db.permisoRolDao().todos()
         .collectAsState(initial = emptyList())
     val mapa = guardados.associate { (it.rol to it.seccion) to it.permitido }
+    // Al abrir, traer permisos marcados en otros aparatos.
+    LaunchedEffect(Unit) { sincronizarUsuarios(db) }
 
     fun permitido(rol: String, seccion: String): Boolean =
         mapa[rol to seccion] ?: Seccion.porDefecto(rol, seccion)
@@ -59,8 +65,8 @@ fun RolesScreen(db: AppDatabase, onVolver: () -> Unit) {
                     "es Admin solo puede levantar pedidos; en " +
                     "tablet ve lo que marques aquí. El mismo " +
                     "usuario sirve en ambos aparatos. Usuarios " +
-                    "y permisos se guardan en cada dispositivo " +
-                    "por ahora.",
+                    "y permisos son globales: se comparten " +
+                    "entre tablets y celulares.",
                 color = CafeClaro,
                 fontSize = 15.sp
             )
@@ -99,9 +105,16 @@ fun RolesScreen(db: AppDatabase, onVolver: () -> Unit) {
                                         alcance.launch {
                                             db.permisoRolDao().guardar(
                                                 PermisoRol(
-                                                    rol, seccion, valor
+                                                    rol = rol,
+                                                    seccion = seccion,
+                                                    permitido = valor,
+                                                    actualizadoEn =
+                                                        System
+                                                            .currentTimeMillis(),
+                                                    pendienteSubir = true
                                                 )
                                             )
+                                            programarSubidaUsuarios(db)
                                         }
                                     }
                                 )

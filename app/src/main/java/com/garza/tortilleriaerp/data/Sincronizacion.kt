@@ -200,6 +200,49 @@ fun programarSubidaPedidos(db: AppDatabase) {
     lanzarTrabajoAutomatico(db)
 }
 
+/*
+ * Llamar al crear/editar/desactivar un usuario o cambiar un
+ * permiso de rol (usuarios globales, 2026-12-21). Todas las
+ * tablets/celulares suben lo suyo; sin red queda pendiente
+ * y se reintenta solo. El login offline sigue funcionando
+ * con la ultima copia sincronizada en Room.
+ */
+fun programarSubidaUsuarios(db: AppDatabase) {
+    subidaPendiente = true
+    _estadoSync.value = _estadoSync.value.copy(
+        tipo = TipoEstadoSync.PENDIENTE,
+        mensaje = "Usuario guardado; subiendo solo…"
+    )
+    lanzarTrabajoAutomatico(db)
+}
+
+/*
+ * Sincroniza SOLO usuarios y permisos, rapido. Lo usa el
+ * login cuando el usuario no existe local o la contrasena
+ * no coincide (p. ej. recien creado en otra tablet), y la
+ * pantalla Usuarios al abrir. Si no hay red o falta correr
+ * supabase-usuarios.sql devuelve false y no atora nada: se
+ * entra con la copia local.
+ */
+suspend fun sincronizarUsuarios(db: AppDatabase): Boolean =
+    candadoSync.withLock {
+        withContext(Dispatchers.IO) {
+            try {
+                val config = db.configuracionDao().obtener()
+                    ?: return@withContext false
+                val url = config.supabaseUrl.trim().trimEnd('/')
+                val llave = config.supabaseAnonKey.trim()
+                if (url.isBlank() || llave.isBlank()) {
+                    return@withContext false
+                }
+                sincronizarUsuariosInterno(db, url, llave, config)
+                true
+            } catch (e: Exception) {
+                false
+            }
+        }
+    }
+
 private fun lanzarTrabajoAutomatico(db: AppDatabase) {
     generacionAuto++
     if (trabajoAuto?.isActive == true) return
@@ -339,6 +382,30 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 } catch (e: Exception) {
                     errorPedidos = e.message ?: "sin conexión"
                 }
+                // Usuarios y permisos globales: bajar primero
+                // (el cambio mas reciente gana por nombre de
+                // usuario) y subir lo local mas nuevo. Va
+                // aparte y suave: si aun no se corre
+                // supabase-usuarios.sql, los usuarios siguen
+                // locales y nada mas se atora.
+                var usuariosAlDia = 0
+                var avisoUsuarios: String? = null
+                try {
+                    usuariosAlDia = sincronizarUsuariosInterno(
+                        db, url, llave, config
+                    )
+                } catch (e: Exception) {
+                    val m = e.message ?: ""
+                    if (m.contains("404") ||
+                        m.contains("PGRST205") ||
+                        m.contains("does not exist") ||
+                        m.contains("Could not find the table")
+                    ) {
+                        avisoUsuarios = " Usuarios aun locales: " +
+                            "corre supabase-usuarios.sql " +
+                            "en Supabase."
+                    }
+                }
                 // Catálogo y ventas van por separado: si uno
                 // falla (p. ej. catálogo aún vacío en la nube)
                 // el otro igual se intenta.
@@ -442,9 +509,12 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                                 " Tickets guardados compartidos " +
                                     "al día: $compartidos."
                             else "") +
-                            if (pedidosAlDia > 0)
+                            (if (pedidosAlDia > 0)
                                 " Pedidos al día: $pedidosAlDia."
-                            else ""
+                            else "") +
+                            (avisoUsuarios ?: if (usuariosAlDia > 0)
+                                " Usuarios al día: $usuariosAlDia."
+                            else "")
                     )
                 } else {
                     val faltanTablas = listOfNotNull(
@@ -503,6 +573,286 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
             }
         }
     }
+
+// ---------- Usuarios y permisos globales (2026-12-21) ----------
+
+/*
+ * Usuarios globales entre tablets y celulares (tablas
+ * usuarios_app y permisos_rol en Supabase, ver
+ * supabase-usuarios.sql). La identidad global es el nombre
+ * de usuario en minusculas (la pantalla Usuarios ya no lo
+ * deja cambiar al editar): si dos aparatos tienen el mismo
+ * usuario, es LA MISMA persona y gana el cambio mas
+ * reciente (actualizadoEn). Asi el Admin semilla de cada
+ * aparato nuevo no se duplica ni pisa al Admin global: nace
+ * con actualizadoEn 0 y pendienteSubir=false, y al
+ * sincronizar baja el de la nube.
+ *
+ * Orden seguro: primero se BAJA y se compara; solo sube lo
+ * local estrictamente mas nuevo que lo de la nube (o que no
+ * existe en la nube). Lo local anterior a v17
+ * (actualizadoEn 0, pendiente) sube solo si la nube no
+ * tiene ese usuario; si ya lo tiene, manda la nube (el
+ * primer aparato que sincronizo). Desactivar viaja como
+ * activo=false; nunca se borra un usuario.
+ *
+ * Contrasenas: solo viaja contrasenaHash (PBKDF2 con sal,
+ * ver Seguridad.kt), nunca texto plano. Si la huella local
+ * ya se migro a PBKDF2 al entrar y la de la nube aun es la
+ * vieja SHA-256 con la misma fecha, sube la mejora.
+ *
+ * Sin red o sin correr el SQL, esto lanza excepcion y quien
+ * llama lo trata suave: el login offline usa la ultima
+ * copia en Room.
+ */
+private suspend fun sincronizarUsuariosInterno(
+    db: AppDatabase, url: String, llave: String,
+    config: Configuracion
+): Int {
+    val ahora = System.currentTimeMillis()
+    val origen = config.nombreCaja.trim().ifBlank {
+        if (config.esTabletAdmin) "Admin" else "Caja sin nombre"
+    }
+    var alDia = 0
+
+    // ----- Usuarios -----
+    val remotos = JSONArray(
+        peticion("$url/rest/v1/usuarios_app?select=*", llave, "GET", null)
+    )
+    val locales = db.usuarioDao().todosAhora()
+    val localPorUsuario = locales.associateBy { it.usuario.lowercase() }
+    val usuariosEnNube = mutableSetOf<String>()
+    // Locales que deben subir, con la fecha que llevaran.
+    val porSubir = mutableListOf<Pair<Usuario, Long>>()
+
+    fun jsonUsuario(u: Usuario, fecha: Long): JSONObject =
+        JSONObject().apply {
+            put("usuario", u.usuario.lowercase())
+            put("nombre", u.nombre)
+            put("contrasena_hash", u.contrasenaHash)
+            put("rol", u.rol)
+            if (u.pagoPorBolaCentavos != null) {
+                put("pago_por_bola_centavos", u.pagoPorBolaCentavos)
+            } else {
+                put("pago_por_bola_centavos", JSONObject.NULL)
+            }
+            if (u.codigoQR.isNullOrBlank()) {
+                put("codigo_qr", JSONObject.NULL)
+            } else {
+                put("codigo_qr", u.codigoQR)
+            }
+            put("activo", u.activo)
+            put("cambiar_contrasena", u.cambiarContrasena)
+            put("actualizado_en", iso(fecha))
+            put("origen_tablet", origen)
+        }
+
+    for (i in 0 until remotos.length()) {
+        val o = remotos.getJSONObject(i)
+        val usuarioRemoto = o.optString("usuario").trim().lowercase()
+        if (usuarioRemoto.isBlank()) continue
+        usuariosEnNube.add(usuarioRemoto)
+        val fechaRemota = fechaMillis(o.optString("actualizado_en"))
+        val hashRemoto = o.optString("contrasena_hash")
+        val local = localPorUsuario[usuarioRemoto]
+        val remoto = Usuario(
+            id = local?.id ?: 0,
+            nombre = o.optString("nombre", usuarioRemoto),
+            usuario = usuarioRemoto,
+            contrasenaHash = hashRemoto,
+            rol = o.optString("rol", Rol.MOSTRADOR),
+            pagoPorBolaCentavos = if (o.isNull("pago_por_bola_centavos")) {
+                null
+            } else {
+                o.optLong("pago_por_bola_centavos")
+            },
+            codigoQR = if (o.isNull("codigo_qr")) null
+            else o.optString("codigo_qr").takeIf { it.isNotBlank() },
+            activo = o.optBoolean("activo", true),
+            cambiarContrasena = o.optBoolean("cambiar_contrasena", false),
+            actualizadoEn = fechaRemota,
+            pendienteSubir = false
+        )
+        when {
+            local == null -> {
+                // Usuario nuevo de otro aparato: entra local
+                // tal cual, listo para iniciar sesion aqui.
+                try {
+                    db.usuarioDao().insertar(remoto)
+                } catch (e: Exception) {
+                    // Codigo QR repetido con otro usuario
+                    // local (indice unico): entra sin QR.
+                    db.usuarioDao().insertar(remoto.copy(codigoQR = null))
+                }
+                alDia++
+            }
+            fechaRemota > local.actualizadoEn -> {
+                // La nube trae el cambio mas reciente: manda.
+                try {
+                    db.usuarioDao().actualizar(remoto)
+                } catch (e: Exception) {
+                    db.usuarioDao().actualizar(
+                        remoto.copy(codigoQR = local.codigoQR)
+                    )
+                }
+                alDia++
+            }
+            local.pendienteSubir &&
+                local.actualizadoEn > fechaRemota -> {
+                porSubir.add(local to local.actualizadoEn)
+            }
+            local.pendienteSubir &&
+                fechaRemota == local.actualizadoEn -> {
+                val mismaPersona =
+                    local.nombre == remoto.nombre &&
+                        local.rol == remoto.rol &&
+                        local.activo == remoto.activo &&
+                        local.cambiarContrasena ==
+                        remoto.cambiarContrasena &&
+                        local.pagoPorBolaCentavos ==
+                        remoto.pagoPorBolaCentavos
+                if (mismaPersona &&
+                    !Seguridad.esLegado(local.contrasenaHash) &&
+                    Seguridad.esLegado(hashRemoto)
+                ) {
+                    // Solo mejoro el formato de la huella al
+                    // entrar (misma contrasena): sube PBKDF2.
+                    porSubir.add(local to local.actualizadoEn)
+                } else if (mismaPersona &&
+                    local.contrasenaHash == hashRemoto
+                ) {
+                    // Ya estaba en la nube tal cual.
+                    db.usuarioDao().actualizar(
+                        local.copy(pendienteSubir = false)
+                    )
+                    alDia++
+                } else {
+                    // Misma fecha, datos distintos: manda la
+                    // nube para que todos converjan igual.
+                    try {
+                        db.usuarioDao().actualizar(remoto)
+                    } catch (e: Exception) {
+                        db.usuarioDao().actualizar(
+                            remoto.copy(codigoQR = local.codigoQR)
+                        )
+                    }
+                    alDia++
+                }
+            }
+            else -> alDia++
+        }
+    }
+    // Locales que la nube aun no conoce: suben si estan
+    // pendientes. El Admin semilla sin tocar no esta
+    // pendiente y nunca sube solo.
+    locales.forEach { local ->
+        if (local.usuario.lowercase() !in usuariosEnNube &&
+            local.pendienteSubir
+        ) {
+            val fecha = if (local.actualizadoEn > 0) {
+                local.actualizadoEn
+            } else {
+                ahora
+            }
+            porSubir.add(local to fecha)
+        }
+    }
+    if (porSubir.isNotEmpty()) {
+        val cuerpo = JSONArray()
+        porSubir.forEach { (u, fecha) -> cuerpo.put(jsonUsuario(u, fecha)) }
+        peticion(
+            "$url/rest/v1/usuarios_app?on_conflict=usuario",
+            llave, "POST", cuerpo.toString(), upsert = true
+        )
+        porSubir.forEach { (u, fecha) ->
+            db.usuarioDao().actualizar(
+                u.copy(actualizadoEn = fecha, pendienteSubir = false)
+            )
+            alDia++
+        }
+    }
+
+    // ----- Permisos por rol -----
+    val permisosRemotos = JSONArray(
+        peticion("$url/rest/v1/permisos_rol?select=*", llave, "GET", null)
+    )
+    val permisosLocales = db.permisoRolDao().todosAhora()
+    val localPorClave = permisosLocales.associateBy {
+        it.rol + "|" + it.seccion
+    }
+    val clavesEnNube = mutableSetOf<String>()
+    val permisosPorSubir = mutableListOf<Pair<PermisoRol, Long>>()
+    for (i in 0 until permisosRemotos.length()) {
+        val o = permisosRemotos.getJSONObject(i)
+        val rol = o.optString("rol")
+        val seccion = o.optString("seccion")
+        if (rol.isBlank() || seccion.isBlank()) continue
+        val clave = rol + "|" + seccion
+        clavesEnNube.add(clave)
+        val fechaRemota = fechaMillis(o.optString("actualizado_en"))
+        val remoto = PermisoRol(
+            rol = rol,
+            seccion = seccion,
+            permitido = o.optBoolean("permitido", false),
+            actualizadoEn = fechaRemota,
+            pendienteSubir = false
+        )
+        val local = localPorClave[clave]
+        when {
+            local == null -> db.permisoRolDao().guardar(remoto)
+            fechaRemota > local.actualizadoEn ->
+                db.permisoRolDao().guardar(remoto)
+            local.pendienteSubir &&
+                local.actualizadoEn > fechaRemota ->
+                permisosPorSubir.add(local to local.actualizadoEn)
+            local.pendienteSubir &&
+                fechaRemota == local.actualizadoEn -> {
+                if (local.permitido == remoto.permitido) {
+                    db.permisoRolDao().guardar(
+                        local.copy(pendienteSubir = false)
+                    )
+                } else {
+                    db.permisoRolDao().guardar(remoto)
+                }
+            }
+        }
+    }
+    permisosLocales.forEach { local ->
+        val clave = local.rol + "|" + local.seccion
+        if (clave !in clavesEnNube && local.pendienteSubir) {
+            val fecha = if (local.actualizadoEn > 0) {
+                local.actualizadoEn
+            } else {
+                ahora
+            }
+            permisosPorSubir.add(local to fecha)
+        }
+    }
+    if (permisosPorSubir.isNotEmpty()) {
+        val cuerpo = JSONArray()
+        permisosPorSubir.forEach { (permiso, fecha) ->
+            cuerpo.put(JSONObject().apply {
+                put("rol", permiso.rol)
+                put("seccion", permiso.seccion)
+                put("permitido", permiso.permitido)
+                put("actualizado_en", iso(fecha))
+                put("origen_tablet", origen)
+            })
+        }
+        peticion(
+            "$url/rest/v1/permisos_rol?on_conflict=rol,seccion",
+            llave, "POST", cuerpo.toString(), upsert = true
+        )
+        permisosPorSubir.forEach { (permiso, fecha) ->
+            db.permisoRolDao().guardar(
+                permiso.copy(
+                    actualizadoEn = fecha, pendienteSubir = false
+                )
+            )
+        }
+    }
+    return alDia
+}
 
 // ---------- Subida (solo tablet Admin) ----------
 
@@ -723,7 +1073,8 @@ private suspend fun subirVentas(
     }
     var subidos = 0
 
-    // Nombre de usuario como foto (Usuario sube en fase 3).
+    // Nombre de usuario como foto en ventas/pedidos
+    // (los usuarios ya son globales, ver arriba).
     val nombresUsuario = mutableMapOf<Long, String>()
     suspend fun nombreUsuario(id: Long?): String {
         if (id == null) return ""

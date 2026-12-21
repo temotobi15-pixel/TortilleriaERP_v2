@@ -38,6 +38,10 @@ interface PermisoRolDao {
     @Query("SELECT * FROM PermisoRol")
     fun todos(): Flow<List<PermisoRol>>
 
+    // Para sincronizar permisos globales (v17).
+    @Query("SELECT * FROM PermisoRol")
+    suspend fun todosAhora(): List<PermisoRol>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun guardar(permiso: PermisoRol)
 }

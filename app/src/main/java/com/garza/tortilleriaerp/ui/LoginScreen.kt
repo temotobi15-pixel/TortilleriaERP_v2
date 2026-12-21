@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.Seguridad
+import com.garza.tortilleriaerp.data.programarSubidaUsuarios
+import com.garza.tortilleriaerp.data.sincronizarUsuarios
 import com.garza.tortilleriaerp.data.Usuario
 import kotlinx.coroutines.launch
 
@@ -54,17 +56,49 @@ fun LoginScreen(
         entrando = true
         error = null
         alcance.launch {
-            val usuario = db.usuarioDao()
+            // Primero la copia local: sin internet se entra
+            // igual con la ultima sincronizada. Solo si no
+            // entra se sincronizan usuarios globales y se
+            // reintenta (usuario recien creado en otra
+            // tablet o contrasena cambiada alla).
+            val inicial = db.usuarioDao()
                 .porUsuario(usuarioTexto.trim().lowercase())
+            val encontrado = if (inicial == null ||
+                !Seguridad.coincide(inicial, contrasena) ||
+                !inicial.activo
+            ) {
+                sincronizarUsuarios(db)
+                db.usuarioDao()
+                    .porUsuario(usuarioTexto.trim().lowercase())
+            } else {
+                inicial
+            }
             entrando = false
             when {
-                usuario == null || !Seguridad.coincide(usuario, contrasena) ->
+                encontrado == null ||
+                    !Seguridad.coincide(encontrado, contrasena) ->
                     error = "Usuario o contraseña incorrectos"
-                !usuario.activo ->
+                !encontrado.activo ->
                     error = "Este usuario está desactivado. Pide ayuda al Admin."
-                usuario.cambiarContrasena ->
-                    usuarioPorCambiar = usuario
-                else -> onEntrar(usuario)
+                encontrado.cambiarContrasena ->
+                    usuarioPorCambiar = encontrado
+                else -> {
+                    // Huella vieja SHA-256: se migra a PBKDF2
+                    // ahora que la contrasena ya se verifico.
+                    // No cambia actualizadoEn (no es un cambio
+                    // de contrasena); la mejora sube sola.
+                    var sesion = encontrado
+                    if (Seguridad.esLegado(encontrado.contrasenaHash)) {
+                        sesion = encontrado.copy(
+                            contrasenaHash =
+                                Seguridad.nuevaHuella(contrasena),
+                            pendienteSubir = true
+                        )
+                        db.usuarioDao().actualizar(sesion)
+                        programarSubidaUsuarios(db)
+                    }
+                    onEntrar(sesion)
+                }
             }
         }
     }
@@ -170,13 +204,34 @@ fun LoginScreen(
                         nueva != repetir ->
                             errorCambio = "Las contraseñas no coinciden"
                         else -> alcance.launch {
+                            // Aparato nuevo: si ya hay Admin
+                            // global en la nube, bajarlo antes
+                            // de cambiar la temporal para no
+                            // pisarlo. Si bajo, se entra con
+                            // la contrasena global de siempre.
+                            sincronizarUsuarios(db)
+                            val fresco = db.usuarioDao()
+                                .porUsuario(porCambiar.usuario)
+                            if (fresco != null &&
+                                fresco.actualizadoEn > 0 &&
+                                !fresco.cambiarContrasena
+                            ) {
+                                usuarioPorCambiar = null
+                                error = "Ya bajó el Admin global: " +
+                                    "entra con tu contraseña " +
+                                    "de siempre."
+                                return@launch
+                            }
                             val actualizado = porCambiar.copy(
-                                contrasenaHash = Seguridad.huella(
-                                    porCambiar.usuario, nueva
-                                ),
-                                cambiarContrasena = false
+                                contrasenaHash =
+                                    Seguridad.nuevaHuella(nueva),
+                                cambiarContrasena = false,
+                                actualizadoEn =
+                                    System.currentTimeMillis(),
+                                pendienteSubir = true
                             )
                             db.usuarioDao().actualizar(actualizado)
+                            programarSubidaUsuarios(db)
                             usuarioPorCambiar = null
                             onEntrar(actualizado)
                         }

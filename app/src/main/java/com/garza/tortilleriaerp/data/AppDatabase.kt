@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PedidoLinea::class,
         PermisoRol::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -56,7 +56,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRACION_6_7, MIGRACION_7_8, MIGRACION_8_9,
                     MIGRACION_9_10, MIGRACION_10_11, MIGRACION_11_12,
                     MIGRACION_12_13, MIGRACION_13_14, MIGRACION_14_15,
-                    MIGRACION_15_16
+                    MIGRACION_15_16, MIGRACION_16_17
                 )
                     .build().also { instancia = it }
             }
@@ -395,5 +395,28 @@ val MIGRACION_15_16 = object : androidx.room.migration.Migration(15, 16) {
             "ALTER TABLE `Configuracion` ADD COLUMN " +
                 "`capacidadPedidosKgHora` REAL NOT NULL DEFAULT 20"
         )
+    }
+}
+
+// Migracion 16 -> 17 (usuarios globales, 2026-12-21): Usuario
+// y PermisoRol ganan actualizadoEn + pendienteSubir para
+// sincronizarse entre aparatos (el cambio mas reciente gana).
+// Solo agrega columnas con default; los usuarios existentes
+// quedan pendientes de subir una vez y el Admin semilla sin
+// tocar (actualizadoEn 0, pendiente 1 por default de columna:
+// la primera sincronizacion lo reconcilia por nombre de
+// usuario contra la nube, sin duplicar). No toca datos.
+val MIGRACION_16_17 = object : androidx.room.migration.Migration(16, 17) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        for (tabla in listOf("Usuario", "PermisoRol")) {
+            db.execSQL(
+                "ALTER TABLE `$tabla` ADD COLUMN " +
+                    "`actualizadoEn` INTEGER NOT NULL DEFAULT 0"
+            )
+            db.execSQL(
+                "ALTER TABLE `$tabla` ADD COLUMN " +
+                    "`pendienteSubir` INTEGER NOT NULL DEFAULT 1"
+            )
+        }
     }
 }

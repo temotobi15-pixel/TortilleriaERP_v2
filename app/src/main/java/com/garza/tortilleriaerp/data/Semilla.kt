@@ -38,10 +38,17 @@ suspend fun sembrarSiHaceFalta(db: AppDatabase) {
         Usuario(
             nombre = "Administrador",
             usuario = "admin",
-            contrasenaHash = Seguridad.huella("admin", "1234"),
+            contrasenaHash = Seguridad.nuevaHuella("1234"),
             rol = Rol.ADMIN,
             activo = true,
-            cambiarContrasena = true
+            cambiarContrasena = true,
+            // Semilla sin tocar: NO sube. Si ya existe el
+            // Admin global en la nube, la primera
+            // sincronizacion lo baja y reemplaza a este; si
+            // es el primer aparato, al cambiar la contrasena
+            // temporal se marca pendiente y sube como global.
+            actualizadoEn = 0,
+            pendienteSubir = false
         )
     )
 
