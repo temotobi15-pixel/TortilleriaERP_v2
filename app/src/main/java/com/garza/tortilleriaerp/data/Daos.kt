@@ -540,11 +540,31 @@ interface PedidoDao {
     )
     fun desdeFecha(desde: String): Flow<List<Pedido>>
 
+    // Como desdeFecha, pero un pedido activo (Pendiente/Listo)
+    // nunca desaparece aunque su fecha ya paso hace dias:
+    // antes un pendiente de hace 2 dias no salia ni en
+    // Pedidos ni en el semaforo y se olvidaba.
+    @Query(
+        "SELECT * FROM Pedido WHERE fechaRecogida >= :desde " +
+            "OR estado IN ('PENDIENTE', 'LISTO') " +
+            "ORDER BY fechaRecogida, horaRecogida"
+    )
+    fun visibles(desde: String): Flow<List<Pedido>>
+
     @Query(
         "SELECT * FROM Pedido WHERE fechaRecogida >= :desde " +
             "ORDER BY fechaRecogida, horaRecogida"
     )
     suspend fun desdeFechaAhora(desde: String): List<Pedido>
+
+    // Todos los pedidos activos (Pendiente/Listo), de
+    // cualquier fecha: para asegurarles su ticket guardado.
+    @Query(
+        "SELECT * FROM Pedido " +
+            "WHERE estado IN ('PENDIENTE', 'LISTO') " +
+            "ORDER BY fechaRecogida, horaRecogida"
+    )
+    suspend fun activosAhora(): List<Pedido>
 
     // Pedidos activos de hoy para el aviso de proximo.
     @Query(

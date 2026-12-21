@@ -149,18 +149,23 @@ fun FilaMonto(
             .padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        // La etiqueta toma el espacio sobrante y el monto
+        // nunca se parte en vertical (celular angosto).
         Text(
             etiqueta,
             fontSize = 16.sp,
             fontWeight = if (negrita) FontWeight.Bold else FontWeight.Normal,
-            color = color
+            color = color,
+            modifier = Modifier.weight(1f)
         )
         Spacer(Modifier.width(12.dp))
         Text(
             monto,
             fontSize = 16.sp,
             fontWeight = if (negrita) FontWeight.Bold else FontWeight.Normal,
-            color = color
+            color = color,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

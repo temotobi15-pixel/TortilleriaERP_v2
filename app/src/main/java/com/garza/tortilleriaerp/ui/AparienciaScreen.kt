@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -47,6 +49,7 @@ import kotlinx.coroutines.launch
  * al cerrar y abrir sigue igual. Es por tablet, como los
  * usuarios por ahora; las categorías conservan su color propio.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AparienciaScreen(
     db: AppDatabase,
@@ -57,6 +60,8 @@ fun AparienciaScreen(
     val flujoConfig = remember { db.configuracionDao().observar() }
     val configActual by flujoConfig.collectAsState(initial = null)
     val estiloActual = configActual?.estiloFrecuentes ?: "FONDO"
+    val capacidadActual =
+        configActual?.capacidadPedidosKgHora ?: 20.0
 
     Column(modifier = Modifier.fillMaxSize()) {
         EncabezadoGarza(titulo = "Apariencia", onVolver = onVolver)
@@ -142,6 +147,54 @@ fun AparienciaScreen(
                                     )
                                 )
                             }
+                        }
+                    )
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+            Text(
+                "Capacidad de pedidos por hora",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = CafeGarza
+            )
+            Text(
+                "Kilos que las tortilleras alcanzan a producir " +
+                    "para una misma hora de recogida. Con 4 " +
+                    "tortilleras (5 kg en 40-60 min cada una) " +
+                    "lo conservador es 20 kg/hora. Si una hora " +
+                    "pasa el límite, Pedidos avisa y sugiere " +
+                    "otra hora, pero nunca bloquea guardar. " +
+                    "Se guarda en esta tablet: pon el mismo " +
+                    "valor en las demás.",
+                fontSize = 15.sp,
+                color = CafeClaro
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                listOf(15.0, 20.0, 25.0, 30.0).forEach { limite ->
+                    FilterChip(
+                        selected = capacidadActual == limite,
+                        onClick = {
+                            alcance.launch {
+                                val config = db.configuracionDao()
+                                    .obtener() ?: Configuracion()
+                                db.configuracionDao().actualizar(
+                                    config.copy(
+                                        capacidadPedidosKgHora = limite
+                                    )
+                                )
+                            }
+                        },
+                        label = {
+                            Text(
+                                "${limite.toInt()} kg/hora",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     )
                 }

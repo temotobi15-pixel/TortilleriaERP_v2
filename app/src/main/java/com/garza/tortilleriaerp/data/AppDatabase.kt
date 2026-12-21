@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PedidoLinea::class,
         PermisoRol::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -55,7 +55,8 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRACION_3_4, MIGRACION_4_5, MIGRACION_5_6,
                     MIGRACION_6_7, MIGRACION_7_8, MIGRACION_8_9,
                     MIGRACION_9_10, MIGRACION_10_11, MIGRACION_11_12,
-                    MIGRACION_12_13, MIGRACION_13_14, MIGRACION_14_15
+                    MIGRACION_12_13, MIGRACION_13_14, MIGRACION_14_15,
+                    MIGRACION_15_16
                 )
                     .build().also { instancia = it }
             }
@@ -380,6 +381,19 @@ val MIGRACION_14_15 = object : androidx.room.migration.Migration(14, 15) {
                 "`rol` TEXT NOT NULL, `seccion` TEXT NOT NULL, " +
                 "`permitido` INTEGER NOT NULL, " +
                 "PRIMARY KEY(`rol`, `seccion`))"
+        )
+    }
+}
+
+// Migracion 15 -> 16 (compilacion 5, 2026-12-20): limite de
+// capacidad de pedidos en kg/hora en Configuracion, con
+// default 20. Solo agrega una columna con default; no toca
+// datos y el APK se instala encima.
+val MIGRACION_15_16 = object : androidx.room.migration.Migration(15, 16) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `Configuracion` ADD COLUMN " +
+                "`capacidadPedidosKgHora` REAL NOT NULL DEFAULT 20"
         )
     }
 }

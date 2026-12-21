@@ -889,10 +889,14 @@ private fun TarjetaFrecuente(
         val mismaUnidad = grupo.all { it.unidad == producto.unidad }
         "${grupo.size} var. · desde " + pesos(desde) +
             if (!mismaUnidad) ""
-            else if (producto.unidad == Unidad.KG) " /kg" else " /pieza"
+            else if (producto.unidad == Unidad.KG) " /kg"
+            else if (producto.unidad == Unidad.LITRO) " /litro"
+            else " /pieza"
     } else {
         pesos(producto.precioCentavos) +
-            if (producto.unidad == Unidad.KG) " /kg" else " /pieza"
+            if (producto.unidad == Unidad.KG) " /kg"
+            else if (producto.unidad == Unidad.LITRO) " /litro"
+            else " /pieza"
     }
     val franjaCategoria = colorDeCategoria(colorCategoria)
     when (estilo) {
@@ -921,8 +925,8 @@ private fun TarjetaFrecuente(
                     producto.nombre,
                     fontWeight = FontWeight.Bold,
                     color = CafeGarza,
-                    fontSize = 14.sp,
-                    lineHeight = 16.sp,
+                    fontSize = 15.sp,
+                    lineHeight = 17.sp,
                     maxLines = 3,
                     overflow = androidx.compose.ui.text.style
                         .TextOverflow.Ellipsis
@@ -932,8 +936,8 @@ private fun TarjetaFrecuente(
                     precioTexto,
                     color = VerdeOscuro,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    lineHeight = 15.sp,
+                    fontSize = 14.sp,
+                    lineHeight = 16.sp,
                     maxLines = 2
                 )
             }
@@ -959,8 +963,8 @@ private fun TarjetaFrecuente(
                 fontWeight = FontWeight.Bold,
                 color = CafeGarza,
                 textAlign = TextAlign.Center,
-                fontSize = 13.sp,
-                lineHeight = 15.sp,
+                fontSize = 15.sp,
+                lineHeight = 17.sp,
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style
                     .TextOverflow.Ellipsis,
@@ -973,7 +977,7 @@ private fun TarjetaFrecuente(
                 color = VerdeOscuro,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 maxLines = 1,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -996,15 +1000,15 @@ private fun TarjetaFrecuente(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .background(SuperficieGarza.copy(alpha = 0.92f))
+                    .background(SuperficieGarza.copy(alpha = 0.96f))
                     .padding(horizontal = 7.dp, vertical = 4.dp)
             ) {
                 Text(
                     producto.nombre,
                     fontWeight = FontWeight.Bold,
                     color = CafeGarza,
-                    fontSize = 13.sp,
-                    lineHeight = 15.sp,
+                    fontSize = 14.sp,
+                    lineHeight = 16.sp,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style
                         .TextOverflow.Ellipsis
@@ -1013,8 +1017,8 @@ private fun TarjetaFrecuente(
                     precioTexto,
                     color = VerdeOscuro,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    lineHeight = 15.sp,
+                    fontSize = 14.sp,
+                    lineHeight = 16.sp,
                     maxLines = 1
                 )
             }
@@ -1285,7 +1289,10 @@ private fun PanelProductos(
                                         "desde " + pesos(desde) +
                                         if (!mismaUnidad) ""
                                         else if (producto.unidad == Unidad.KG)
-                                            " /kg" else " /pieza",
+                                            " /kg"
+                                        else if (producto.unidad ==
+                                            Unidad.LITRO
+                                        ) " /litro" else " /pieza",
                                     color = VerdeOscuro,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = if (esFrecuentes)
@@ -1296,7 +1303,10 @@ private fun PanelProductos(
                                 Text(
                                     pesos(producto.precioCentavos) +
                                         if (producto.unidad == Unidad.KG)
-                                            " /kg" else " /pieza",
+                                            " /kg"
+                                        else if (producto.unidad ==
+                                            Unidad.LITRO
+                                        ) " /litro" else " /pieza",
                                     color = VerdeOscuro,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = if (esFrecuentes)
@@ -1958,7 +1968,10 @@ private fun DialogoVariantes(
                             Text(
                                 pesos(opcion.precioCentavos) +
                                     if (opcion.unidad == Unidad.KG)
-                                        " /kg" else " /pieza",
+                                        " /kg"
+                                    else if (opcion.unidad ==
+                                        Unidad.LITRO
+                                    ) " /litro" else " /pieza",
                                 fontWeight = FontWeight.Bold,
                                 color = if (seleccionado)
                                     SobreSeleccionGarza else VerdeOscuro

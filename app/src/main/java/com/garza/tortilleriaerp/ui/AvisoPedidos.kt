@@ -44,18 +44,21 @@ import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
 
 /*
- * Semaforo de pedidos (compilacion 2): boton fijo que NO
- * desplaza la pantalla (antes era una franja que movia
- * Ventas). Rojo = pedidos vencidos o a menos de 1 hora,
- * amarillo = el mas proximo falta mas de 1 h y hasta 2 h,
- * verde = sin pedidos en las proximas 2 horas. Contador
- * tipo chat con cuantos urgen; al tocar se despliega la
+ * Semaforo de pedidos (compilacion 2, ajuste compilacion
+ * 3): boton fijo que NO desplaza la pantalla. Solo los
+ * PENDIENTES cuentan como urgencia: rojo = pendientes
+ * vencidos o a menos de 1 hora, amarillo = pendiente mas
+ * proximo falta mas de 1 h y hasta 2 h, verde = sin
+ * pendientes urgentes (aunque haya listos esperando).
+ * Los ya marcados Listo aparecen en la lista como "En
+ * espera de entrega" en verde, sin alerta. Contador tipo
+ * chat = pendientes urgentes; al tocar se despliega la
  * lista en dialogo, sin mover la pantalla de atras.
  */
 @Composable
 fun SemaforoPedidos(db: AppDatabase) {
     val ayer = LocalDate.now().minusDays(1).toString()
-    val pedidos by db.pedidoDao().desdeFecha(ayer)
+    val pedidos by db.pedidoDao().visibles(ayer)
         .collectAsState(initial = emptyList())
     var ahora by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) {
@@ -87,18 +90,21 @@ fun SemaforoPedidos(db: AppDatabase) {
         it.estado == EstadoPedido.PENDIENTE ||
             it.estado == EstadoPedido.LISTO
     }.sortedBy { minutosPara(it) }
-    val urgentes = activos.filter { minutosPara(it) < 60 }
-    val proximos = activos.filter { minutosPara(it) in 60..120 }
+    // Solo pendientes urgen; un Listo ya esta hecho y solo
+    // espera a que lo recojan y lo cobren.
+    val pendientes = activos.filter {
+        it.estado == EstadoPedido.PENDIENTE
+    }
+    val urgentes = pendientes.filter { minutosPara(it) < 60 }
+    val proximos = pendientes.filter {
+        minutosPara(it) in 60..120
+    }
     val color = when {
         urgentes.isNotEmpty() -> Color(0xFFC62828)
         proximos.isNotEmpty() -> Color(0xFFF9A825)
         else -> Color(0xFF2E7D32)
     }
-    val contador = when {
-        urgentes.isNotEmpty() -> urgentes.size
-        proximos.isNotEmpty() -> proximos.size
-        else -> 0
-    }
+    val contador = urgentes.size
 
     LaunchedEffect(urgentes.map { it.id }) {
         val nuevos = urgentes.filter { it.id !in sonados }
@@ -144,7 +150,16 @@ fun SemaforoPedidos(db: AppDatabase) {
             onDismissRequest = { mostrar = false },
             title = { Text("Pedidos próximos") },
             text = {
-                val lista = activos.filter { minutosPara(it) <= 120 }
+                // Pendientes proximos primero (urgencia real);
+                // despues los listos en espera de entrega.
+                val lista = activos.filter {
+                    minutosPara(it) <= 120
+                }.sortedWith(
+                    compareBy<Pedido> {
+                        if (it.estado == EstadoPedido.LISTO) 1
+                        else 0
+                    }.thenBy { minutosPara(it) }
+                )
                 if (lista.isEmpty()) {
                     Text(
                         "Sin pedidos en las próximas 2 horas. " +
@@ -169,23 +184,37 @@ fun SemaforoPedidos(db: AppDatabase) {
                                     color = CafeGarza,
                                     fontSize = 17.sp
                                 )
-                                Text(
-                                    when {
-                                        faltan > 0 ->
-                                            "Faltan $faltan min"
-                                        faltan == 0L -> "¡Ya es hora!"
-                                        else -> "¡Ya es hora! " +
-                                            "(${-faltan} min de " +
-                                            "retraso)"
-                                    } + " · Tomado por: " +
-                                        pedido.creadoPorNombre
-                                            .ifBlank { "—" },
-                                    color = if (faltan < 60) RojoError
-                                    else CafeClaro,
-                                    fontWeight = if (faltan < 60)
-                                        FontWeight.Bold
-                                    else FontWeight.Normal
-                                )
+                                if (pedido.estado ==
+                                    EstadoPedido.LISTO
+                                ) {
+                                    Text(
+                                        "En espera de entrega" +
+                                            " · Tomado por: " +
+                                            pedido.creadoPorNombre
+                                                .ifBlank { "—" },
+                                        color = VerdeOscuro,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                } else {
+                                    Text(
+                                        when {
+                                            faltan > 0 ->
+                                                "Faltan $faltan min"
+                                            faltan == 0L ->
+                                                "¡Ya es hora!"
+                                            else -> "¡Ya es hora! " +
+                                                "(${-faltan} min de " +
+                                                "retraso)"
+                                        } + " · Tomado por: " +
+                                            pedido.creadoPorNombre
+                                                .ifBlank { "—" },
+                                        color = if (faltan < 60)
+                                            RojoError else CafeClaro,
+                                        fontWeight = if (faltan < 60)
+                                            FontWeight.Bold
+                                        else FontWeight.Normal
+                                    )
+                                }
                             }
                         }
                     }

@@ -117,11 +117,9 @@ fun CobrarScreen(
     val puedeConfirmar = !procesando && !diaCerrado && !faltaPesar &&
         (!esEfectivo || (recibido != null && recibido >= total))
 
-    // Cantidades rapidas dinamicas segun el total: redondeos
-    // utiles hacia arriba (a 10, 50, 100, 200, 500, 1000 pesos).
-    // Ej. total $87 -> $90, $100, $200. Siempre arriba del
-    // total; el boton Exacto va aparte.
-    val rapidas = montosRapidos(total)
+    // Cobro expres (compilacion 5): botones de billetes
+    // comunes que se SUMAN al tocarlos (200 + 200 = 400),
+    // mas Exacto. En temporada casi nunca hay que teclear.
 
     fun confirmar() {
         if (!puedeConfirmar) return
@@ -183,7 +181,6 @@ fun CobrarScreen(
                         recibidoTexto = recibidoTexto,
                         onRecibido = { recibidoTexto = it },
                         total = total,
-                        rapidas = rapidas,
                         recibido = recibido,
                         cambio = cambio,
                         diaCerrado = diaCerrado,
@@ -223,7 +220,6 @@ fun CobrarScreen(
                         recibidoTexto = recibidoTexto,
                         onRecibido = { recibidoTexto = it },
                         total = total,
-                        rapidas = rapidas,
                         recibido = recibido,
                         cambio = cambio,
                         diaCerrado = diaCerrado,
@@ -439,7 +435,6 @@ private fun ControlesCobro(
     recibidoTexto: String,
     onRecibido: (String) -> Unit,
     total: Long,
-    rapidas: List<Long>,
     recibido: Long?,
     cambio: Long?,
     diaCerrado: Boolean,
@@ -483,6 +478,19 @@ private fun ControlesCobro(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(8.dp))
+            // Billetes que se suman: toca los que te dan.
+            // Exacto pone el total; Limpiar vuelve a cero
+            // para teclear a mano si hace falta.
+            fun sumarBillete(pesosBillete: Long) {
+                val actual = recibido ?: 0L
+                val nuevo = actual + pesosBillete * 100
+                onRecibido(
+                    if (nuevo % 100L == 0L) (nuevo / 100).toString()
+                    else String.format(
+                        java.util.Locale.US, "%.2f", nuevo / 100.0
+                    )
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = {
@@ -493,17 +501,51 @@ private fun ControlesCobro(
                             )
                         )
                     },
-                    modifier = Modifier.weight(1f)
-                ) { Text("Exacto") }
-                rapidas.forEach { monto ->
+                    modifier = Modifier.weight(1.3f)
+                ) {
+                    Text(
+                        "Exacto " +
+                            pesos(total).removeSuffix(".00"),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                listOf(20L, 50L, 100L).forEach { billete ->
                     OutlinedButton(
-                        onClick = {
-                            onRecibido((monto / 100).toString())
-                        },
+                        onClick = { sumarBillete(billete) },
                         modifier = Modifier.weight(1f)
-                    ) { Text(pesos(monto).removeSuffix(".00")) }
+                    ) {
+                        Text(
+                            "$" + billete,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(200L, 500L, 1000L).forEach { billete ->
+                    OutlinedButton(
+                        onClick = { sumarBillete(billete) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            "$" + billete,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = { onRecibido("") },
+                    modifier = Modifier.weight(1.3f)
+                ) { Text("Limpiar") }
+            }
+            Text(
+                "Toca los billetes que te dan: se suman solos.",
+                color = CafeClaro,
+                fontSize = 13.sp
+            )
             Spacer(Modifier.height(10.dp))
             when {
                 recibido == null -> Text(
@@ -572,20 +614,4 @@ private fun ControlesCobro(
             Text("Volver a Ventas (no se borra el ticket)")
         }
     }
-}
-
-// Montos rapidos para Cobrar: los redondeos hacia arriba que
-// un cliente realmente entrega, sin repetir y siempre >= total.
-private fun montosRapidos(totalCentavos: Long): List<Long> {
-    if (totalCentavos <= 0) return listOf(5000L, 10000L, 20000L)
-    val pasosPesos = listOf(10L, 20L, 50L, 100L, 200L, 500L, 1000L)
-    return pasosPesos
-        .map { paso ->
-            val pasoCentavos = paso * 100
-            ((totalCentavos + pasoCentavos - 1) / pasoCentavos) *
-                pasoCentavos
-        }
-        .filter { it > totalCentavos }
-        .distinct()
-        .take(3)
 }

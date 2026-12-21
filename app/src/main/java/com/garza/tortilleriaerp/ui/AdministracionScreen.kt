@@ -647,7 +647,14 @@ fun AdministracionScreen(
                                     abonoForma, usuario.id
                                 )
                                 procesando = false
-                                if (saldo < 0) {
+                                if (saldo == -2L) {
+                                    abonoError = "Ese ticket tiene " +
+                                        "productos por pesar: el " +
+                                        "abono puede ser parcial, " +
+                                        "pero para cerrarlo hay " +
+                                        "que pesarlos y cobrarlo " +
+                                        "en Cobrar."
+                                } else if (saldo < 0) {
                                     abonoError =
                                         "No se pudo registrar el abono"
                                 } else {

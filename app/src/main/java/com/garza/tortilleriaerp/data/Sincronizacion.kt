@@ -289,6 +289,16 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
     candadoSync.withLock {
         withContext(Dispatchers.IO) {
             try {
+                // Reconciliacion local primero, aunque no haya
+                // Supabase configurado: pedidos activos viejos
+                // (anteriores al enlace) obtienen su ticket
+                // guardado al abrir Pedidos/Ventas, que es
+                // cuando esto se llama. Lo creado sube abajo.
+                try {
+                    asegurarTicketsPedidosActivos(db)
+                } catch (e: Exception) {
+                    // No atorar la sincronizacion por esto.
+                }
                 val config = db.configuracionDao().obtener()
                     ?: return@withContext ResultadoSync(
                         false, "Falta la configuración de la app.",
@@ -369,13 +379,36 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 } catch (e: Exception) {
                     errorTickets = e.message ?: "sin conexión"
                 }
-                val pendientes = contarPendientesVentas(db)
-                val pendientesPedidos =
+                var pendientes = contarPendientesVentas(db)
+                var pendientesPedidos =
                     db.pedidoDao().contarPendientesSubir()
                 // Ticket de pedido cobrado en otra tablet:
                 // el pedido se marca Entregado aqui tambien.
                 try {
                     reconciliarPedidosConTickets(db)
+                } catch (e: Exception) {
+                    // No atorar la sincronizacion por esto.
+                }
+                // Pedidos que bajaron sin ticket (viejos o de
+                // otra tablet aun sin reconciliar): crearles su
+                // ticket guardado y subir enlace + ticket en
+                // esta misma vuelta.
+                try {
+                    if (asegurarTicketsPedidosActivos(db) > 0) {
+                        try {
+                            subirPedidos(db, url, llave, config)
+                        } catch (e: Exception) {
+                            // Queda pendiente; sube solo despues.
+                        }
+                        try {
+                            subirVentas(db, url, llave, config)
+                        } catch (e: Exception) {
+                            // Queda pendiente; sube solo despues.
+                        }
+                        pendientes = contarPendientesVentas(db)
+                        pendientesPedidos =
+                            db.pedidoDao().contarPendientesSubir()
+                    }
                 } catch (e: Exception) {
                     // No atorar la sincronizacion por esto.
                 }
@@ -1487,9 +1520,9 @@ private suspend fun subirPedidos(
  */
 private suspend fun reconciliarPedidosConTickets(db: AppDatabase) {
     val ahora = System.currentTimeMillis()
-    for (pedido in db.pedidoDao().desdeFechaAhora(
-        LocalDate.now().minusDays(7).toString()
-    )) {
+    // Activos de cualquier fecha: un pendiente viejo cuyo
+    // ticket se cobro tambien debe pasar a Entregado aqui.
+    for (pedido in db.pedidoDao().activosAhora()) {
         if (pedido.estado == EstadoPedido.ENTREGADO ||
             pedido.estado == EstadoPedido.CANCELADO
         ) continue
@@ -1539,6 +1572,27 @@ private suspend fun bajarPedidos(
             llave, "GET", null
         )
     )
+    // Un pedido activo de hace mas de un dia (anotado en
+    // otra tablet) tambien baja: si no, en esta tablet no
+    // existe y nadie lo produce. Va aparte y si esta
+    // segunda consulta falla, la bajada normal sigue.
+    try {
+        val viejosActivos = JSONArray(
+            peticion(
+                "$url/rest/v1/pedido?select=*" +
+                    "&fecha_recogida=lt.$desde" +
+                    "&estado=in.(PENDIENTE,LISTO)" +
+                    "&order=fecha_recogida.asc,hora_recogida.asc" +
+                    "&limit=500",
+                llave, "GET", null
+            )
+        )
+        for (i in 0 until viejosActivos.length()) {
+            remotos.put(viejosActivos.getJSONObject(i))
+        }
+    } catch (e: Exception) {
+        // Queda como antes: solo desde ayer en adelante.
+    }
     if (remotos.length() == 0) return 0
     val uuids = (0 until remotos.length())
         .map { remotos.getJSONObject(it).optString("uuid") }

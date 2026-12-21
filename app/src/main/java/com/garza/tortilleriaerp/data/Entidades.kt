@@ -562,7 +562,15 @@ data class Configuracion(
     // Estilo de tarjetas de "Lo mas frecuente" en esta tablet
     // (Apariencia, v12): FONDO / IZQUIERDA / ARRIBA.
     @androidx.room.ColumnInfo(defaultValue = "'FONDO'")
-    val estiloFrecuentes: String = "FONDO"
+    val estiloFrecuentes: String = "FONDO",
+    // Capacidad de pedidos (v16): kilos por hora que las
+    // tortilleras alcanzan a producir para recogida. 4
+    // tortilleras x 5 kg en 40-60 min = 20-30 kg/h; el
+    // limite conservador es 20. Solo avisa, nunca bloquea
+    // guardar un pedido. El Admin lo ajusta en Apariencia
+    // (por tablet, como el estilo de frecuentes).
+    @androidx.room.ColumnInfo(defaultValue = "20")
+    val capacidadPedidosKgHora: Double = 20.0
 )
 
 @Entity(

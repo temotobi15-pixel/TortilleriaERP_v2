@@ -98,18 +98,26 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
             delay(45_000)
         }
     }
-    val pedidos by db.pedidoDao().desdeFecha(ayer)
+    val pedidos by db.pedidoDao().visibles(ayer)
         .collectAsState(initial = emptyList())
     val ids = pedidos.map { it.id }.ifEmpty { listOf(-1L) }
     val lineas by db.pedidoDao().lineasDe(ids)
         .collectAsState(initial = emptyList())
     val lineasPorPedido = lineas.groupBy { it.pedidoId }
+    // Limite de capacidad kg/hora (Apariencia, solo Admin).
+    val configuracion by db.configuracionDao().observar()
+        .collectAsState(initial = null)
+    val limiteKgHora =
+        (configuracion?.capacidadPedidosKgHora ?: 20.0)
+            .takeIf { it > 0 } ?: 20.0
 
     fun activo(p: Pedido) = p.estado == EstadoPedido.PENDIENTE ||
         p.estado == EstadoPedido.LISTO
     val visibles = when (vista) {
+        // Hoy incluye los vencidos de dias anteriores que
+        // siguen activos: no se pierden de vista.
         VistaPedidos.HOY -> pedidos.filter {
-            it.fechaRecogida == hoy && activo(it)
+            it.fechaRecogida <= hoy && activo(it)
         }
         VistaPedidos.MANANA -> pedidos.filter {
             it.fechaRecogida == manana && activo(it)
@@ -134,7 +142,10 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
     }
     val activosResumen = if (fechaResumen == null) emptyList()
     else pedidos.filter { it.fechaRecogida == fechaResumen && activo(it) }
+    // Para producir solo cuentan los Pendientes: un Listo
+    // ya se hizo. El por cobrar de abajo si incluye listos.
     val resumen = activosResumen
+        .filter { it.estado == EstadoPedido.PENDIENTE }
         .flatMap { lineasPorPedido[it.id].orEmpty() }
         .groupBy { it.nombreProducto to it.unidad }
         .mapValues { (_, ls) -> ls.sumOf { it.cantidad } }
@@ -192,7 +203,7 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                     )
                 }
             }
-            if (resumen.isNotEmpty()) {
+            if (activosResumen.isNotEmpty()) {
                 item(key = "resumen") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -210,6 +221,13 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                                 color = VerdeOscuro,
                                 fontSize = 17.sp
                             )
+                            if (resumen.isEmpty()) {
+                                Text(
+                                    "Nada pendiente de producir: " +
+                                        "todo está listo.",
+                                    color = CafeClaro
+                                )
+                            }
                             resumen.forEach { (clave, cantidad) ->
                                 FilaMonto(
                                     etiqueta = clave.first,
@@ -233,6 +251,16 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                             )
                         }
                     }
+                }
+            }
+            if (fechaResumen != null) {
+                item(key = "capacidad") {
+                    TarjetaCapacidadDia(
+                        fecha = fechaResumen,
+                        pedidos = pedidos,
+                        lineasPorPedido = lineasPorPedido,
+                        limiteKgHora = limiteKgHora
+                    )
                 }
             }
             if (visibles.isEmpty()) {
@@ -266,6 +294,17 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
                                 color = VerdeOscuro,
                                 fontSize = 17.sp
                             )
+                        }
+                        if (vista == VistaPedidos.PROXIMOS) {
+                            item(key = "capacidad-$fecha") {
+                                TarjetaCapacidadDia(
+                                    fecha = fecha,
+                                    pedidos = pedidos,
+                                    lineasPorPedido =
+                                        lineasPorPedido,
+                                    limiteKgHora = limiteKgHora
+                                )
+                            }
                         }
                         items(delDia, key = { it.id }) { pedido ->
                             TarjetaPedido(
@@ -310,6 +349,9 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
             },
             inicial = null,
             lineasIniciales = emptyList(),
+            pedidosExistentes = pedidos,
+            lineasExistentes = lineasPorPedido,
+            limiteKgHora = limiteKgHora,
             onCancelar = { creando = false },
             onGuardar = { cliente, telefono, fecha, hora, nota, entradas ->
                 alcance.launch {
@@ -330,6 +372,9 @@ fun PedidosScreen(db: AppDatabase, usuario: Usuario, onVolver: () -> Unit) {
             fechaInicial = pedidoEditar.fechaRecogida,
             inicial = pedidoEditar,
             lineasIniciales = lineasPorPedido[pedidoEditar.id].orEmpty(),
+            pedidosExistentes = pedidos,
+            lineasExistentes = lineasPorPedido,
+            limiteKgHora = limiteKgHora,
             onCancelar = { editando = null },
             onGuardar = { cliente, telefono, fecha, hora, nota, entradas ->
                 alcance.launch {
@@ -371,7 +416,12 @@ private fun TarjetaPedido(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = SuperficieGarza)
     ) {
-        Column(Modifier.padding(14.dp)) {
+        // Celular vertical: la tarjeta es angosta, el precio
+        // baja a su propio renglon y nunca se parte en
+        // vertical; en tablet horizontal va en la misma fila.
+        BoxWithConstraints {
+            val estrecho = maxWidth < 520.dp
+            Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "${pedido.horaRecogida} · ${pedido.cliente}",
@@ -383,20 +433,51 @@ private fun TarjetaPedido(
                 Text(
                     textoEstadoPedido(pedido.estado),
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                     color = when (pedido.estado) {
                         EstadoPedido.LISTO -> VerdeOscuro
                         EstadoPedido.CANCELADO -> RojoError
                         else -> CafeClaro
                     }
                 )
-                Spacer(Modifier.width(12.dp))
+                if (!estrecho) {
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        pesos(pedido.totalCentavos) +
+                            if (lineas.any { it.porPesar })
+                                " + por pesar" else "",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        color = VerdeOscuro
+                    )
+                }
+            }
+            if (estrecho) {
                 Text(
                     pesos(pedido.totalCentavos) +
                         if (lineas.any { it.porPesar })
                             " + por pesar" else "",
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                     color = VerdeOscuro
+                )
+            }
+            if (pedido.fechaRecogida < hoyFechaDia() &&
+                (pedido.estado == EstadoPedido.PENDIENTE ||
+                    pedido.estado == EstadoPedido.LISTO)
+            ) {
+                Text(
+                    "⚠ Era para el " +
+                        fechaLegible(pedido.fechaRecogida) +
+                        " y sigue sin entregarse",
+                    color = RojoError,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
             if (pedido.pendienteSubir) {
@@ -430,58 +511,129 @@ private fun TarjetaPedido(
             if (pedido.nota.isNotBlank()) {
                 Text("Nota: ${pedido.nota}", color = CafeClaro)
             }
+            if (pedido.estado == EstadoPedido.LISTO) {
+                // Sin boton Entregado: pasa a Entregado solo al
+                // cobrar su ticket guardado en Ventas.
+                Text(
+                    "En espera de entrega · se entrega al " +
+                        "cobrar su ticket en Ventas",
+                    color = VerdeOscuro,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Acciones segun estado (texto, esPrincipal, accion).
+            val acciones: List<Triple<String, Boolean, () -> Unit>> =
                 when (pedido.estado) {
-                    EstadoPedido.PENDIENTE -> {
-                        BotonGrande(
-                            texto = "Marcar listo",
-                            onClick = { onEstado(EstadoPedido.LISTO) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        BotonSecundarioGarza(
-                            texto = "Editar pedido",
-                            onClick = onEditar,
-                            modifier = Modifier.weight(1f)
-                        )
-                        BotonSecundarioGarza(
-                            texto = "Cancelar",
-                            onClick = { onEstado(EstadoPedido.CANCELADO) },
-                            modifier = Modifier.weight(1f)
+                    EstadoPedido.PENDIENTE -> listOf(
+                        Triple("Marcar listo", true) {
+                            onEstado(EstadoPedido.LISTO)
+                        },
+                        Triple("Editar pedido", false) { onEditar() },
+                        Triple("Cancelar", false) {
+                            onEstado(EstadoPedido.CANCELADO)
+                        }
+                    )
+                    EstadoPedido.LISTO -> listOf(
+                        Triple("Editar pedido", false) { onEditar() },
+                        Triple("Cancelar", false) {
+                            onEstado(EstadoPedido.CANCELADO)
+                        }
+                    )
+                    // Entregado = ya cobrado en Ventas: no se
+                    // edita ni se reabre, o quedaria un pedido
+                    // activo cuyo ticket ya se cobro (sin forma
+                    // de cobrarlo otra vez) y la caja no cuadra.
+                    EstadoPedido.ENTREGADO -> emptyList()
+                    // Cancelado: primero reabrir y ya como
+                    // pendiente se edita; editarlo cancelado
+                    // resucitaba un ticket cobrable suelto.
+                    EstadoPedido.CANCELADO -> listOf(
+                        Triple("Reabrir como pendiente", false) {
+                            onEstado(EstadoPedido.PENDIENTE)
+                        }
+                    )
+                    else -> listOf(
+                        Triple("Editar pedido", false) { onEditar() },
+                        Triple("Reabrir como pendiente", false) {
+                            onEstado(EstadoPedido.PENDIENTE)
+                        }
+                    )
+                }
+            // Celular vertical: principal a todo lo ancho y los
+            // demas en 2 columnas (o apilados si el texto es
+            // largo), para que ningun boton se parta. Tablet
+            // horizontal: todos en una fila como antes.
+            if (pedido.estado == EstadoPedido.ENTREGADO) {
+                Text(
+                    "Entregado y cobrado en Ventas",
+                    color = VerdeOscuro,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            when {
+                acciones.isEmpty() -> Unit
+                estrecho && acciones.size >= 3 -> Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BotonAccionPedido(
+                        acciones[0], Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        horizontalArrangement =
+                            Arrangement.spacedBy(8.dp)
+                    ) {
+                        acciones.drop(1).forEach { accion ->
+                            BotonAccionPedido(
+                                accion, Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+                estrecho &&
+                    acciones.any { it.first.length > 14 } -> Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    acciones.forEach { accion ->
+                        BotonAccionPedido(
+                            accion, Modifier.fillMaxWidth()
                         )
                     }
-                    EstadoPedido.LISTO -> {
-                        BotonGrande(
-                            texto = "Entregado en mostrador",
-                            onClick = { onEstado(EstadoPedido.ENTREGADO) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        BotonSecundarioGarza(
-                            texto = "Editar pedido",
-                            onClick = onEditar,
-                            modifier = Modifier.weight(1f)
-                        )
-                        BotonSecundarioGarza(
-                            texto = "Cancelar",
-                            onClick = { onEstado(EstadoPedido.CANCELADO) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    else -> {
-                        BotonSecundarioGarza(
-                            texto = "Editar pedido",
-                            onClick = onEditar,
-                            modifier = Modifier.weight(1f)
-                        )
-                        BotonSecundarioGarza(
-                            texto = "Reabrir como pendiente",
-                            onClick = { onEstado(EstadoPedido.PENDIENTE) },
-                            modifier = Modifier.weight(1f)
+                }
+                else -> Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    acciones.forEach { accion ->
+                        BotonAccionPedido(
+                            accion, Modifier.weight(1f)
                         )
                     }
                 }
             }
+            }
         }
+    }
+}
+
+@Composable
+private fun BotonAccionPedido(
+    accion: Triple<String, Boolean, () -> Unit>,
+    modifier: Modifier = Modifier
+) {
+    if (accion.second) {
+        BotonGrande(
+            texto = accion.first,
+            onClick = accion.third,
+            modifier = modifier
+        )
+    } else {
+        BotonSecundarioGarza(
+            texto = accion.first,
+            onClick = accion.third,
+            modifier = modifier
+        )
     }
 }
 
@@ -501,6 +653,9 @@ private fun DialogoPedido(
     fechaInicial: String,
     inicial: Pedido?,
     lineasIniciales: List<PedidoLinea>,
+    pedidosExistentes: List<Pedido> = emptyList(),
+    lineasExistentes: Map<Long, List<PedidoLinea>> = emptyMap(),
+    limiteKgHora: Double = 20.0,
     onCancelar: () -> Unit,
     onGuardar: (
         cliente: String, telefono: String, fecha: String,
@@ -1009,6 +1164,26 @@ private fun DialogoPedido(
                                 " + por pesar" else "",
                             negrita = true
                         )
+                        if (fecha < hoy) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "⚠ Esa fecha ya pasó (" +
+                                    fechaLegible(fecha) +
+                                    "). Revisa si es la correcta; " +
+                                    "igual se puede guardar.",
+                                color = RojoError,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        AvisoCapacidadPedido(
+                            fecha = fecha,
+                            hora = hora,
+                            borrador = borrador,
+                            pedidosExistentes = pedidosExistentes,
+                            lineasExistentes = lineasExistentes,
+                            excluirPedidoId = inicial?.id,
+                            limiteKgHora = limiteKgHora
+                        )
                         if (error != null) {
                             Text(error!!, color = RojoError)
                         }
@@ -1168,4 +1343,229 @@ private fun raizBusqueda(texto: String): String {
                 else -> palabra
             }
         }
+}
+
+/*
+ * Capacidad de pedidos (compilacion 5): 4 tortilleras hacen
+ * 5 kg en 40-60 min cada una, o sea 20-30 kg por hora entre
+ * todas. El limite conservador (20 kg/hora, ajustable por el
+ * Admin en Apariencia) solo AVISA al capturar/editar y en el
+ * resumen por hora; nunca bloquea guardar, porque el cliente
+ * manda y a veces se puede apretar la produccion.
+ *
+ * Que cuenta como kilos:
+ * - Lineas en kg (incluidas las por pesar pedidas en kg):
+ *   su cantidad.
+ * - Piezas de un producto que se vende por kg y van por
+ *   pesar (10 largas, 50 gorditas): se estiman a 0.1 kg por
+ *   pieza. Es una estimacion cautelosa para no prometer de
+ *   mas; el peso real varia segun quien las haga.
+ * - Litros por pesar de un producto por kg: 1 litro ~ 1 kg.
+ * - Piezas/litros normales (sope por pieza, atole por
+ *   litro): no cuentan como kilos de tortillera.
+ * Solo cuentan pedidos PENDIENTES: un Listo ya se produjo.
+ */
+private const val KG_POR_PIEZA_POR_PESAR = 0.1
+
+private fun kgEstimados(
+    cantidad: Double,
+    unidad: String,
+    porPesar: Boolean,
+    unidadVenta: String
+): Double = when {
+    unidad == Unidad.KG -> cantidad
+    porPesar && unidad == Unidad.PIEZA &&
+        unidadVenta == Unidad.KG ->
+        cantidad * KG_POR_PIEZA_POR_PESAR
+    porPesar && unidad == Unidad.LITRO &&
+        unidadVenta == Unidad.KG -> cantidad
+    else -> 0.0
+}
+
+private fun kgDeLinea(linea: PedidoLinea): Double = kgEstimados(
+    linea.cantidad, linea.unidad, linea.porPesar, linea.unidadVenta
+)
+
+private fun kgDeEntrada(linea: LineaPedidoEntrada): Double =
+    kgEstimados(
+        linea.cantidad, linea.unidad, linea.porPesar,
+        linea.unidadVenta
+    )
+
+private fun formatoKg(kg: Double): String =
+    if (kg == kg.roundToLong().toDouble()) "${kg.roundToLong()} kg"
+    else String.format(Locale.US, "%.1f", kg) + " kg"
+
+private fun horaEntera(hora: String): Int =
+    (hora.substringBefore(":").toIntOrNull() ?: 12).coerceIn(0, 23)
+
+private fun kgComprometidos(
+    fecha: String,
+    hora: Int,
+    pedidos: List<Pedido>,
+    lineasPorPedido: Map<Long, List<PedidoLinea>>,
+    excluirPedidoId: Long? = null
+): Double = pedidos
+    .filter {
+        it.fechaRecogida == fecha &&
+            it.estado == EstadoPedido.PENDIENTE &&
+            horaEntera(it.horaRecogida) == hora &&
+            it.id != excluirPedidoId
+    }
+    .sumOf { pedido ->
+        lineasPorPedido[pedido.id].orEmpty().sumOf { kgDeLinea(it) }
+    }
+
+// Kilos comprometidos por hora del dia elegido, para ver de
+// un vistazo que horas ya estan llenas antes de anotar mas.
+@Composable
+private fun TarjetaCapacidadDia(
+    fecha: String,
+    pedidos: List<Pedido>,
+    lineasPorPedido: Map<Long, List<PedidoLinea>>,
+    limiteKgHora: Double
+) {
+    val porHora = pedidos
+        .filter {
+            it.fechaRecogida == fecha &&
+                it.estado == EstadoPedido.PENDIENTE
+        }
+        .groupBy { horaEntera(it.horaRecogida) }
+        .mapValues { (_, delHora) ->
+            delHora.sumOf { pedido ->
+                lineasPorPedido[pedido.id].orEmpty()
+                    .sumOf { kgDeLinea(it) }
+            }
+        }
+        .filterValues { it > 0 }
+        .entries.sortedBy { it.key }
+    if (porHora.isEmpty()) return
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = SuperficieGarza
+        )
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text(
+                "Kilos comprometidos por hora",
+                fontWeight = FontWeight.Bold,
+                color = VerdeOscuro,
+                fontSize = 17.sp
+            )
+            Text(
+                "Límite " + formatoKg(limiteKgHora) +
+                    "/hora · solo pedidos pendientes; las " +
+                    "piezas por pesar se estiman a 0.1 kg c/u",
+                color = CafeClaro,
+                fontSize = 13.sp
+            )
+            porHora.forEach { (hora, kg) ->
+                val pasa = kg > limiteKgHora
+                FilaMonto(
+                    etiqueta = String.format(
+                        "%02d:00-%02d:00", hora, (hora + 1) % 24
+                    ),
+                    monto = formatoKg(kg) +
+                        if (pasa) " ⚠ pasa el límite" else "",
+                    negrita = pasa,
+                    color = if (pasa) RojoError else CafeGarza
+                )
+            }
+        }
+    }
+}
+
+// Aviso al capturar/editar: cuanto lleva esa hora, cuanto
+// sumaria este pedido y, si pasa el límite, la siguiente
+// hora con espacio. Nunca bloquea Guardar.
+@Composable
+private fun AvisoCapacidadPedido(
+    fecha: String,
+    hora: String,
+    borrador: List<LineaPedidoEntrada>,
+    pedidosExistentes: List<Pedido>,
+    lineasExistentes: Map<Long, List<PedidoLinea>>,
+    excluirPedidoId: Long?,
+    limiteKgHora: Double
+) {
+    val kgEste = borrador.sumOf { kgDeEntrada(it) }
+    if (kgEste <= 0) return
+    val horaElegida = horaEntera(hora)
+    val kgOtros = kgComprometidos(
+        fecha, horaElegida, pedidosExistentes, lineasExistentes,
+        excluirPedidoId
+    )
+    val kgTotal = kgOtros + kgEste
+    val hayEstimadas = borrador.any {
+        it.porPesar && it.unidad == Unidad.PIEZA &&
+            it.unidadVenta == Unidad.KG
+    }
+    val notaEstimadas = if (hayEstimadas) {
+        " Las piezas por pesar se estiman a 0.1 kg cada una."
+    } else ""
+    Spacer(Modifier.height(8.dp))
+    if (kgTotal > limiteKgHora) {
+        val sugerencia = (horaElegida + 1..20).firstOrNull { h ->
+            kgComprometidos(
+                fecha, h, pedidosExistentes, lineasExistentes,
+                excluirPedidoId
+            ) + kgEste <= limiteKgHora
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = SuperficieGarza
+            )
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Text(
+                    "⚠ Esa hora ya lleva " + formatoKg(kgOtros) +
+                        " comprometidos; con este pedido (" +
+                        formatoKg(kgEste) + ") serían " +
+                        formatoKg(kgTotal) + " y el límite es " +
+                        formatoKg(limiteKgHora) +
+                        "/hora. Puede que no alcance a estar " +
+                        "listo a tiempo." + notaEstimadas,
+                    color = RojoError,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (sugerencia != null) {
+                        val kgSugerencia = kgComprometidos(
+                            fecha, sugerencia, pedidosExistentes,
+                            lineasExistentes, excluirPedidoId
+                        )
+                        "Sugerencia: a las " +
+                            String.format("%02d:00", sugerencia) +
+                            " hay espacio (" +
+                            formatoKg(kgSugerencia) +
+                            " comprometidos). Igual puedes " +
+                            "guardarlo a la hora elegida."
+                    } else {
+                        "Ninguna hora mas tarde hoy (hasta las " +
+                            "20:00) tiene espacio para todo " +
+                            "este pedido. Igual puedes " +
+                            "guardarlo a la hora elegida."
+                    },
+                    color = CafeGarza
+                )
+            }
+        }
+    } else {
+        Text(
+            "Capacidad " +
+                String.format("%02d:00", horaElegida) + ": " +
+                formatoKg(kgOtros) + " comprometidos + " +
+                formatoKg(kgEste) + " de este pedido = " +
+                formatoKg(kgTotal) + " (limite " +
+                formatoKg(limiteKgHora) + "/hora)." +
+                notaEstimadas,
+            color = CafeClaro,
+            fontSize = 14.sp
+        )
+    }
 }

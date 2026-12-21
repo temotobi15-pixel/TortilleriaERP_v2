@@ -576,6 +576,7 @@ private fun FilaProducto(
         Text(
             pesos(producto.precioCentavos) +
                 if (producto.unidad == Unidad.KG) " /kg"
+                else if (producto.unidad == Unidad.LITRO) " /litro"
                 else " /pieza",
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
