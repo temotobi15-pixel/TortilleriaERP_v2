@@ -1584,6 +1584,9 @@ private suspend fun bajarTicketsCompartidos(
             }.add(o)
         }
         pagosPorTicket.putAll(agrupados)
+      } catch (e: Exception) {
+        // Sin lineas/pagos de este lote: los tickets igual bajan.
+      }
     }
 
     val usuarios = db.usuarioDao().todosAhora()
@@ -2119,6 +2122,7 @@ private suspend fun bajarPedidos(
 
     val lineasPorPedido = mutableMapOf<String, List<JSONObject>>()
     for (lote in uuids.chunked(50)) {
+      try {
         val lista = lote.joinToString(",")
         val lineas = JSONArray(
             peticion(
