@@ -127,7 +127,9 @@ fun GarzaApp(db: AppDatabase) {
             (!esCelular || usuario.rol == Rol.ADMIN ||
                 seccion == Seccion.PEDIDOS ||
                 seccion == Seccion.MOSTRADOR ||
-                seccion == Seccion.ACTIVIDADES)
+                seccion == Seccion.ACTIVIDADES ||
+                (usuario.rol == Rol.JEFA &&
+                    seccion == Seccion.ADMINISTRACION))
     when {
         usuario == null || pantalla == Pantalla.LOGIN -> {
             LoginScreen(db = db, onEntrar = {

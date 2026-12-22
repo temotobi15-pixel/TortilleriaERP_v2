@@ -47,6 +47,7 @@ import com.garza.tortilleriaerp.data.CierreDia
 import com.garza.tortilleriaerp.data.EstadoTicket
 import com.garza.tortilleriaerp.data.FormaPago
 import com.garza.tortilleriaerp.data.ResumenDia
+import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.Ticket
 import com.garza.tortilleriaerp.data.TicketBorrador
 import com.garza.tortilleriaerp.data.Usuario
@@ -167,6 +168,62 @@ fun AdministracionScreen(
     LaunchedEffect(porCobrar, cierreHoy) { recargar() }
 
     val diaCerrado = cierreHoy?.estaCerrado == true
+
+    // Jefa (compilacion 13): solo numeros generales de hoy,
+    // sin cierre, abonos ni desglose por caja/vendedor.
+    if (usuario.rol == Rol.JEFA) {
+        val pagosHoy = pagosGlobales.filter {
+            it.fechaDia == hoyFechaDia()
+        }
+        Column(modifier = Modifier.fillMaxSize()) {
+            EncabezadoGarza(
+                titulo = "Números de hoy", onVolver = onVolver
+            )
+            Column(
+                modifier = Modifier.fillMaxSize().padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    "Hoy · " + hoyFechaDia(), fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold, color = CafeGarza
+                )
+                TarjetaResumen(
+                    titulo = "Cobrado hoy (" + pagosHoy.map {
+                        it.ticketId
+                    }.distinct().size + " tickets)",
+                    valor = pesos(pagosHoy.sumOf { it.montoCentavos }),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TarjetaResumen(
+                    titulo = "En efectivo",
+                    valor = pesos(pagosHoy.filter {
+                        it.formaPago == FormaPago.EFECTIVO
+                    }.sumOf { it.montoCentavos }),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TarjetaResumen(
+                    titulo = "Tarjeta y transferencia",
+                    valor = pesos(pagosHoy.filter {
+                        it.formaPago != FormaPago.EFECTIVO
+                    }.sumOf { it.montoCentavos }),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TarjetaResumen(
+                    titulo = "Por cobrar (" + porCobrar.size + ")",
+                    valor = pesos(porCobrar.sumOf {
+                        it.saldoCentavos()
+                    }),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "Para asignar tareas entra a Actividades.",
+                    fontSize = 16.sp, color = CafeClaro
+                )
+            }
+        }
+        return
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         EncabezadoGarza(titulo = "Administración", onVolver = onVolver)

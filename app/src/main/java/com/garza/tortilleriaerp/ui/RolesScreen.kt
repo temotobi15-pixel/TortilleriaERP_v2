@@ -72,7 +72,8 @@ fun RolesScreen(db: AppDatabase, onVolver: () -> Unit) {
             )
             Spacer(Modifier.height(14.dp))
             listOf(
-                Rol.MOSTRADOR, Rol.REPARTIDOR, Rol.TORTILLERA
+                Rol.JEFA, Rol.MOSTRADOR, Rol.REPARTIDOR,
+                Rol.TORTILLERA
             ).forEach { rol ->
                 Card(
                     modifier = Modifier.fillMaxWidth(),

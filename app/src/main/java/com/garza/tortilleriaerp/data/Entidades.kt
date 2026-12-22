@@ -45,6 +45,9 @@ object Rol {
     const val TORTILLERA = "TORTILLERA"
     const val REPARTIDOR = "REPARTIDOR"
     const val MOSTRADOR = "MOSTRADOR"
+    // Jefa (Fabiola, compilacion 13): numeros generales
+    // del dia y asignar actividades; nada mas de Admin.
+    const val JEFA = "JEFA"
 }
 
 // Secciones que Admin puede permitir por rol (v15).
@@ -91,6 +94,7 @@ object Seccion {
             // checklist y su encuesta; Admin crea y ve todo.
             seccion == ACTIVIDADES -> true
             rol == Rol.ADMIN -> true
+            rol == Rol.JEFA -> seccion == ADMINISTRACION
             rol == Rol.MOSTRADOR || rol == Rol.REPARTIDOR ->
                 seccion == VENTAS || seccion == PEDIDOS ||
                     seccion == MOSTRADOR

@@ -74,7 +74,9 @@ fun InicioScreen(
             (!esCelular || usuario.rol == Rol.ADMIN ||
                 seccion == Seccion.PEDIDOS ||
                 seccion == Seccion.MOSTRADOR ||
-                seccion == Seccion.ACTIVIDADES)
+                seccion == Seccion.ACTIVIDADES ||
+                (usuario.rol == Rol.JEFA &&
+                    seccion == Seccion.ADMINISTRACION))
     }.map { it.second }
 
     Column(modifier = Modifier.fillMaxSize()) {

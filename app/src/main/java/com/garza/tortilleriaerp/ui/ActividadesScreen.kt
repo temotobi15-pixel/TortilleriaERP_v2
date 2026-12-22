@@ -17,9 +17,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -45,7 +49,9 @@ import com.garza.tortilleriaerp.util.horaAmPm
 import com.garza.tortilleriaerp.util.horaTexto
 import com.garza.tortilleriaerp.util.hoyFechaDia
 import com.garza.tortilleriaerp.util.normalizarFechaPedido
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -76,6 +82,8 @@ fun ActividadesScreen(
 ) {
     val alcance = rememberCoroutineScope()
     val esAdmin = usuario.rol == Rol.ADMIN
+    // Jefa asigna actividades y ve el tablero (13).
+    val puedeAsignar = esAdmin || usuario.rol == Rol.JEFA
     val hoy = hoyFechaDia()
     val manana = LocalDate.parse(hoy).plusDays(1).toString()
     val ayer = LocalDate.parse(hoy).minusDays(1).toString()
@@ -137,17 +145,19 @@ fun ActividadesScreen(
                     onClick = { vista = VistaActividades.ENCUESTA },
                     label = { Text("Mi encuesta") }
                 )
-                if (esAdmin) {
+                if (puedeAsignar) {
                     FilterChip(
                         selected = vista == VistaActividades.TABLERO,
                         onClick = { vista = VistaActividades.TABLERO },
-                        label = { Text("Tablero Admin") }
+                        label = { Text("Todas las tareas") }
                     )
                     FilterChip(
                         selected = vista == VistaActividades.NUEVA,
                         onClick = { vista = VistaActividades.NUEVA },
                         label = { Text("Nueva tarea") }
                     )
+                }
+                if (esAdmin) {
                     FilterChip(
                         selected = vista == VistaActividades.ENCUESTAS,
                         onClick = { vista = VistaActividades.ENCUESTAS },
@@ -180,7 +190,7 @@ fun ActividadesScreen(
                         vista = VistaActividades.MIS_TAREAS
                     }
                 )
-                VistaActividades.TABLERO -> if (esAdmin) TableroAdmin(
+                VistaActividades.TABLERO -> if (puedeAsignar) TableroAdmin(
                     tareas = tareas,
                     empleados = empleados,
                     hoy = hoy,
@@ -200,7 +210,7 @@ fun ActividadesScreen(
                         }
                     }
                 )
-                VistaActividades.NUEVA -> if (esAdmin) NuevaTarea(
+                VistaActividades.NUEVA -> if (puedeAsignar) NuevaTarea(
                     db = db,
                     usuario = usuario,
                     empleados = empleados,
@@ -477,7 +487,10 @@ private fun TableroAdmin(
                 FilterChip(
                     selected = empleado == emp.usuario,
                     onClick = { empleado = emp.usuario },
-                    label = { Text(emp.nombre) }
+                    label = {
+                        Text(emp.nombre, fontSize = 18.sp)
+                    },
+                    modifier = Modifier.height(56.dp)
                 )
             }
         }
@@ -535,6 +548,7 @@ private fun NuevaTarea(
         mutableStateOf<Set<String>>(emptySet())
     }
     var error by remember { mutableStateOf<String?>(null) }
+    var mostrarCalendario by remember { mutableStateOf(false) }
     val plantillas = listOf(
         "Barrer y limpiar mostrador",
         "Llevar masa a tortilleras",
@@ -552,9 +566,9 @@ private fun NuevaTarea(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            "Plantillas rápidas:",
-            fontSize = 15.sp,
-            color = CafeClaro
+            "1. ¿Qué hay que hacer? Toca una:",
+            fontSize = 19.sp, fontWeight = FontWeight.Bold,
+            color = CafeGarza
         )
         Row(
             modifier = Modifier
@@ -566,7 +580,10 @@ private fun NuevaTarea(
                 FilterChip(
                     selected = titulo == plantilla,
                     onClick = { titulo = plantilla },
-                    label = { Text(plantilla) }
+                    label = {
+                        Text(plantilla, fontSize = 17.sp)
+                    },
+                    modifier = Modifier.height(56.dp)
                 )
             }
         }
@@ -589,9 +606,9 @@ private fun NuevaTarea(
                 .height(AlturaCampoGarza)
         )
         Text(
-            "Asignar a (uno o varios, sin importar su rol):",
-            fontSize = 15.sp,
-            color = CafeClaro
+            "2. ¿Quién lo hace? Toca su nombre:",
+            fontSize = 19.sp, fontWeight = FontWeight.Bold,
+            color = CafeGarza
         )
         Row(
             modifier = Modifier
@@ -611,23 +628,64 @@ private fun NuevaTarea(
                 )
             }
         }
+        Text(
+            "3. ¿Cuándo?",
+            fontSize = 19.sp, fontWeight = FontWeight.Bold,
+            color = CafeGarza
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val mananaFecha = LocalDate.parse(hoy)
+                .plusDays(1).toString()
+            FilterChip(
+                selected = fecha == hoy,
+                onClick = { fecha = hoy },
+                label = { Text("Hoy", fontSize = 18.sp) },
+                modifier = Modifier.height(56.dp)
+            )
+            FilterChip(
+                selected = fecha == mananaFecha,
+                onClick = { fecha = mananaFecha },
+                label = { Text("Mañana", fontSize = 18.sp) },
+                modifier = Modifier.height(56.dp)
+            )
+            BotonSecundarioGarza(
+                texto = "📅 Elegir día: " + fecha,
+                onClick = { mostrarCalendario = true },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        // Horas grandes de un toque (AM/PM); el campo de
+        // abajo queda para ajustar minutos si hace falta.
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                "07:00", "08:00", "09:00", "10:00", "11:00",
+                "12:00", "13:00", "14:00", "15:00", "16:00"
+            ).forEach { horaChip ->
+                FilterChip(
+                    selected = hora == horaChip,
+                    onClick = { hora = horaChip },
+                    label = {
+                        Text(horaAmPm(horaChip), fontSize = 17.sp)
+                    },
+                    modifier = Modifier.height(56.dp)
+                )
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             OutlinedTextField(
-                value = fecha,
-                onValueChange = { fecha = it },
-                label = { Text("Fecha AAAA-MM-DD") },
-                singleLine = true,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(AlturaCampoGarza)
-            )
-            OutlinedTextField(
                 value = hora,
                 onValueChange = { hora = it },
-                label = { Text("Hora 24h") },
+                label = { Text("Hora exacta") },
                 singleLine = true,
                 modifier = Modifier
                     .weight(1f)
@@ -664,7 +722,7 @@ private fun NuevaTarea(
                     seleccionados.isEmpty() ->
                         "Elige al menos un empleado."
                     fechaOk == null ->
-                        "Fecha no válida, usa AAAA-MM-DD."
+                        "Elige el día en el calendario."
                     horaOk == null -> "Hora no válida, usa 09:00."
                     hasta.isNotBlank() && hastaOk == null ->
                         "Hora final no válida, usa 16:00."
@@ -718,6 +776,44 @@ private fun NuevaTarea(
             modifier = Modifier.fillMaxWidth()
         )
     }
+    if (mostrarCalendario) {
+        // Calendario real: la fecha sale canonica yyyy-MM-dd
+        // y validada; nunca una fecha imposible (13).
+        val estadoFecha = rememberDatePickerState(
+            initialSelectedDateMillis = try {
+                LocalDate.parse(
+                    normalizarFechaPedido(fecha) ?: hoy
+                ).atStartOfDay(ZoneOffset.UTC)
+                    .toInstant().toEpochMilli()
+            } catch (e: Exception) {
+                null
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = { mostrarCalendario = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    estadoFecha.selectedDateMillis?.let { millis ->
+                        val elegida = Instant.ofEpochMilli(millis)
+                            .atZone(ZoneOffset.UTC)
+                            .toLocalDate().toString()
+                        // Solo se guarda si valida canonica.
+                        normalizarFechaPedido(elegida)?.let {
+                            fecha = it
+                        }
+                    }
+                    mostrarCalendario = false
+                }) { Text("Aceptar") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { mostrarCalendario = false }
+                ) { Text("Cancelar") }
+            }
+        ) {
+            DatePicker(state = estadoFecha, showModeToggle = false)
+        }
+    }
 }
 
 private fun horaValida(texto: String): String? {
@@ -749,32 +845,57 @@ private fun EncuestaPropia(
     onGuardada: () -> Unit
 ) {
     val alcance = rememberCoroutineScope()
-    var atender by remember(existente?.id) {
+    var atender by remember(usuario.usuario) {
         mutableStateOf(existente?.atender ?: 3)
     }
-    var cobrar by remember(existente?.id) {
+    var cobrar by remember(usuario.usuario) {
         mutableStateOf(existente?.cobrar ?: 3)
     }
-    var pedidos by remember(existente?.id) {
+    var pedidos by remember(usuario.usuario) {
         mutableStateOf(existente?.pedidos ?: 3)
     }
-    var entregar by remember(existente?.id) {
+    var entregar by remember(usuario.usuario) {
         mutableStateOf(existente?.entregar ?: 3)
     }
-    var despachar by remember(existente?.id) {
+    var despachar by remember(usuario.usuario) {
         mutableStateOf(existente?.despachar ?: 3)
     }
-    var presion by remember(existente?.id) {
+    var presion by remember(usuario.usuario) {
         mutableStateOf(existente?.presion ?: 3)
     }
-    var limpieza by remember(existente?.id) {
+    var limpieza by remember(usuario.usuario) {
         mutableStateOf(existente?.limpieza ?: 3)
     }
-    var pozole by remember(existente?.id) {
+    var pozole by remember(usuario.usuario) {
         mutableStateOf(existente?.pozole ?: 3)
     }
-    var nota by remember(existente?.id) {
+    var nota by remember(usuario.usuario) {
         mutableStateOf(existente?.nota ?: "")
+    }
+    // Aptitud extra que el empleado quiera agregar (13):
+    // se guarda dentro de la nota como "Extra: X (n/5)" y
+    // Admin la ve en Encuestas. Sin cambio de esquema.
+    var extra by remember(usuario.usuario) { mutableStateOf("") }
+    var extraValor by remember(usuario.usuario) {
+        mutableStateOf(3)
+    }
+    var cargada by remember(usuario.usuario) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(existente?.id) {
+        // Cargar la guardada UNA vez, sin borrar lo que ya
+        // se este tecleando si llega tarde de sincronizar.
+        if (!cargada && existente != null) {
+            atender = existente.atender; cobrar = existente.cobrar
+            pedidos = existente.pedidos
+            entregar = existente.entregar
+            despachar = existente.despachar
+            presion = existente.presion
+            limpieza = existente.limpieza
+            pozole = existente.pozole
+            if (nota.isBlank()) nota = existente.nota
+            cargada = true
+        }
     }
     Column(
         modifier = Modifier
@@ -804,6 +925,21 @@ private fun EncuestaPropia(
         PreguntaAptitud("Limpieza y aseo", limpieza) { limpieza = it }
         PreguntaAptitud("Despachar pozole", pozole) { pozole = it }
         OutlinedTextField(
+            value = extra,
+            onValueChange = { extra = it },
+            label = {
+                Text("Agregar otra aptitud (opcional)")
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+                .height(AlturaCampoGarza)
+        )
+        if (extra.isNotBlank()) {
+            PreguntaAptitud(
+                "¿Qué tan bien la dominas?", extraValor
+            ) { extraValor = it }
+        }
+        OutlinedTextField(
             value = nota,
             onValueChange = { nota = it },
             label = { Text("Algo más que debamos saber (opcional)") },
@@ -826,7 +962,13 @@ private fun EncuestaPropia(
                         presion = presion,
                         limpieza = limpieza,
                         pozole = pozole,
-                        nota = nota.trim(),
+                        nota = listOf(
+                            nota.trim(),
+                            if (extra.isBlank()) ""
+                            else "Extra: " + extra.trim() +
+                                " (" + extraValor + "/5)"
+                        ).filter { it.isNotBlank() }
+                            .joinToString(" · "),
                         respondidaEn = ahora,
                         uuid = existente?.uuid?.ifBlank {
                             UUID.randomUUID().toString()

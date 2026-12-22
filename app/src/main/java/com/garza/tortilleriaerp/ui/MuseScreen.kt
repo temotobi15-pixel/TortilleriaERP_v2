@@ -419,6 +419,23 @@ fun MuseScreen(
                 fontWeight = FontWeight.Bold,
                 color = CafeGarza
             )
+            // Frase del dia de Muse (rota sola).
+            val frasesMuse = listOf(
+                "Hoy medimos, mañana mejoramos 💜",
+                "Una cosa a la vez, pero bien hecha.",
+                "La fila se mueve cuando nadie duda.",
+                "Datos reales, decisiones tranquilas.",
+                "Garza crece paso a paso, como la masa.",
+                "Lo que se mide con cariño, mejora.",
+                "Tú eres las manos, yo construyo 💜"
+            )
+            Text(
+                frasesMuse[
+                    java.time.LocalDate.now().dayOfYear %
+                        frasesMuse.size
+                ],
+                fontSize = 16.sp, color = CafeClaro
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

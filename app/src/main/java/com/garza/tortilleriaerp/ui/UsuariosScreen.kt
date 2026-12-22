@@ -80,6 +80,7 @@ fun textoRol(rol: String): String = when (rol) {
     Rol.MOSTRADOR -> "Mostrador"
     Rol.REPARTIDOR -> "Repartidor"
     Rol.TORTILLERA -> "Tortillera"
+    Rol.JEFA -> "Jefa"
     else -> rol
 }
 
@@ -396,21 +397,22 @@ private fun FormularioUsuario(
                         valor = textoRol(rol),
                         opciones = listOf(
                             "Mostrador", "Repartidor",
-                            "Tortillera", "Admin"
+                            "Tortillera", "Jefa", "Admin"
                         ),
                         onElegir = {
                             rol = when (it) {
                                 "Admin" -> Rol.ADMIN
                                 "Repartidor" -> Rol.REPARTIDOR
                                 "Tortillera" -> Rol.TORTILLERA
+                                "Jefa" -> Rol.JEFA
                                 else -> Rol.MOSTRADOR
                             }
                         }
                     )
                     Text(
-                        "Mostrador y Repartidor solo ven Ventas. " +
-                            "Admin ve todo. Tortillera: Producción " +
-                            "llega el próximo año.",
+                        "Jefa: números generales del día y " +
+                            "asignar actividades, nada más. " +
+                            "Admin ve todo.",
                         fontSize = 12.sp,
                         color = CafeClaro
                     )
