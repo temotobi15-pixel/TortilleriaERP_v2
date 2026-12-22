@@ -373,22 +373,7 @@ object NotificacionesPedidos {
         }
         crearCanal(contexto)
         val lineas = db.pedidoDao().lineasDePedido(pedido.id)
-        val resumen = lineas.joinToString(", ") { linea ->
-            val cantidad = if (linea.cantidad % 1.0 == 0.0) {
-                linea.cantidad.toLong().toString()
-            } else {
-                String.format(
-                    java.util.Locale.US, "%.3f", linea.cantidad
-                ).trimEnd('0').trimEnd('.')
-            }
-            val unidad = when (linea.unidad) {
-                Unidad.KG -> "kg"
-                Unidad.PIEZA -> "pzas"
-                Unidad.LITRO -> "litros"
-                else -> linea.unidad.lowercase()
-            }
-            "$cantidad $unidad ${linea.nombreProducto}"
-        }
+        val resumen = resumenLineasPedido(lineas)
         val cuando = when {
             minutos > 1 -> "faltan $minutos min"
             minutos == 1L -> "falta 1 min"

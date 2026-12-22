@@ -40,6 +40,9 @@ import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.EncuestaAptitud
 import com.garza.tortilleriaerp.data.EstadoTarea
+import com.garza.tortilleriaerp.data.MomentoTarea
+import com.garza.tortilleriaerp.data.TipoEventoMuse
+import com.garza.tortilleriaerp.data.registrarEventoMuse
 import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.TareaActividad
 import com.garza.tortilleriaerp.data.Usuario
@@ -88,8 +91,13 @@ fun ActividadesScreen(
     val manana = LocalDate.parse(hoy).plusDays(1).toString()
     val ayer = LocalDate.parse(hoy).minusDays(1).toString()
     val en7 = LocalDate.parse(hoy).plusDays(7).toString()
+    val esJefa = usuario.rol == Rol.JEFA
     var vista by remember {
-        mutableStateOf(VistaActividades.MIS_TAREAS)
+        mutableStateOf(
+            // Jefa: solo Todas las tareas y Nueva tarea (14).
+            if (esJefa) VistaActividades.TABLERO
+            else VistaActividades.MIS_TAREAS
+        )
     }
     var mensaje by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
@@ -135,12 +143,12 @@ fun ActividadesScreen(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilterChip(
+                if (!esJefa) FilterChip(
                     selected = vista == VistaActividades.MIS_TAREAS,
                     onClick = { vista = VistaActividades.MIS_TAREAS },
                     label = { Text("Mis tareas") }
                 )
-                FilterChip(
+                if (!esJefa) FilterChip(
                     selected = vista == VistaActividades.ENCUESTA,
                     onClick = { vista = VistaActividades.ENCUESTA },
                     label = { Text("Mi encuesta") }
@@ -232,6 +240,13 @@ fun ActividadesScreen(
     }
 }
 
+private fun ordenMomento(tarea: TareaActividad): Int =
+    when (tarea.momento) {
+        MomentoTarea.TODO_DIA -> 0
+        MomentoTarea.FIN_TURNO -> 2
+        else -> 1
+    }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MisTareas(
@@ -249,6 +264,7 @@ private fun MisTareas(
                 it.estado == EstadoTarea.PENDIENTE)
     }.sortedWith(
         compareBy<TareaActividad> { it.fechaDia }
+            .thenBy { ordenMomento(it) }
             .thenBy { it.horaBloque }
             .thenBy { it.titulo }
     )
@@ -337,8 +353,14 @@ private fun TarjetaTarea(
                         color = CafeGarza
                     )
                     val partes = mutableListOf<String>()
-                    if (tarea.horaBloque.isNotBlank()) {
-                        partes.add(horaAmPm(tarea.horaBloque))
+                    when (tarea.momento) {
+                        MomentoTarea.TODO_DIA ->
+                            partes.add("Durante todo el día")
+                        MomentoTarea.FIN_TURNO ->
+                            partes.add("Al final del turno")
+                        else -> if (tarea.horaBloque.isNotBlank()) {
+                            partes.add(horaAmPm(tarea.horaBloque))
+                        }
                     }
                     if (tarea.fechaDia != hoy) {
                         partes.add(tarea.fechaDia)
@@ -441,6 +463,7 @@ private fun TableroAdmin(
                 tarea.estado == EstadoTarea.PENDIENTE)
     }.sortedWith(
         compareBy<TareaActividad> { it.fechaDia }
+            .thenBy { ordenMomento(it) }
             .thenBy { it.horaBloque }
             .thenBy { it.asignadoNombre }
             .thenBy { it.titulo }
@@ -543,6 +566,15 @@ private fun NuevaTarea(
     var detalle by remember { mutableStateOf("") }
     var fecha by remember { mutableStateOf(hoy) }
     var hora by remember { mutableStateOf("09:00") }
+    val esJefa = usuario.rol == Rol.JEFA
+    // Jefa sin hora especifica; Admin puede hora/recurrente.
+    var momento by remember {
+        mutableStateOf(
+            if (esJefa) MomentoTarea.TODO_DIA
+            else MomentoTarea.HORA
+        )
+    }
+    var dictado by remember { mutableStateOf<String?>(null) }
     var hasta by remember { mutableStateOf("") }
     var seleccionados by remember {
         mutableStateOf<Set<String>>(emptySet())
@@ -565,6 +597,35 @@ private fun NuevaTarea(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        BotonVozGarza(
+            texto = "🎤 Dictar la tarea",
+            modifier = Modifier.fillMaxWidth(),
+            onTexto = { dicho ->
+                val t = interpretarTareaVoz(
+                    dicho, empleados, plantillas, hoy
+                )
+                if (t.titulo.isNotBlank()) titulo = t.titulo
+                if (t.empleados.isNotEmpty()) {
+                    seleccionados =
+                        t.empleados.map { it.usuario }.toSet()
+                }
+                momento = t.momento
+                fecha = t.fecha
+                dictado = "Escuché: \"" + t.transcripcion +
+                    "\". Revisa y toca Crear y asignar."
+                error = null
+                alcance.launch {
+                    registrarEventoMuse(
+                        db, TipoEventoMuse.VOZ_TAREA,
+                        detalle = t.titulo
+                    )
+                }
+            },
+            onError = { error = it }
+        )
+        if (dictado != null) {
+            Text(dictado!!, fontSize = 15.sp, color = VerdeOscuro)
+        }
         Text(
             "1. ¿Qué hay que hacer? Toca una:",
             fontSize = 19.sp, fontWeight = FontWeight.Bold,
@@ -657,6 +718,35 @@ private fun NuevaTarea(
                 modifier = Modifier.weight(1f)
             )
         }
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = momento == MomentoTarea.TODO_DIA,
+                onClick = { momento = MomentoTarea.TODO_DIA },
+                label = {
+                    Text("Durante todo el día", fontSize = 17.sp)
+                },
+                modifier = Modifier.height(56.dp)
+            )
+            FilterChip(
+                selected = momento == MomentoTarea.FIN_TURNO,
+                onClick = { momento = MomentoTarea.FIN_TURNO },
+                label = {
+                    Text("Al final del turno", fontSize = 17.sp)
+                },
+                modifier = Modifier.height(56.dp)
+            )
+            if (!esJefa) FilterChip(
+                selected = momento == MomentoTarea.HORA,
+                onClick = { momento = MomentoTarea.HORA },
+                label = { Text("A una hora", fontSize = 17.sp) },
+                modifier = Modifier.height(56.dp)
+            )
+        }
+        if (momento == MomentoTarea.HORA) {
         // Horas grandes de un toque (AM/PM); el campo de
         // abajo queda para ajustar minutos si hace falta.
         Row(
@@ -707,6 +797,7 @@ private fun NuevaTarea(
             fontSize = 14.sp,
             color = CafeClaro
         )
+        }
         if (error != null) {
             Text(error!!, fontSize = 15.sp, color = RojoError)
         }
@@ -714,17 +805,22 @@ private fun NuevaTarea(
             texto = "Crear y asignar",
             onClick = {
                 val fechaOk = normalizarFechaPedido(fecha)
-                val horaOk = horaValida(hora)
-                val hastaOk = if (hasta.isBlank()) null
-                    else horaValida(hasta)
+                val horaOk = if (momento == MomentoTarea.HORA)
+                    horaValida(hora) else ""
+                val hastaOk = if (momento != MomentoTarea.HORA ||
+                    hasta.isBlank()
+                ) null else horaValida(hasta)
                 error = when {
                     titulo.isBlank() -> "Escribe la tarea."
                     seleccionados.isEmpty() ->
                         "Elige al menos un empleado."
                     fechaOk == null ->
                         "Elige el día en el calendario."
-                    horaOk == null -> "Hora no válida, usa 09:00."
-                    hasta.isNotBlank() && hastaOk == null ->
+                    momento == MomentoTarea.HORA &&
+                        horaOk == null ->
+                        "Hora no válida, usa 09:00."
+                    momento == MomentoTarea.HORA &&
+                        hasta.isNotBlank() && hastaOk == null ->
                         "Hora final no válida, usa 16:00."
                     hastaOk != null && hastaOk < horaOk!! ->
                         "La hora final va después de la inicial."
@@ -736,7 +832,7 @@ private fun NuevaTarea(
                         val serie = if (hastaOk != null)
                             UUID.randomUUID().toString() else ""
                         val horas = mutableListOf<String>()
-                        var actual = horaOk!!
+                        var actual = horaOk ?: ""
                         while (true) {
                             horas.add(actual)
                             if (hastaOk == null || actual >= hastaOk) {
@@ -755,6 +851,7 @@ private fun NuevaTarea(
                                             detalle = detalle.trim(),
                                             fechaDia = fechaOk!!,
                                             horaBloque = horaBloque,
+                                            momento = momento,
                                             asignadoUsuario = emp.usuario,
                                             asignadoNombre = emp.nombre,
                                             creadoPorNombre = usuario.nombre,

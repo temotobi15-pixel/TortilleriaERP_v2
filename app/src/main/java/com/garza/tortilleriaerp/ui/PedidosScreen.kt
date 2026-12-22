@@ -64,6 +64,8 @@ import com.garza.tortilleriaerp.data.EstadoTicket
 import com.garza.tortilleriaerp.data.FormaPago
 import com.garza.tortilleriaerp.data.NotificacionesPedidos
 import com.garza.tortilleriaerp.data.Rol
+import com.garza.tortilleriaerp.data.TipoEventoMuse
+import com.garza.tortilleriaerp.data.registrarEventoMuse
 import com.garza.tortilleriaerp.data.Ticket
 import com.garza.tortilleriaerp.data.asignarResponsable
 import com.garza.tortilleriaerp.data.calcularReparto
@@ -1367,6 +1369,11 @@ private fun DialogoPedido(
 ) {
     val hoy = hoyFechaDia()
     val manana = LocalDate.parse(hoy).plusDays(1).toString()
+    val alcance = rememberCoroutineScope()
+    var dictado by remember { mutableStateOf<String?>(null) }
+    var sugerenciaDescartada by remember {
+        mutableStateOf<String?>(null)
+    }
     var cliente by remember { mutableStateOf(inicial?.cliente ?: "") }
     var telefono by remember { mutableStateOf(inicial?.telefono ?: "") }
     var fecha by remember { mutableStateOf(fechaInicial) }
@@ -1429,6 +1436,42 @@ private fun DialogoPedido(
 
     val productos by db.productoDao().activosTodos()
         .collectAsState(initial = emptyList())
+    // "Usualmente se vende con" tambien en Pedidos (14):
+    // mismos pares aprendidos que Ventas + tortilla->papel.
+    val desdeDiaPares = remember {
+        LocalDate.parse(hoy).minusDays(70).toString()
+    }
+    val paresUsuales by db.ticketDetalleDao()
+        .paresUsuales(desdeDiaPares)
+        .collectAsState(initial = emptyList())
+    val ultimaLineaPedido = borrador.lastOrNull()
+    val idsEnPedido = borrador.map { it.productoId }.toSet()
+    val sugeridoPedido: Producto? = run {
+        if (ultimaLineaPedido == null) return@run null
+        val aprendido = paresUsuales.filter {
+            it.productoId == ultimaLineaPedido.productoId &&
+                it.acompananteId !in idsEnPedido
+        }.maxByOrNull { it.veces }?.let { par ->
+            productos.firstOrNull { it.id == par.acompananteId }
+        }
+        if (aprendido != null) return@run aprendido
+        val nombreUltima = ultimaLineaPedido.nombre.lowercase()
+        if (!nombreUltima.contains("tortilla") ||
+            nombreUltima.contains("harina")
+        ) return@run null
+        productos.firstOrNull {
+            it.nombre.equals("Papel/Bolsa", true) &&
+                it.id !in idsEnPedido
+        }
+    }
+    val claveSugerenciaPedido =
+        if (ultimaLineaPedido != null && sugeridoPedido != null)
+            "${ultimaLineaPedido.productoId}->${sugeridoPedido.id}"
+        else null
+    val sugerenciaPedidoVisible =
+        if (claveSugerenciaPedido != null &&
+            claveSugerenciaPedido != sugerenciaDescartada
+        ) sugeridoPedido else null
     // Busqueda tolerante: sin acentos, singular/plural
     // ("gordita" encuentra Gorditas, "sopes" encuentra Sope)
     // y sin opciones repetidas identicas del catalogo.
@@ -1459,6 +1502,98 @@ private fun DialogoPedido(
                 val angosto = maxWidth < 560.dp
                 LazyColumn {
                     item {
+                        BotonVozGarza(
+                            texto = "🎤 Dictar el pedido",
+                            modifier = Modifier.fillMaxWidth(),
+                            onTexto = { dicho ->
+                                val v = interpretarPedidoVoz(
+                                    dicho, productos, hoy
+                                )
+                                if (v.cliente.isNotBlank()) {
+                                    cliente = v.cliente
+                                    sugerenciasOcultas = true
+                                }
+                                fecha = v.fecha
+                                hora = v.hora
+                                v.lineas.forEach { lv ->
+                                    val uv =
+                                        unidadVentaPedido(lv.producto)
+                                    val porPesar =
+                                        lv.unidad != uv
+                                    val nombreLinea =
+                                        nombrePedido(lv.producto)
+                                    val idx = borrador
+                                        .indexOfFirst {
+                                            it.nombre == nombreLinea &&
+                                                it.unidad == lv.unidad &&
+                                                it.porPesar == porPesar
+                                        }
+                                    if (idx >= 0) {
+                                        val ant = borrador[idx]
+                                        borrador[idx] = ant.copy(
+                                            cantidad = ant.cantidad +
+                                                lv.cantidad
+                                        )
+                                    } else {
+                                        borrador.add(
+                                            LineaPedidoEntrada(
+                                                productoId =
+                                                    lv.producto.id,
+                                                nombre = nombreLinea,
+                                                cantidad = lv.cantidad,
+                                                unidad = lv.unidad,
+                                                precioCentavos =
+                                                    lv.producto
+                                                        .precioCentavos,
+                                                porPesar = porPesar,
+                                                unidadVenta = uv,
+                                                cantidadPedida =
+                                                    if (porPesar)
+                                                        lv.cantidad
+                                                    else 0.0,
+                                                unidadPedida =
+                                                    if (porPesar)
+                                                        lv.unidad
+                                                    else ""
+                                            )
+                                        )
+                                    }
+                                }
+                                if (v.lineas.isNotEmpty()) {
+                                    mostrarBuscador = false
+                                }
+                                dictado = "Escuché: \"" +
+                                    v.transcripcion +
+                                    "\". Revisa cliente, " +
+                                    "productos, fecha y hora " +
+                                    "antes de guardar."
+                                error = if (v.lineas.isEmpty())
+                                    "No reconocí productos en " +
+                                        "el dictado; agrégalos " +
+                                        "a mano."
+                                else null
+                                alcance.launch {
+                                    registrarEventoMuse(
+                                        db,
+                                        TipoEventoMuse.VOZ_PEDIDO,
+                                        detalle = v.lineas
+                                            .joinToString {
+                                                it.producto.nombre
+                                            },
+                                    )
+                                }
+                            },
+                            onError = { error = it }
+                        )
+                        if (dictado != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                dictado!!,
+                                color = VerdeOscuro,
+                                fontSize = 14.sp
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
                         if (angosto) {
                             OutlinedTextField(
                                 value = cliente,
@@ -1637,6 +1772,93 @@ private fun DialogoPedido(
                                 negrita = true
                             )
                         }
+                        if (sugerenciaPedidoVisible != null) {
+                            val sugerido = sugerenciaPedidoVisible
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        alcance.launch {
+                                            registrarEventoMuse(
+                                                db,
+                                                TipoEventoMuse
+                                                    .SUGERENCIA_ACEPTADA,
+                                                detalle =
+                                                    sugerido.nombre,
+                                                valorCentavos =
+                                                    sugerido
+                                                        .precioCentavos
+                                            )
+                                        }
+                                        if (unidadVentaPedido(
+                                                sugerido
+                                            ) == Unidad.PIEZA
+                                        ) {
+                                            borrador.add(
+                                                LineaPedidoEntrada(
+                                                    productoId =
+                                                        sugerido.id,
+                                                    nombre =
+                                                        nombrePedido(
+                                                            sugerido
+                                                        ),
+                                                    cantidad = 1.0,
+                                                    unidad =
+                                                        Unidad.PIEZA,
+                                                    precioCentavos =
+                                                        sugerido
+                                                            .precioCentavos,
+                                                    unidadVenta =
+                                                        Unidad.PIEZA
+                                                )
+                                            )
+                                        } else {
+                                            seleccionado = sugerido
+                                            unidadElegida =
+                                                unidadVentaPedido(
+                                                    sugerido
+                                                )
+                                            mostrarBuscador = true
+                                        }
+                                        error = null
+                                    },
+                                    label = {
+                                        Text(
+                                            "Usualmente con " +
+                                                nombrePedido(sugerido) +
+                                                " · " +
+                                                pesos(
+                                                    sugerido
+                                                        .precioCentavos
+                                                ) +
+                                                sufijoUnidad(
+                                                    unidadVentaPedido(
+                                                        sugerido
+                                                    )
+                                                )
+                                        )
+                                    }
+                                )
+                                TextButton(onClick = {
+                                    alcance.launch {
+                                        registrarEventoMuse(
+                                            db,
+                                            TipoEventoMuse
+                                                .SUGERENCIA_DESCARTADA,
+                                            detalle = sugerido.nombre
+                                        )
+                                    }
+                                    sugerenciaDescartada =
+                                        claveSugerenciaPedido
+                                }) { Text("✕") }
+                            }
+                        }
                         if (!mostrarBuscador) {
                             Spacer(Modifier.height(6.dp))
                             BotonSecundarioGarza(
@@ -1680,7 +1902,7 @@ private fun DialogoPedido(
                         OutlinedButton(
                             onClick = {
                                 seleccionado = producto
-                                unidadElegida = producto.unidad
+                                unidadElegida = unidadVentaPedido(producto)
                                 error = null
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -1701,7 +1923,7 @@ private fun DialogoPedido(
                                 (if (esSeleccionado) "✓ " else "") +
                                     "${nombrePedido(producto)} · " +
                                     pesos(producto.precioCentavos) +
-                                    sufijoUnidad(producto.unidad),
+                                    sufijoUnidad(unidadVentaPedido(producto)),
                                 color = if (esSeleccionado)
                                     SobreSeleccionGarza else CafeGarza,
                                 fontWeight = if (esSeleccionado)
@@ -1733,9 +1955,9 @@ private fun DialogoPedido(
                                     )
                                     Text(
                                         pesos(producto.precioCentavos) +
-                                            sufijoUnidad(producto.unidad) +
+                                            sufijoUnidad(unidadVentaPedido(producto)) +
                                             if (unidadElegida !=
-                                                producto.unidad
+                                                unidadVentaPedido(producto)
                                             ) " · en otra unidad: " +
                                                 "se cobra al pesar"
                                             else "",
@@ -1796,7 +2018,7 @@ private fun DialogoPedido(
                                             nombrePedido(producto)
                                         val porPesarLinea =
                                             unidadElegida !=
-                                                producto.unidad
+                                                unidadVentaPedido(producto)
                                         val indiceExistente =
                                             borrador.indexOfFirst {
                                                 it.nombre == nombreLinea &&
@@ -1829,7 +2051,7 @@ private fun DialogoPedido(
                                                     porPesar =
                                                         porPesarLinea,
                                                     unidadVenta =
-                                                        producto.unidad,
+                                                        unidadVentaPedido(producto),
                                                     cantidadPedida =
                                                         if (porPesarLinea)
                                                             cantidad
@@ -2114,6 +2336,14 @@ private fun CampoHora(hora: String, onClick: () -> Unit) {
         Box(Modifier.matchParentSize().clickable { onClick() })
     }
 }
+
+// Unidad de venta efectiva en Pedidos: Sope normal es por
+// pieza aunque el catalogo viejo diga kg (150 x $3 = $450,
+// nunca por pesar). El SQL 14 corrige el dato en la nube.
+private fun unidadVentaPedido(producto: Producto): String =
+    if (producto.nombre.trim().equals("Sope normal", true))
+        Unidad.PIEZA
+    else producto.unidad
 
 private fun sufijoUnidad(unidad: String): String = when (unidad) {
     Unidad.PIEZA -> " /pieza"

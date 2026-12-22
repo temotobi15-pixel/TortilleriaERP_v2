@@ -26,7 +26,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TareaActividad::class,
         EncuestaAptitud::class
     ],
-    version = 21,
+    version = 22,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -64,7 +64,8 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRACION_12_13, MIGRACION_13_14, MIGRACION_14_15,
                     MIGRACION_15_16, MIGRACION_16_17,
                     MIGRACION_17_18, MIGRACION_18_19,
-                    MIGRACION_19_20, MIGRACION_20_21
+                    MIGRACION_19_20, MIGRACION_20_21,
+                    MIGRACION_21_22
                 )
                     .build().also { instancia = it }
             }
@@ -583,6 +584,18 @@ val MIGRACION_20_21 = object : androidx.room.migration.Migration(20, 21) {
             "CREATE INDEX IF NOT EXISTS " +
                 "`index_EncuestaAptitud_usuario` " +
                 "ON `EncuestaAptitud` (`usuario`)"
+        )
+    }
+}
+
+// Migracion 21 -> 22 (compilacion 14): momento explicito
+// de la tarea (todo el dia / hora / final del turno).
+// Solo agrega la columna; las tareas con hora quedan HORA.
+val MIGRACION_21_22 = object : androidx.room.migration.Migration(21, 22) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `TareaActividad` ADD COLUMN " +
+                "`momento` TEXT NOT NULL DEFAULT 'HORA'"
         )
     }
 }

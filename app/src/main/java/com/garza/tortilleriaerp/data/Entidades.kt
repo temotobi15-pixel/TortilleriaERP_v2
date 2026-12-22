@@ -760,6 +760,32 @@ data class PedidoLinea(
     val pendienteSubir: Boolean = true
 )
 
+// Contenido corto de un pedido para alertas (14): que hay
+// que hacer, no solo hora y nombre. Primeras 3 lineas y
+// "+N mas"; por pesar se marca.
+fun resumenLineasPedido(lineas: List<PedidoLinea>): String {
+    if (lineas.isEmpty()) return "sin productos anotados"
+    fun cantidad(c: Double): String =
+        if (c % 1.0 == 0.0) c.toLong().toString()
+        else String.format(
+            java.util.Locale.US, "%.3f", c
+        ).trimEnd('0').trimEnd('.')
+    val partes = lineas.take(3).map { linea ->
+        val unidad = when (linea.unidad) {
+            Unidad.KG -> "kg"
+            Unidad.PIEZA -> "pzas"
+            Unidad.LITRO -> "litros"
+            else -> linea.unidad.lowercase()
+        }
+        cantidad(linea.cantidad) + " " + unidad + " " +
+            linea.nombreProducto +
+            if (linea.porPesar) " (por pesar)" else ""
+    }
+    val resto = lineas.size - partes.size
+    return partes.joinToString(", ") +
+        if (resto > 0) " +$resto más" else ""
+}
+
 // Permisos por rol (v15): Admin decide que secciones ve cada
 // rol. Admin siempre ve todo (no se guarda ni se puede
 // quitar). Desde v17 tambien son globales: viajan a todos
@@ -846,6 +872,8 @@ object TipoEventoMuse {
     const val TICKET_ELIMINADO = "TICKET_ELIMINADO"
     const val PEDIDO_CANCELADO = "PEDIDO_CANCELADO"
     const val ERROR_SYNC = "ERROR_SYNC"
+    const val VOZ_PEDIDO = "VOZ_PEDIDO"
+    const val VOZ_TAREA = "VOZ_TAREA"
 }
 
 @Entity(
@@ -886,6 +914,16 @@ data class EventoMuse(
 // (serieUuid) para que cada hora se marque por separado.
 // Sincroniza por uuid, el cambio mas reciente gana; offline
 // se guarda local y sube despues. Nada se borra: activo=false.
+// Momento de la tarea (compilacion 14): la Jefa asigna
+// sin hora ("durante todo el dia" / "al final del turno");
+// Admin tambien puede poner hora y recurrencia horaria.
+// Las tareas viejas quedan HORA con su horaBloque.
+object MomentoTarea {
+    const val TODO_DIA = "TODO_DIA"
+    const val HORA = "HORA"
+    const val FIN_TURNO = "FIN_TURNO"
+}
+
 object EstadoTarea {
     const val PENDIENTE = "PENDIENTE"
     const val CUMPLIDA = "CUMPLIDA"
@@ -909,6 +947,10 @@ data class TareaActividad(
     // Hora del bloque "HH:mm" (24h guardado, AM/PM visible).
     @androidx.room.ColumnInfo(defaultValue = "''")
     val horaBloque: String = "",
+    // Momento explicito (v22): TODO_DIA / HORA / FIN_TURNO.
+    // Sin hora especifica salvo HORA.
+    @androidx.room.ColumnInfo(defaultValue = "'HORA'")
+    val momento: String = MomentoTarea.HORA,
     // Identidad global del empleado: usuario en minusculas.
     val asignadoUsuario: String,
     @androidx.room.ColumnInfo(defaultValue = "''")

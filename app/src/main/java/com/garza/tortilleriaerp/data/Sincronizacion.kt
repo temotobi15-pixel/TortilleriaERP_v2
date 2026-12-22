@@ -1147,7 +1147,14 @@ private suspend fun bajarCatalogo(
             categoria = o.optString("categoria"),
             variante = o.optString("variante", "Normal"),
             precioCentavos = o.optLong("precio_centavos"),
-            unidad = o.optString("unidad", Unidad.KG),
+            // Sope normal se vende por pieza ($3): el
+            // catalogo viejo lo traia por kg y un pedido de
+            // 150 piezas caia en por pesar con total $0.
+            unidad = if (
+                o.optString("nombre").trim()
+                    .equals("Sope normal", true)
+            ) Unidad.PIEZA
+            else o.optString("unidad", Unidad.KG),
             fotoRuta = existente?.fotoRuta,
             activo = o.optBoolean("activo", true),
             uuid = uuid,
@@ -2486,6 +2493,7 @@ private suspend fun sincronizarActividades(
                 put("detalle", tarea.detalle)
                 put("fecha_dia", tarea.fechaDia)
                 put("hora_bloque", tarea.horaBloque)
+                put("momento", tarea.momento)
                 put("asignado_usuario", tarea.asignadoUsuario)
                 put("asignado_nombre", tarea.asignadoNombre)
                 put("creado_por_nombre", tarea.creadoPorNombre)
@@ -2502,7 +2510,17 @@ private suspend fun sincronizarActividades(
             })
             Triple(tarea, uuid, origen) to actualizado
         }
-        subirLote(url, llave, "tarea_actividad", cuerpo)
+        try {
+            subirLote(url, llave, "tarea_actividad", cuerpo)
+        } catch (e: Exception) {
+            // Sin supabase-compilacion14.sql la columna
+            // momento no existe: reintentar sin ella para
+            // que las tareas sigan subiendo igual.
+            for (i in 0 until cuerpo.length()) {
+                cuerpo.getJSONObject(i).remove("momento")
+            }
+            subirLote(url, llave, "tarea_actividad", cuerpo)
+        }
         selladas.forEach { (datos, actualizado) ->
             val (tarea, uuid, origen) = datos
             db.tareaActividadDao().marcarSubida(
@@ -2542,6 +2560,8 @@ private suspend fun sincronizarActividades(
                 detalle = o.optString("detalle"),
                 fechaDia = o.optString("fecha_dia"),
                 horaBloque = o.optString("hora_bloque"),
+                momento = o.optString("momento")
+                    .ifBlank { MomentoTarea.HORA },
                 asignadoUsuario = o.optString("asignado_usuario"),
                 asignadoNombre = o.optString("asignado_nombre"),
                 creadoPorNombre = o.optString("creado_por_nombre"),

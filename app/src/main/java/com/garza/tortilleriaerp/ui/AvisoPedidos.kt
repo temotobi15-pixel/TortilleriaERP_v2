@@ -33,6 +33,7 @@ import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.EstadoPedido
 import com.garza.tortilleriaerp.data.EstadoTicket
 import com.garza.tortilleriaerp.data.Pedido
+import com.garza.tortilleriaerp.data.resumenLineasPedido
 import com.garza.tortilleriaerp.data.cambiarEstadoPedido
 import com.garza.tortilleriaerp.data.saldoCentavos
 import com.garza.tortilleriaerp.util.horaAmPm
@@ -64,6 +65,10 @@ fun SemaforoPedidos(db: AppDatabase) {
         .collectAsState(initial = emptyList())
     val ticketsPedidos by db.ticketDao().dePedidos()
         .collectAsState(initial = emptyList())
+    val idsPedidos = pedidos.map { it.id }.ifEmpty { listOf(-1L) }
+    val lineasPedidos by db.pedidoDao().lineasDe(idsPedidos)
+        .collectAsState(initial = emptyList())
+    val lineasPorPedido = lineasPedidos.groupBy { it.pedidoId }
     var ahora by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -187,6 +192,16 @@ fun SemaforoPedidos(db: AppDatabase) {
                                     fontWeight = FontWeight.Bold,
                                     color = CafeGarza,
                                     fontSize = 17.sp
+                                )
+                                // Que hay que hacer (14),
+                                // no solo hora y nombre.
+                                Text(
+                                    resumenLineasPedido(
+                                        lineasPorPedido[pedido.id]
+                                            .orEmpty()
+                                    ),
+                                    color = CafeGarza,
+                                    fontSize = 15.sp
                                 )
                                 val ticket = ticketsPedidos
                                     .firstOrNull {
