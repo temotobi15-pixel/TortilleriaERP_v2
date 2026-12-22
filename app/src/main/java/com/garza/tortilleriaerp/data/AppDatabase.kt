@@ -21,9 +21,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CategoriaProducto::class,
         Pedido::class,
         PedidoLinea::class,
-        PermisoRol::class
+        PermisoRol::class,
+        EventoMuse::class
     ],
-    version = 19,
+    version = 20,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -39,6 +40,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun categoriaDao(): CategoriaDao
     abstract fun pedidoDao(): PedidoDao
     abstract fun permisoRolDao(): PermisoRolDao
+    abstract fun eventoMuseDao(): EventoMuseDao
 
     companion object {
         @Volatile
@@ -57,7 +59,8 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRACION_9_10, MIGRACION_10_11, MIGRACION_11_12,
                     MIGRACION_12_13, MIGRACION_13_14, MIGRACION_14_15,
                     MIGRACION_15_16, MIGRACION_16_17,
-                    MIGRACION_17_18, MIGRACION_18_19
+                    MIGRACION_17_18, MIGRACION_18_19,
+                    MIGRACION_19_20
                 )
                     .build().also { instancia = it }
             }
@@ -462,6 +465,48 @@ val MIGRACION_18_19 = object : androidx.room.migration.Migration(18, 19) {
         db.execSQL(
             "ALTER TABLE `Pedido` ADD COLUMN " +
                 "`errorSync` TEXT NOT NULL DEFAULT ''"
+        )
+    }
+}
+
+// Migracion 19 -> 20 (compilacion 11): Administracion global
+// por caja + pantalla Muse con datos medidos. Configuracion,
+// Ticket y PagoTicket ganan cajaUuid (identidad estable de la
+// caja; nombreCaja sigue editable) y nace EventoMuse
+// (medicion sin datos personales). Solo agrega; no toca datos.
+val MIGRACION_19_20 = object : androidx.room.migration.Migration(19, 20) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        for (tabla in listOf("Configuracion", "Ticket", "PagoTicket")) {
+            db.execSQL(
+                "ALTER TABLE `$tabla` ADD COLUMN " +
+                    "`cajaUuid` TEXT NOT NULL DEFAULT ''"
+            )
+        }
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `EventoMuse` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`tipo` TEXT NOT NULL, " +
+                "`fechaHora` INTEGER NOT NULL, " +
+                "`fechaDia` TEXT NOT NULL, " +
+                "`detalle` TEXT NOT NULL DEFAULT '', " +
+                "`valorCentavos` INTEGER NOT NULL DEFAULT 0, " +
+                "`cantidad` INTEGER NOT NULL DEFAULT 1, " +
+                "`usuarioNombre` TEXT NOT NULL DEFAULT '', " +
+                "`uuid` TEXT NOT NULL DEFAULT '', " +
+                "`actualizadoEn` INTEGER NOT NULL DEFAULT 0, " +
+                "`pendienteSubir` INTEGER NOT NULL DEFAULT 1, " +
+                "`origenTablet` TEXT NOT NULL DEFAULT '', " +
+                "`cajaUuid` TEXT NOT NULL DEFAULT '', " +
+                "`remoto` INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS " +
+                "`index_EventoMuse_uuid` ON `EventoMuse` (`uuid`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS " +
+                "`index_EventoMuse_fechaDia_tipo` " +
+                "ON `EventoMuse` (`fechaDia`, `tipo`)"
         )
     }
 }

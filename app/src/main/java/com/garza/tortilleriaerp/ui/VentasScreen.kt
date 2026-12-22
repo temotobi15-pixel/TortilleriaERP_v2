@@ -86,7 +86,9 @@ import com.garza.tortilleriaerp.data.Unidad
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.cargarBorrador
 import com.garza.tortilleriaerp.data.eliminarTicketGuardado
+import com.garza.tortilleriaerp.data.TipoEventoMuse
 import com.garza.tortilleriaerp.data.guardarTicket
+import com.garza.tortilleriaerp.data.registrarEventoMuse
 import com.garza.tortilleriaerp.util.cantidadTexto
 import com.garza.tortilleriaerp.util.fechaHoraTexto
 import com.garza.tortilleriaerp.util.pesos
@@ -737,6 +739,20 @@ fun VentasScreen(
                             onSugerencia = {
                                 val sugerido = sugerenciaVisible
                                 if (sugerido != null) {
+                                    // Medicion Muse (v20).
+                                    alcance.launch {
+                                        registrarEventoMuse(
+                                            db,
+                                            TipoEventoMuse
+                                                .SUGERENCIA_ACEPTADA,
+                                            detalle = sugerido.nombre,
+                                            valorCentavos =
+                                                sugerido
+                                                    .precioCentavos,
+                                            usuarioNombre =
+                                                usuario.nombre
+                                        )
+                                    }
                                     if (sugerido.unidad ==
                                         Unidad.PIEZA
                                     ) {
@@ -752,6 +768,18 @@ fun VentasScreen(
                                 }
                             },
                             onDescartarSugerencia = {
+                                alcance.launch {
+                                    registrarEventoMuse(
+                                        db,
+                                        TipoEventoMuse
+                                            .SUGERENCIA_DESCARTADA,
+                                        detalle =
+                                            sugerenciaVisible
+                                                ?.nombre ?: "",
+                                        usuarioNombre =
+                                            usuario.nombre
+                                    )
+                                }
                                 sugerenciaDescartada =
                                     claveSugerencia
                             },
@@ -844,6 +872,19 @@ fun VentasScreen(
                             onSugerencia = {
                                 val sugerido = sugerenciaVisible
                                 if (sugerido != null) {
+                                    alcance.launch {
+                                        registrarEventoMuse(
+                                            db,
+                                            TipoEventoMuse
+                                                .SUGERENCIA_ACEPTADA,
+                                            detalle = sugerido.nombre,
+                                            valorCentavos =
+                                                sugerido
+                                                    .precioCentavos,
+                                            usuarioNombre =
+                                                usuario.nombre
+                                        )
+                                    }
                                     if (sugerido.unidad ==
                                         Unidad.PIEZA
                                     ) {
@@ -859,6 +900,18 @@ fun VentasScreen(
                                 }
                             },
                             onDescartarSugerencia = {
+                                alcance.launch {
+                                    registrarEventoMuse(
+                                        db,
+                                        TipoEventoMuse
+                                            .SUGERENCIA_DESCARTADA,
+                                        detalle =
+                                            sugerenciaVisible
+                                                ?.nombre ?: "",
+                                        usuarioNombre =
+                                            usuario.nombre
+                                    )
+                                }
                                 sugerenciaDescartada =
                                     claveSugerencia
                             },

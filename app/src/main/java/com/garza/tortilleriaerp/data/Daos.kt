@@ -212,6 +212,14 @@ interface TicketDao {
     )
     fun desdeDia(desdeDia: String): Flow<List<Ticket>>
 
+    // Administracion global (v20): tambien ELIMINADO, para
+    // contar cancelados por caja. Solo lectura.
+    @Query(
+        "SELECT * FROM Ticket WHERE fechaDia >= :desdeDia " +
+            "ORDER BY fechaHoraCreacion"
+    )
+    fun desdeDiaTodos(desdeDia: String): Flow<List<Ticket>>
+
     // Tickets compartidos (bajada de POR_COBRAR de la nube).
     @Query(
         "SELECT * FROM Ticket WHERE estado = 'POR_COBRAR' " +
@@ -475,6 +483,16 @@ interface PagoTicketDao {
 
     @Query("SELECT * FROM PagoTicket WHERE uuid = :uuid LIMIT 1")
     suspend fun porUuid(uuid: String): PagoTicket?
+
+    // Administracion/Muse global (v20): todos los pagos del
+    // periodo, locales y remotos; el desglose por caja usa
+    // cajaUuid/origenTablet y la caja local sigue filtrando
+    // remoto = 0 en sus sumas de siempre.
+    @Query(
+        "SELECT * FROM PagoTicket WHERE fechaDia >= :desdeDia " +
+            "ORDER BY fechaHora"
+    )
+    fun desdeDia(desdeDia: String): Flow<List<PagoTicket>>
 
     // Cobrado en un rango por forma de pago (pagos completos + abonos).
     @Query(
@@ -781,6 +799,51 @@ interface PedidoDao {
     )
     suspend fun marcarLineaSubida(
         id: Long, uuid: String,
+        actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
+    )
+}
+
+// Eventos Muse (v20): medicion para automejora, sin datos
+// personales. Suben/bajan como agregado (upsert por uuid).
+@Dao
+interface EventoMuseDao {
+    @Insert
+    suspend fun insertar(evento: EventoMuse): Long
+
+    @Query(
+        "SELECT * FROM EventoMuse WHERE fechaDia >= :desdeDia " +
+            "ORDER BY fechaHora"
+    )
+    fun desdeDia(desdeDia: String): Flow<List<EventoMuse>>
+
+    @Query("SELECT * FROM EventoMuse WHERE uuid = :uuid LIMIT 1")
+    suspend fun porUuid(uuid: String): EventoMuse?
+
+    // Ultimo evento local de un tipo (para no repetir el
+    // aviso de error de sync cada reintento).
+    @Query(
+        "SELECT MAX(fechaHora) FROM EventoMuse " +
+            "WHERE tipo = :tipo AND remoto = 0"
+    )
+    suspend fun ultimoLocal(tipo: String): Long?
+
+    @Query(
+        "SELECT * FROM EventoMuse WHERE pendienteSubir = 1 " +
+            "ORDER BY fechaHora LIMIT 500"
+    )
+    suspend fun pendientesSubir(): List<EventoMuse>
+
+    @Query("SELECT COUNT(*) FROM EventoMuse WHERE pendienteSubir = 1")
+    suspend fun contarPendientesSubir(): Int
+
+    @Query(
+        "UPDATE EventoMuse SET pendienteSubir = 0, " +
+            "uuid = :uuid, origenTablet = :origen, " +
+            "actualizadoEn = :actualizadoEnNuevo " +
+            "WHERE id = :id AND actualizadoEn = :actualizadoEnAnterior"
+    )
+    suspend fun marcarSubido(
+        id: Long, uuid: String, origen: String,
         actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
     )
 }

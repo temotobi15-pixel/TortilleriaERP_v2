@@ -66,6 +66,65 @@ data class PagoEntrada(
     val montoCentavos: Long
 )
 
+// ---------- Identidad de caja + eventos Muse (v20) ----------
+
+// Identidad estable de este aparato: uuid que nace una vez y
+// no cambia + nombre editable de la caja. Si aun no hay
+// nombre, se muestra "Admin" en la tablet Admin y "Caja sin
+// nombre" en las demas (mismo criterio que la subida).
+suspend fun identidadCaja(db: AppDatabase): Pair<String, String> {
+    val config = db.configuracionDao().obtener()
+        ?: return "" to "Caja sin nombre"
+    var uuid = config.cajaUuid
+    if (uuid.isBlank()) {
+        uuid = UUID.randomUUID().toString()
+        db.configuracionDao().actualizar(
+            config.copy(cajaUuid = uuid)
+        )
+    }
+    val nombre = config.nombreCaja.trim().ifBlank {
+        if (config.esTabletAdmin) "Admin" else "Caja sin nombre"
+    }
+    return uuid to nombre
+}
+
+// Registra un evento de medicion Muse (sin datos personales:
+// detalle = producto/metodo, nunca cliente). Nunca bloquea
+// ni rompe la venta: si algo falla, se pierde el evento.
+suspend fun registrarEventoMuse(
+    db: AppDatabase,
+    tipo: String,
+    detalle: String = "",
+    valorCentavos: Long = 0,
+    cantidad: Int = 1,
+    usuarioNombre: String = ""
+) {
+    try {
+        val (cajaUuid, nombreCaja) = identidadCaja(db)
+        val ahora = System.currentTimeMillis()
+        db.eventoMuseDao().insertar(
+            EventoMuse(
+                tipo = tipo,
+                fechaHora = ahora,
+                fechaDia = hoyFechaDia(),
+                detalle = detalle.take(80),
+                valorCentavos = valorCentavos,
+                cantidad = cantidad,
+                usuarioNombre = usuarioNombre,
+                uuid = UUID.randomUUID().toString(),
+                actualizadoEn = ahora,
+                pendienteSubir = true,
+                origenTablet = nombreCaja,
+                cajaUuid = cajaUuid,
+                remoto = false
+            )
+        )
+        programarSubidaVentas(db)
+    } catch (e: Exception) {
+        // La medicion nunca atora el negocio.
+    }
+}
+
 /*
  * Guarda el ticket en curso (nuevo o uno reabierto de POR_COBRAR)
  * con sus líneas, en una sola transacción: o se guarda todo o nada.
@@ -92,13 +151,14 @@ suspend fun guardarTicket(
     pagos: List<PagoEntrada> = emptyList()
 ): Long {
     val ahora = System.currentTimeMillis()
+    // Caja de ESTE aparato (v20): el ticket conserva la caja
+    // que lo creo; cada pago lleva la caja que recibio el
+    // dinero, que puede ser otra (cobro de un guardado ajeno).
+    val (cajaUuidActual, nombreCajaActual) = identidadCaja(db)
     val folio = db.withTransaction {
         val existente = borrador.ticketId?.let { db.ticketDao().porId(it) }
-        // Nombre de caja para la nube (fase 2a); si aún no se
-        // pone en Sincronización, la subida lo sella después.
         val origen = existente?.origenTablet?.takeIf { it.isNotBlank() }
-            ?: db.configuracionDao().obtener()?.nombreCaja?.trim()
-                ?.takeIf { it.isNotBlank() } ?: ""
+            ?: nombreCajaActual
         val abonadoPrevio = existente?.montoAbonadoCentavos ?: 0
         val esCobrado = estado == EstadoTicket.COBRADO
         // Sobra lo abonado (p. ej. lo por pesar peso menos):
@@ -183,7 +243,9 @@ suspend fun guardarTicket(
                 ((ahora - borrador.inicioCobroEn) / 1000).toInt()
                     .takeIf { it in 1..1800 } ?: 0
             } else existente?.duracionCobroSeg ?: 0,
-            pedidoUuid = existente?.pedidoUuid ?: ""
+            pedidoUuid = existente?.pedidoUuid ?: "",
+            cajaUuid = existente?.cajaUuid
+                ?.takeIf { it.isNotBlank() } ?: cajaUuidActual
         )
         val ticketId = if (existente == null) {
             db.ticketDao().insertar(ticket)
@@ -230,7 +292,8 @@ suspend fun guardarTicket(
                         uuid = UUID.randomUUID().toString(),
                         actualizadoEn = ahora,
                         pendienteSubir = true,
-                        origenTablet = origen
+                        origenTablet = nombreCajaActual,
+                        cajaUuid = cajaUuidActual
                     )
                 )
             }
@@ -249,7 +312,8 @@ suspend fun guardarTicket(
                         uuid = UUID.randomUUID().toString(),
                         actualizadoEn = ahora,
                         pendienteSubir = true,
-                        origenTablet = origen
+                        origenTablet = nombreCajaActual,
+                        cajaUuid = cajaUuidActual
                     )
                 )
             }
@@ -369,6 +433,14 @@ suspend fun guardarTicket(
     // Subida automática en segundo plano (fase 2a): nunca
     // bloquea vender/cobrar; sin red queda pendiente.
     if (folio > 0) {
+        if (pagos.size > 1) {
+            registrarEventoMuse(
+                db, TipoEventoMuse.PAGO_DIVIDIDO,
+                detalle = pagos.joinToString("+") { it.formaPago },
+                valorCentavos = pagos.sumOf { it.montoCentavos },
+                cantidad = pagos.size
+            )
+        }
         programarSubidaVentas(db)
         programarSubidaPedidos(db)
         NotificacionesPedidos.reprogramar(db)
@@ -421,6 +493,7 @@ suspend fun eliminarTicketGuardado(
         true
     }
     if (eliminado) {
+        registrarEventoMuse(db, TipoEventoMuse.TICKET_ELIMINADO)
         programarSubidaVentas(db)
         programarSubidaPedidos(db)
     }
@@ -467,6 +540,7 @@ suspend fun registrarAbono(
     usuarioId: Long
 ): Long {
     if (montoCentavos <= 0) return -1
+    val (cajaUuidActual, nombreCajaActual) = identidadCaja(db)
     val saldoFinal = db.withTransaction {
         val ticket = db.ticketDao().porId(ticketId)
             ?: return@withTransaction -1L
@@ -500,7 +574,10 @@ suspend fun registrarAbono(
                 uuid = UUID.randomUUID().toString(),
                 actualizadoEn = ahora,
                 pendienteSubir = true,
-                origenTablet = ticket.origenTablet
+                // El abono entra a ESTA caja, no a la que
+                // creo el ticket (v20).
+                origenTablet = nombreCajaActual,
+                cajaUuid = cajaUuidActual
             )
         )
         val nuevoAbonado = ticket.montoAbonadoCentavos + monto
@@ -672,6 +749,7 @@ suspend fun guardarPedidoConTicket(
     // esto cierra la puerta a cualquier otra via.
     val fechaCanonica = normalizarFechaPedido(fechaRecogida)
         ?: return -2L
+    val (cajaUuidActual, nombreCajaActual) = identidadCaja(db)
     val ahora = System.currentTimeMillis()
     val pedidoId = db.withTransaction {
         val pedidoUuid = existente?.uuid?.takeIf { it.isNotBlank() }
@@ -825,9 +903,12 @@ suspend fun guardarPedidoConTicket(
                 uuid = ticketUuid,
                 actualizadoEn = ahora,
                 pendienteSubir = true,
-                origenTablet = ticketPrevio?.origenTablet ?: "",
+                origenTablet = ticketPrevio?.origenTablet
+                    ?.takeIf { it.isNotBlank() } ?: nombreCajaActual,
                 remoto = ticketPrevio?.remoto ?: false,
-                pedidoUuid = pedidoUuid
+                pedidoUuid = pedidoUuid,
+                cajaUuid = ticketPrevio?.cajaUuid
+                    ?.takeIf { it.isNotBlank() } ?: cajaUuidActual
             )
             val ticketId = if (ticket.id == 0L) {
                 db.ticketDao().insertar(ticket)
@@ -870,8 +951,8 @@ suspend fun guardarPedidoConTicket(
                         uuid = UUID.randomUUID().toString(),
                         actualizadoEn = ahora,
                         pendienteSubir = true,
-                        origenTablet =
-                            ticketPrevio?.origenTablet ?: ""
+                        origenTablet = nombreCajaActual,
+                        cajaUuid = cajaUuidActual
                     )
                 )
             }
@@ -1181,6 +1262,12 @@ suspend fun cambiarEstadoPedido(
         true
     }
     if (hecho) {
+        if (estado == EstadoPedido.CANCELADO) {
+            registrarEventoMuse(
+                db, TipoEventoMuse.PEDIDO_CANCELADO,
+                valorCentavos = pedido.totalCentavos
+            )
+        }
         programarSubidaPedidos(db)
         programarSubidaVentas(db)
         NotificacionesPedidos.reprogramar(db)

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.CierreDia
+import com.garza.tortilleriaerp.data.EstadoTicket
 import com.garza.tortilleriaerp.data.FormaPago
 import com.garza.tortilleriaerp.data.ResumenDia
 import com.garza.tortilleriaerp.data.Ticket
@@ -64,6 +65,7 @@ import com.garza.tortilleriaerp.util.pesos
 import com.garza.tortilleriaerp.util.rangoDelDia
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.util.UUID
 
 /*
@@ -106,6 +108,54 @@ fun AdministracionScreen(
     val usuarios by db.usuarioDao().todos().collectAsState(initial = emptyList())
     val nombres = usuarios.associate { it.id to it.nombre }
 
+    // Administracion GLOBAL (compilacion 11): tickets y pagos
+    // de todas las cajas bajan por sincronizacion (70 dias);
+    // aqui se desglosa por caja y vendedor. Lo de arriba
+    // (resumen/cierre) sigue siendo solo de ESTA caja.
+    val desde30 = remember {
+        LocalDate.now().minusDays(30).toString()
+    }
+    val ticketsGlobales by db.ticketDao().desdeDiaTodos(desde30)
+        .collectAsState(initial = emptyList())
+    val pagosGlobales by db.pagoTicketDao().desdeDia(desde30)
+        .collectAsState(initial = emptyList())
+    var diasGlobal by remember { mutableStateOf(1) }
+    val desdeGlobal = LocalDate.now()
+        .minusDays((diasGlobal - 1).toLong()).toString()
+    val pagosPeriodo = pagosGlobales
+        .filter { it.fechaDia >= desdeGlobal }
+    val ticketsPeriodo = ticketsGlobales
+        .filter { it.fechaDia >= desdeGlobal }
+    fun claveCaja(cajaUuid: String, origen: String): String =
+        cajaUuid.ifBlank { "nombre:" + origen.ifBlank {
+            "Caja sin nombre"
+        } }
+    val nombrePorCaja = (pagosPeriodo.map {
+        claveCaja(it.cajaUuid, it.origenTablet) to it.origenTablet
+    } + ticketsPeriodo.map {
+        claveCaja(it.cajaUuid, it.origenTablet) to it.origenTablet
+    }).filter { it.second.isNotBlank() }.toMap()
+    val cajasGlobales = pagosPeriodo
+        .groupBy { claveCaja(it.cajaUuid, it.origenTablet) }
+        .map { (clave, pagos) ->
+            Triple(
+                nombrePorCaja[clave] ?: "Caja sin nombre",
+                pagos,
+                ticketsPeriodo.filter {
+                    claveCaja(it.cajaUuid, it.origenTablet) == clave
+                }
+            )
+        }.sortedByDescending { it.second.sumOf { p -> p.montoCentavos } }
+    val vendedoresGlobales = pagosPeriodo
+        .groupBy { it.usuarioId }
+        .map { (id, pagos) ->
+            Triple(
+                nombres[id] ?: "Usuario",
+                pagos.map { it.ticketId }.distinct().size,
+                pagos.sumOf { it.montoCentavos }
+            )
+        }.sortedByDescending { it.third }
+
     fun recargar() {
         alcance.launch {
             resumen = resumenDelDia(db, hoyFechaDia())
@@ -127,7 +177,7 @@ fun AdministracionScreen(
                 .verticalScroll(rememberScrollState())
         ) {
             Text(
-                "Hoy — ${hoyFechaDia()}",
+                "Hoy — esta caja · ${hoyFechaDia()}",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 color = CafeGarza
@@ -228,9 +278,129 @@ fun AdministracionScreen(
                 }
             }
 
+
+            Spacer(Modifier.height(20.dp))
+            Text(
+                "Global — todas las cajas",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = CafeGarza
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(1 to "Hoy", 7 to "7 días", 30 to "30 días")
+                    .forEach { (dias, etiqueta) ->
+                        FilterChip(
+                            selected = diasGlobal == dias,
+                            onClick = { diasGlobal = dias },
+                            label = { Text(etiqueta) }
+                        )
+                    }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (pagosPeriodo.isEmpty()) {
+                Text(
+                    "Sin pagos en el periodo. Si otra caja " +
+                        "vendió, revisa que haya sincronizado.",
+                    color = CafeClaro
+                )
+            } else {
+                FilaMonto(
+                    "Cobrado global (" +
+                        pagosPeriodo.map { it.ticketId }
+                            .distinct().size + " tickets)",
+                    pesos(pagosPeriodo.sumOf { it.montoCentavos }),
+                    negrita = true,
+                    color = VerdeOscuro
+                )
+                cajasGlobales.forEach { (nombre, pagos, tickets) ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        nombre,
+                        fontWeight = FontWeight.Bold,
+                        color = CafeGarza
+                    )
+                    FilaMonto(
+                        "Cobrado (" +
+                            pagos.map { it.ticketId }
+                                .distinct().size + " tickets)",
+                        pesos(pagos.sumOf { it.montoCentavos })
+                    )
+                    FilaMonto(
+                        "Efectivo",
+                        pesos(pagos.filter {
+                            it.formaPago == FormaPago.EFECTIVO
+                        }.sumOf { it.montoCentavos })
+                    )
+                    FilaMonto(
+                        "Tarjeta",
+                        pesos(pagos.filter {
+                            it.formaPago == FormaPago.TARJETA
+                        }.sumOf { it.montoCentavos })
+                    )
+                    FilaMonto(
+                        "Transferencia",
+                        pesos(pagos.filter {
+                            it.formaPago ==
+                                FormaPago.TRANSFERENCIA
+                        }.sumOf { it.montoCentavos })
+                    )
+                    FilaMonto(
+                        "De eso, abonos",
+                        pesos(pagos.filter { it.esAbono }
+                            .sumOf { it.montoCentavos })
+                    )
+                    val porCobrarCaja = tickets.filter {
+                        it.estado == EstadoTicket.POR_COBRAR
+                    }
+                    if (porCobrarCaja.isNotEmpty()) {
+                        FilaMonto(
+                            "Por cobrar (" +
+                                porCobrarCaja.size + ")",
+                            pesos(porCobrarCaja.sumOf {
+                                it.saldoCentavos()
+                            })
+                        )
+                    }
+                    val devuelto = tickets.sumOf {
+                        it.montoDevueltoCentavos
+                    }
+                    if (devuelto > 0) {
+                        FilaMonto(
+                            "Devuelto",
+                            "-" + pesos(devuelto)
+                        )
+                    }
+                    val eliminados = tickets.count {
+                        it.estado == EstadoTicket.ELIMINADO
+                    }
+                    if (eliminados > 0) {
+                        FilaMonto(
+                            "Tickets eliminados",
+                            eliminados.toString()
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "Por vendedor (global)",
+                    fontWeight = FontWeight.Bold,
+                    color = CafeGarza
+                )
+                Spacer(Modifier.height(6.dp))
+                vendedoresGlobales.forEach { (nombre, tickets, total) ->
+                    FilaMonto(
+                        "$nombre ($tickets tickets)",
+                        pesos(total)
+                    )
+                }
+            }
+
             Spacer(Modifier.height(16.dp))
             Text(
-                "Ventas por usuario (quién cobró)",
+                "Ventas por usuario hoy (esta caja)",
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = CafeGarza

@@ -320,7 +320,12 @@ data class Ticket(
     // Enlace pedido<->ticket guardado (v14): uuid del pedido
     // que creo este ticket; "" = venta normal sin pedido.
     @androidx.room.ColumnInfo(defaultValue = "''")
-    val pedidoUuid: String = ""
+    val pedidoUuid: String = "",
+    // Identidad estable de la caja que creo el ticket (v20,
+    // compilacion 11): no cambia aunque se renombre la caja;
+    // origenTablet queda como el nombre visible. "" = anterior.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val cajaUuid: String = ""
 )
 
 // Saldo pendiente de un POR_COBRAR (total menos abonos).
@@ -418,7 +423,11 @@ data class PagoTicket(
     // se ve en el historial, pero NO entra a la caja ni al
     // corte de esta tablet (el dinero entró en la otra).
     @androidx.room.ColumnInfo(defaultValue = "0")
-    val remoto: Boolean = false
+    val remoto: Boolean = false,
+    // Caja que RECIBIO el dinero (v20): puede ser otra que la
+    // que creo el ticket (abono/cobro en otra tablet).
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val cajaUuid: String = ""
 )
 
 @Entity(
@@ -596,7 +605,12 @@ data class Configuracion(
     @androidx.room.ColumnInfo(defaultValue = "0")
     val avisosPedidos: Boolean = false,
     @androidx.room.ColumnInfo(defaultValue = "''")
-    val avisosUsuario: String = ""
+    val avisosUsuario: String = "",
+    // Identidad estable de ESTE aparato como caja (v20): se
+    // genera una vez y no cambia; nombreCaja es solo la
+    // etiqueta editable que se muestra en Administracion.
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val cajaUuid: String = ""
 )
 
 @Entity(
@@ -808,3 +822,48 @@ fun Pedido.minutosParaRecogida(
 // entregar" y se marca entregado a mano (saldo 0).
 fun Pedido.puedeEntregarseSolo(hoy: String): Boolean =
     estado == EstadoPedido.LISTO || fechaRecogida <= hoy
+
+// ---------- Eventos Muse (v20, compilacion 11) ----------
+// Medicion minima para automejora, sin datos personales: que
+// paso, en que caja, quien (nombre de usuario del negocio) y
+// un detalle corto (producto o metodo, nunca cliente).
+// Sincroniza como agregado entre aparatos (upsert por uuid)
+// para que la pantalla Muse vea el negocio completo.
+object TipoEventoMuse {
+    const val SUGERENCIA_ACEPTADA = "SUGERENCIA_ACEPTADA"
+    const val SUGERENCIA_DESCARTADA = "SUGERENCIA_DESCARTADA"
+    const val PAGO_DIVIDIDO = "PAGO_DIVIDIDO"
+    const val TICKET_ELIMINADO = "TICKET_ELIMINADO"
+    const val PEDIDO_CANCELADO = "PEDIDO_CANCELADO"
+    const val ERROR_SYNC = "ERROR_SYNC"
+}
+
+@Entity(
+    tableName = "EventoMuse",
+    indices = [
+        Index(value = ["uuid"]),
+        Index(value = ["fechaDia", "tipo"])
+    ]
+)
+data class EventoMuse(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val tipo: String,
+    val fechaHora: Long,
+    val fechaDia: String,
+    val detalle: String = "",
+    val valorCentavos: Long = 0,
+    val cantidad: Int = 1,
+    val usuarioNombre: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val origenTablet: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val cajaUuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val remoto: Boolean = false
+)

@@ -104,6 +104,18 @@ import com.garza.tortilleriaerp.util.normalizarFechaPedido
  * mismas tablas con la llave publicable. Requiere correr
  * supabase-pedidos.sql; si las tablas no existen, la subida
  * queda pendiente y se reintenta sola, sin afectar ventas.
+ *
+ * ADMINISTRACION GLOBAL + MUSE (compilacion 11, v20): la
+ * bajada ya no es solo POR_COBRAR: bajan los tickets de los
+ * ultimos 70 dias de TODAS las cajas (con lineas y pagos,
+ * remoto=true lo ajeno) para que Administracion desglose
+ * por caja/vendedor y Muse mida el negocio completo. La
+ * caja local no se contamina: sus sumas filtran remoto=0.
+ * Cada pago lleva caja_uuid (identidad estable) + nombre
+ * editable; los eventos Muse suben/bajan igual, upsert por
+ * uuid, sin datos personales. Requiere
+ * supabase-compilacion11.sql; sin correrlo, la subida
+ * reintenta sin caja_uuid y los eventos quedan pendientes.
  */
 
 data class ResultadoSync(
@@ -462,6 +474,14 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 } catch (e: Exception) {
                     errorTickets = e.message ?: "sin conexión"
                 }
+                // Eventos Muse: medicion agregada entre
+                // aparatos. Aparte y suave: sin la tabla aun,
+                // quedan pendientes y nada mas se atora.
+                try {
+                    sincronizarEventosMuse(db, url, llave, config)
+                } catch (e: Exception) {
+                    // Quedan pendientes; suben solos despues.
+                }
                 var pendientes = contarPendientesVentas(db)
                 var pendientesPedidos =
                     db.pedidoDao().contarPendientesSubir()
@@ -543,6 +563,27 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                             it.contains("PGRST205") ||
                             it.contains("does not exist") ||
                             it.contains("Could not find the table")
+                    }
+                    // Medicion Muse: error de sync, maximo
+                    // uno cada 30 min por aparato.
+                    try {
+                        val ultimoError = db.eventoMuseDao()
+                            .ultimoLocal(TipoEventoMuse.ERROR_SYNC)
+                        if (ultimoError == null ||
+                            System.currentTimeMillis() -
+                                ultimoError > 30 * 60 * 1000L
+                        ) {
+                            registrarEventoMuse(
+                                db, TipoEventoMuse.ERROR_SYNC,
+                                detalle = listOfNotNull(
+                                    errorCatalogo, errorVentas,
+                                    errorTickets, errorPedidos
+                                ).firstOrNull()
+                                    ?.take(60) ?: "sin conexion"
+                            )
+                        }
+                    } catch (e: Exception) {
+                        // La medicion nunca atora la sync.
                     }
                     _estadoSync.value = _estadoSync.value.copy(
                         tipo = if (pendientes > 0 || subidaPendiente)
@@ -1209,6 +1250,7 @@ private suspend fun subirVentas(
                 put("duracion_venta_seg", t.duracionVentaSeg)
                 put("duracion_cobro_seg", t.duracionCobroSeg)
                 put("pedido_uuid", t.pedidoUuid)
+                put("caja_uuid", t.cajaUuid)
                 put("actualizado_en", iso(actualizado))
             })
             Triple(t, uuid, origen) to actualizado
@@ -1225,6 +1267,7 @@ private suspend fun subirVentas(
                 cuerpo.getJSONObject(i).remove("duracion_venta_seg")
                 cuerpo.getJSONObject(i).remove("duracion_cobro_seg")
                 cuerpo.getJSONObject(i).remove("pedido_uuid")
+                cuerpo.getJSONObject(i).remove("caja_uuid")
             }
             subirLote(url, llave, "ticket", cuerpo)
         }
@@ -1353,13 +1396,22 @@ private suspend fun subirVentas(
                 put("fecha_hora", iso(pago.fechaHora))
                 put("fecha_dia", pago.fechaDia)
                 put("es_abono", pago.esAbono)
+                put("caja_uuid", pago.cajaUuid)
                 put("origen_tablet", origen)
                 put("actualizado_en", iso(actualizado))
             })
             sellados.add(pago to Triple(uuid, origen, actualizado))
         }
         if (sellados.isNotEmpty()) {
-            subirLote(url, llave, "pago_ticket", cuerpo)
+            try {
+                subirLote(url, llave, "pago_ticket", cuerpo)
+            } catch (e: Exception) {
+                // SQL compilacion 11 sin correr: sin caja_uuid.
+                for (i in 0 until cuerpo.length()) {
+                    cuerpo.getJSONObject(i).remove("caja_uuid")
+                }
+                subirLote(url, llave, "pago_ticket", cuerpo)
+            }
             sellados.forEach { (pago, datos) ->
                 db.pagoTicketDao().marcarSubido(
                     pago.id, datos.first, datos.second,
@@ -1537,6 +1589,26 @@ private suspend fun bajarTicketsCompartidos(
     db: AppDatabase, url: String, llave: String
 ): Int {
     val remotos = mutableListOf<JSONObject>()
+    val vistos = mutableSetOf<String>()
+    fun agregar(remoto: JSONObject) {
+        val u = remoto.optString("uuid")
+        if (u.isNotBlank() && vistos.add(u)) remotos.add(remoto)
+    }
+    // Global (compilacion 11): ultimos 70 dias, todos los
+    // estados y todas las cajas, para Administracion y Muse.
+    val desde70 = LocalDate.now().minusDays(70).toString()
+    val recientes = JSONArray(
+        peticion(
+            "$url/rest/v1/ticket?select=*" +
+                "&fecha_dia=gte.$desde70" +
+                "&order=actualizado_en.desc&limit=5000",
+            llave, "GET", null
+        )
+    )
+    for (i in 0 until recientes.length()) {
+        agregar(recientes.getJSONObject(i))
+    }
+    // POR_COBRAR viejos fuera de la ventana: siguen vivos.
     val porCobrarNube = JSONArray(
         peticion(
             "$url/rest/v1/ticket?select=*&estado=eq.POR_COBRAR" +
@@ -1545,7 +1617,7 @@ private suspend fun bajarTicketsCompartidos(
         )
     )
     for (i in 0 until porCobrarNube.length()) {
-        remotos.add(porCobrarNube.getJSONObject(i))
+        agregar(porCobrarNube.getJSONObject(i))
     }
     val uuidsNube = remotos.map { it.optString("uuid") }.toSet()
 
@@ -1563,7 +1635,7 @@ private suspend fun bajarTicketsCompartidos(
             )
         )
         for (i in 0 until respuesta.length()) {
-            remotos.add(respuesta.getJSONObject(i))
+            agregar(respuesta.getJSONObject(i))
         }
     }
     if (remotos.isEmpty()) return 0
@@ -1702,7 +1774,15 @@ private suspend fun bajarTicketsCompartidos(
                 o.optLong("cambio_centavos")
             else existente?.cambioCentavos ?: 0,
             pedidoUuid = o.optString("pedido_uuid")
-                .ifBlank { existente?.pedidoUuid ?: "" }
+                .ifBlank { existente?.pedidoUuid ?: "" },
+            duracionVentaSeg = if (o.has("duracion_venta_seg"))
+                o.optInt("duracion_venta_seg")
+            else existente?.duracionVentaSeg ?: 0,
+            duracionCobroSeg = if (o.has("duracion_cobro_seg"))
+                o.optInt("duracion_cobro_seg")
+            else existente?.duracionCobroSeg ?: 0,
+            cajaUuid = o.optString("caja_uuid")
+                .ifBlank { existente?.cajaUuid ?: "" }
         )
         val ticketId = if (existente == null) {
             db.ticketDao().insertar(ticket)
@@ -1788,7 +1868,8 @@ private suspend fun bajarTicketsCompartidos(
                     ),
                     pendienteSubir = false,
                     origenTablet = pago.optString("origen_tablet"),
-                    remoto = true
+                    remoto = true,
+                    cajaUuid = pago.optString("caja_uuid")
                 )
             )
         }
@@ -2262,13 +2343,104 @@ private suspend fun bajarPedidos(
     return alDia
 }
 
+// ---------- Eventos Muse (compilacion 11) ----------
+
+/*
+ * Sube los eventos locales y baja los de las demas cajas
+ * (70 dias), upsert/empareje por uuid: nunca duplica. Sin
+ * datos personales. Si la tabla aun no existe (SQL sin
+ * correr) lanza y quien llama lo trata suave.
+ */
+private suspend fun sincronizarEventosMuse(
+    db: AppDatabase, url: String, llave: String,
+    config: Configuracion
+): Int {
+    val ahora = System.currentTimeMillis()
+    val origenDefecto = config.nombreCaja.trim().ifBlank {
+        if (config.esTabletAdmin) "Admin" else "Caja sin nombre"
+    }
+    var alDia = 0
+    val pendientes = db.eventoMuseDao().pendientesSubir()
+    if (pendientes.isNotEmpty()) {
+        val cuerpo = JSONArray()
+        val sellados = pendientes.map { e ->
+            val uuid = e.uuid.ifBlank {
+                UUID.randomUUID().toString()
+            }
+            val origen = e.origenTablet.ifBlank { origenDefecto }
+            val actualizado = if (e.actualizadoEn > 0)
+                e.actualizadoEn else ahora
+            cuerpo.put(JSONObject().apply {
+                put("uuid", uuid)
+                put("tipo", e.tipo)
+                put("fecha_hora", iso(e.fechaHora))
+                put("fecha_dia", e.fechaDia)
+                put("detalle", e.detalle)
+                put("valor_centavos", e.valorCentavos)
+                put("cantidad", e.cantidad)
+                put("usuario_nombre", e.usuarioNombre)
+                put("origen_tablet", origen)
+                put("caja_uuid", e.cajaUuid)
+                put("actualizado_en", iso(actualizado))
+            })
+            Triple(e, uuid, origen) to actualizado
+        }
+        subirLote(url, llave, "evento_muse", cuerpo)
+        sellados.forEach { (datos, actualizado) ->
+            val (e, uuid, origen) = datos
+            db.eventoMuseDao().marcarSubido(
+                e.id, uuid, origen, actualizado, e.actualizadoEn
+            )
+        }
+        alDia += pendientes.size
+    }
+    val desde70 = LocalDate.now().minusDays(70).toString()
+    val remotos = JSONArray(
+        peticion(
+            "$url/rest/v1/evento_muse?select=*" +
+                "&fecha_dia=gte.$desde70" +
+                "&order=fecha_hora.asc&limit=5000",
+            llave, "GET", null
+        )
+    )
+    for (i in 0 until remotos.length()) {
+        val o = remotos.getJSONObject(i)
+        val uuid = o.optString("uuid")
+        if (uuid.isBlank()) continue
+        if (db.eventoMuseDao().porUuid(uuid) != null) continue
+        val fecha = fechaMillis(o.optString("fecha_hora"))
+        db.eventoMuseDao().insertar(
+            EventoMuse(
+                tipo = o.optString("tipo"),
+                fechaHora = if (fecha > 0) fecha else ahora,
+                fechaDia = o.optString("fecha_dia"),
+                detalle = o.optString("detalle"),
+                valorCentavos = o.optLong("valor_centavos"),
+                cantidad = o.optInt("cantidad", 1),
+                usuarioNombre = o.optString("usuario_nombre"),
+                uuid = uuid,
+                actualizadoEn = fechaMillis(
+                    o.optString("actualizado_en")
+                ),
+                pendienteSubir = false,
+                origenTablet = o.optString("origen_tablet"),
+                cajaUuid = o.optString("caja_uuid"),
+                remoto = true
+            )
+        )
+        alDia++
+    }
+    return alDia
+}
+
 private suspend fun contarPendientesVentas(db: AppDatabase): Int =
     db.ticketDao().contarPendientesSubir() +
         db.ticketDetalleDao().contarPendientesSubir() +
         db.pagoTicketDao().contarPendientesSubir() +
         db.devolucionDao().contarPendientesSubir() +
         db.movimientoCajaDao().contarPendientesSubir() +
-        db.cierreDiaDao().contarPendientesSubir()
+        db.cierreDiaDao().contarPendientesSubir() +
+        db.eventoMuseDao().contarPendientesSubir()
 
 private fun subirLote(
     url: String, llave: String, tabla: String, cuerpo: JSONArray

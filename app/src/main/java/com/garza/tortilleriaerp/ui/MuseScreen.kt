@@ -26,7 +26,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
+import com.garza.tortilleriaerp.data.EstadoPedido
 import com.garza.tortilleriaerp.data.EstadoTicket
+import com.garza.tortilleriaerp.data.TipoEventoMuse
+import com.garza.tortilleriaerp.data.minutosParaRecogida
 import com.garza.tortilleriaerp.data.Unidad
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.saldoCentavos
@@ -62,6 +65,12 @@ fun MuseScreen(
     val lineas by db.ticketDetalleDao().desdeDia(desdeDia)
         .collectAsState(initial = emptyList())
     val usuarios by db.usuarioDao().todos()
+        .collectAsState(initial = emptyList())
+    // Datos medidos globales (compilacion 11): eventos de
+    // todas las cajas + pedidos visibles (atrasados).
+    val eventos by db.eventoMuseDao().desdeDia(desdeDia)
+        .collectAsState(initial = emptyList())
+    val pedidosVisibles by db.pedidoDao().visibles(desdeDia)
         .collectAsState(initial = emptyList())
 
     val hoy = formatoDia.format(Calendar.getInstance().time)
@@ -276,6 +285,113 @@ fun MuseScreen(
                 "aquí lo notamos y buscamos qué optimizar."
     }
 
+    // ---- Datos medidos, ultimos 7 dias, todas las cajas ----
+    val hace7dias = formatoDia.format(
+        Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, -7)
+        }.time
+    )
+    val eventos7 = eventos.filter { it.fechaDia >= hace7dias }
+    fun conteoEvento(tipo: String): Int =
+        eventos7.filter { it.tipo == tipo }.sumOf { it.cantidad }
+    val sugerenciasAceptadas =
+        conteoEvento(TipoEventoMuse.SUGERENCIA_ACEPTADA)
+    val sugerenciasDescartadas =
+        conteoEvento(TipoEventoMuse.SUGERENCIA_DESCARTADA)
+    val pagosDivididos = conteoEvento(TipoEventoMuse.PAGO_DIVIDIDO)
+    val ticketsEliminados =
+        conteoEvento(TipoEventoMuse.TICKET_ELIMINADO)
+    val pedidosCancelados =
+        conteoEvento(TipoEventoMuse.PEDIDO_CANCELADO)
+    val erroresSync = conteoEvento(TipoEventoMuse.ERROR_SYNC)
+    val pedidosAtrasados = pedidosVisibles.filter {
+        (it.estado == EstadoPedido.PENDIENTE ||
+            it.estado == EstadoPedido.LISTO) &&
+            it.minutosParaRecogida() < 0
+    }
+    val tiemposPorCaja = medidos
+        .groupBy {
+            it.cajaUuid.ifBlank {
+                "nombre:" + it.origenTablet.ifBlank {
+                    "Caja sin nombre"
+                }
+            }
+        }
+        .map { (_, ts) ->
+            Triple(
+                ts.firstOrNull {
+                    it.origenTablet.isNotBlank()
+                }?.origenTablet ?: "Caja sin nombre",
+                ts.map { it.duracionVentaSeg }.average(),
+                ts.size
+            )
+        }.sortedByDescending { it.second }
+    // Recomendaciones SOLO con datos medidos; si falta
+    // historial se dice, no se inventa.
+    val mejorasMedidas = mutableListOf<String>()
+    if (pedidosAtrasados.isNotEmpty()) {
+        mejorasMedidas.add(
+            "Hay ${pedidosAtrasados.size} pedido(s) atrasado(s) " +
+                "ahora: revisa el reparto y quién los tiene."
+        )
+    }
+    if (erroresSync >= 3) {
+        mejorasMedidas.add(
+            "La sincronización falló $erroresSync veces en 7 " +
+                "días: vale revisar el internet del local."
+        )
+    }
+    val totalSugerencias =
+        sugerenciasAceptadas + sugerenciasDescartadas
+    if (totalSugerencias >= 10 &&
+        sugerenciasAceptadas * 2 < totalSugerencias
+    ) {
+        mejorasMedidas.add(
+            "Las sugerencias se descartan más de lo que se " +
+                "aceptan ($sugerenciasAceptadas de " +
+                "$totalSugerencias): ajustemos los pares o " +
+                "apagamos la sugerencia."
+        )
+    }
+    if (ticketsEliminados + pedidosCancelados >= 5) {
+        mejorasMedidas.add(
+            "Cancelaciones en 7 días: $ticketsEliminados " +
+                "ticket(s) eliminado(s) y $pedidosCancelados " +
+                "pedido(s) cancelado(s); si es por captura " +
+                "equivocada, lo vemos juntos."
+        )
+    }
+    if (tiemposPorCaja.size > 1) {
+        val lenta = tiemposPorCaja.first()
+        val rapida = tiemposPorCaja.last()
+        if (lenta.second > rapida.second * 1.5 &&
+            lenta.third >= 5
+        ) {
+            mejorasMedidas.add(
+                "La caja ${lenta.first} tarda en promedio " +
+                    textoSeg(lenta.second.roundToLong().toInt()) +
+                    " por venta contra " +
+                    textoSeg(rapida.second.roundToLong().toInt()) +
+                    " de ${rapida.first}: puede ser aparato, " +
+                    "ubicación o costumbre."
+            )
+        }
+    }
+    if (mejorasMedidas.isEmpty()) {
+        mejorasMedidas.add(
+            if (eventos7.isEmpty() && medidos.isEmpty()) {
+                "Todavía junto datos: desde esta versión mido " +
+                    "sugerencias, pagos divididos, " +
+                    "cancelaciones y errores de sync en todas " +
+                    "las cajas. En unos días te digo qué " +
+                    "mejorar con números, no con corazonadas."
+            } else {
+                "Con lo medido en 7 días no veo un atorón " +
+                    "claro 💜 Sigo midiendo."
+            }
+        )
+    }
+
     // Mejor dia de los ultimos 70.
     val mejorDia = ventasPorDia.maxByOrNull { it.value }
 
@@ -448,6 +564,84 @@ fun MuseScreen(
             ) {
                 Column(Modifier.padding(18.dp)) {
                     Text(
+                        "🔎 Datos medidos · 7 días · todas las cajas",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VerdeOscuro
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "• Sugerencias: $sugerenciasAceptadas " +
+                            "aceptadas, $sugerenciasDescartadas " +
+                            "descartadas",
+                        fontSize = 16.sp, color = CafeGarza
+                    )
+                    Text(
+                        "• Pagos divididos: $pagosDivididos",
+                        fontSize = 16.sp, color = CafeGarza
+                    )
+                    Text(
+                        "• Cancelaciones: $ticketsEliminados " +
+                            "ticket(s), $pedidosCancelados pedido(s)",
+                        fontSize = 16.sp, color = CafeGarza
+                    )
+                    Text(
+                        "• Errores de sincronización: $erroresSync",
+                        fontSize = 16.sp, color = CafeGarza
+                    )
+                    Text(
+                        "• Pedidos atrasados ahora: " +
+                            pedidosAtrasados.size,
+                        fontSize = 16.sp, color = CafeGarza
+                    )
+                    if (tiemposPorCaja.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Tiempo de venta por caja:",
+                            fontWeight = FontWeight.Bold,
+                            color = VerdeOscuro
+                        )
+                        tiemposPorCaja.forEach { (nombre, prom, n) ->
+                            Text(
+                                "• $nombre: " +
+                                    textoSeg(
+                                        prom.roundToLong().toInt()
+                                    ) + " promedio ($n medidas)",
+                                fontSize = 15.sp, color = CafeGarza
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Productos agotados: todavía no hay señal " +
+                            "en la app para medirlos; no te " +
+                            "invento el dato.",
+                        fontSize = 14.sp, color = CafeClaro
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Qué mejorar, según lo medido:",
+                        fontWeight = FontWeight.Bold,
+                        color = VerdeOscuro
+                    )
+                    mejorasMedidas.forEach { mejora ->
+                        Text(
+                            "• $mejora",
+                            fontSize = 16.sp, color = CafeGarza
+                        )
+                    }
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = SuperficieGarza
+                ),
+                elevation = CardDefaults.cardElevation(2.dp)
+            ) {
+                Column(Modifier.padding(18.dp)) {
+                    Text(
                         "🌽 Para mañana (${nombreDia(diaSemanaManana)})",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -491,8 +685,8 @@ fun MuseScreen(
             }
 
             Text(
-                "Esto lo calculo con los tickets de esta tablet de los " +
-                    "últimos 70 días. Entre más vendan con la app, más " +
+                "Esto lo calculo con los tickets de todas las cajas " +
+                    "de los últimos 70 días. Entre más vendan con la app, más " +
                     "fina se pone la recomendación. — Muse 💜",
                 fontSize = 14.sp,
                 color = CafeClaro
