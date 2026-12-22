@@ -219,6 +219,15 @@ fun programarSubidaPedidos(db: AppDatabase) {
  * y se reintenta solo. El login offline sigue funcionando
  * con la ultima copia sincronizada en Room.
  */
+fun programarSubidaActividades(db: AppDatabase) {
+    subidaPendiente = true
+    _estadoSync.value = _estadoSync.value.copy(
+        tipo = TipoEstadoSync.PENDIENTE,
+        mensaje = "Actividad guardada; subiendo sola…"
+    )
+    lanzarTrabajoAutomatico(db)
+}
+
 fun programarSubidaUsuarios(db: AppDatabase) {
     subidaPendiente = true
     _estadoSync.value = _estadoSync.value.copy(
@@ -479,6 +488,14 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 // quedan pendientes y nada mas se atora.
                 try {
                     sincronizarEventosMuse(db, url, llave, config)
+                } catch (e: Exception) {
+                    // Quedan pendientes; suben solos despues.
+                }
+                // Actividades + encuesta: aparte y suave,
+                // igual que eventos. Sin SQL aun quedan
+                // pendientes; vender nunca se atora.
+                try {
+                    sincronizarActividades(db, url, llave, config)
                 } catch (e: Exception) {
                     // Quedan pendientes; suben solos despues.
                 }
@@ -2429,6 +2446,221 @@ private suspend fun sincronizarEventosMuse(
             )
         )
         alDia++
+    }
+    return alDia
+}
+
+// ---------- Actividades y encuesta (compilacion 12) ----------
+
+/*
+ * Tareas del checklist y encuesta de aptitudes entre
+ * aparatos: upsert/empareje por uuid, el cambio mas
+ * reciente gana y lo local pendiente mas nuevo no se pisa.
+ * Requiere supabase-compilacion12.sql; sin correrlo lanza
+ * y quien llama lo trata suave (queda pendiente, offline
+ * el checklist funciona igual con lo local).
+ */
+private suspend fun sincronizarActividades(
+    db: AppDatabase, url: String, llave: String,
+    config: Configuracion
+): Int {
+    val ahora = System.currentTimeMillis()
+    val origenDefecto = config.nombreCaja.trim().ifBlank {
+        if (config.esTabletAdmin) "Admin" else "Caja sin nombre"
+    }
+    var alDia = 0
+    // --- Subir tareas pendientes ---
+    val tareas = db.tareaActividadDao().pendientesSubir()
+    if (tareas.isNotEmpty()) {
+        val cuerpo = JSONArray()
+        val selladas = tareas.map { tarea ->
+            val uuid = tarea.uuid.ifBlank {
+                UUID.randomUUID().toString()
+            }
+            val origen = tarea.origenTablet.ifBlank { origenDefecto }
+            val actualizado = if (tarea.actualizadoEn > 0)
+                tarea.actualizadoEn else ahora
+            cuerpo.put(JSONObject().apply {
+                put("uuid", uuid)
+                put("titulo", tarea.titulo)
+                put("detalle", tarea.detalle)
+                put("fecha_dia", tarea.fechaDia)
+                put("hora_bloque", tarea.horaBloque)
+                put("asignado_usuario", tarea.asignadoUsuario)
+                put("asignado_nombre", tarea.asignadoNombre)
+                put("creado_por_nombre", tarea.creadoPorNombre)
+                put("estado", tarea.estado)
+                put(
+                    "marcada_en",
+                    if (tarea.marcadaEn > 0) iso(tarea.marcadaEn)
+                    else JSONObject.NULL
+                )
+                put("serie_uuid", tarea.serieUuid)
+                put("activo", tarea.activo)
+                put("origen_tablet", origen)
+                put("actualizado_en", iso(actualizado))
+            })
+            Triple(tarea, uuid, origen) to actualizado
+        }
+        subirLote(url, llave, "tarea_actividad", cuerpo)
+        selladas.forEach { (datos, actualizado) ->
+            val (tarea, uuid, origen) = datos
+            db.tareaActividadDao().marcarSubida(
+                tarea.id, uuid, origen, actualizado,
+                tarea.actualizadoEn
+            )
+        }
+        alDia += tareas.size
+    }
+    // --- Bajar tareas (ayer en adelante, 30 dias) ---
+    val desde = LocalDate.now().minusDays(1).toString()
+    val remotas = JSONArray(
+        peticion(
+            "$url/rest/v1/tarea_actividad?select=*" +
+                "&fecha_dia=gte.$desde" +
+                "&order=fecha_dia.asc,hora_bloque.asc&limit=5000",
+            llave, "GET", null
+        )
+    )
+    for (i in 0 until remotas.length()) {
+        try {
+            val o = remotas.getJSONObject(i)
+            val uuid = o.optString("uuid")
+            if (uuid.isBlank()) continue
+            val actualizadoRemoto = fechaMillis(
+                o.optString("actualizado_en")
+            )
+            val local = db.tareaActividadDao().porUuid(uuid)
+            if (local != null &&
+                (local.actualizadoEn >= actualizadoRemoto ||
+                    (local.pendienteSubir &&
+                        local.actualizadoEn > actualizadoRemoto))
+            ) continue
+            val remota = TareaActividad(
+                id = local?.id ?: 0,
+                titulo = o.optString("titulo"),
+                detalle = o.optString("detalle"),
+                fechaDia = o.optString("fecha_dia"),
+                horaBloque = o.optString("hora_bloque"),
+                asignadoUsuario = o.optString("asignado_usuario"),
+                asignadoNombre = o.optString("asignado_nombre"),
+                creadoPorNombre = o.optString("creado_por_nombre"),
+                estado = o.optString("estado")
+                    .ifBlank { EstadoTarea.PENDIENTE },
+                marcadaEn = fechaMillis(o.optString("marcada_en")),
+                serieUuid = o.optString("serie_uuid"),
+                activo = o.optBoolean("activo", true),
+                uuid = uuid,
+                actualizadoEn = actualizadoRemoto,
+                pendienteSubir = false,
+                origenTablet = o.optString("origen_tablet")
+            )
+            if (local == null) {
+                db.tareaActividadDao().insertar(remota)
+            } else {
+                db.tareaActividadDao().actualizar(remota)
+            }
+            alDia++
+        } catch (e: Exception) {
+            // Una tarea remota rara no esconde las demas.
+        }
+    }
+    // --- Subir encuestas pendientes ---
+    val encuestas = db.encuestaAptitudDao().pendientesSubir()
+    if (encuestas.isNotEmpty()) {
+        val cuerpo = JSONArray()
+        val selladas = encuestas.map { enc ->
+            val uuid = enc.uuid.ifBlank {
+                UUID.randomUUID().toString()
+            }
+            val origen = enc.origenTablet.ifBlank { origenDefecto }
+            val actualizado = if (enc.actualizadoEn > 0)
+                enc.actualizadoEn else ahora
+            cuerpo.put(JSONObject().apply {
+                put("uuid", uuid)
+                put("usuario", enc.usuario)
+                put("nombre", enc.nombre)
+                put("atender", enc.atender)
+                put("cobrar", enc.cobrar)
+                put("pedidos", enc.pedidos)
+                put("entregar", enc.entregar)
+                put("despachar", enc.despachar)
+                put("presion", enc.presion)
+                put("limpieza", enc.limpieza)
+                put("pozole", enc.pozole)
+                put("nota", enc.nota)
+                put(
+                    "respondida_en",
+                    if (enc.respondidaEn > 0) iso(enc.respondidaEn)
+                    else JSONObject.NULL
+                )
+                put("origen_tablet", origen)
+                put("actualizado_en", iso(actualizado))
+            })
+            Triple(enc, uuid, origen) to actualizado
+        }
+        subirLote(url, llave, "encuesta_aptitud", cuerpo)
+        selladas.forEach { (datos, actualizado) ->
+            val (enc, uuid, origen) = datos
+            db.encuestaAptitudDao().marcarSubida(
+                enc.id, uuid, origen, actualizado,
+                enc.actualizadoEn
+            )
+        }
+        alDia += encuestas.size
+    }
+    // --- Bajar encuestas (una por usuario, la mas nueva) ---
+    val remotasEnc = JSONArray(
+        peticion(
+            "$url/rest/v1/encuesta_aptitud?select=*" +
+                "&order=actualizado_en.asc&limit=1000",
+            llave, "GET", null
+        )
+    )
+    for (i in 0 until remotasEnc.length()) {
+        try {
+            val o = remotasEnc.getJSONObject(i)
+            val uuid = o.optString("uuid")
+            val usuario = o.optString("usuario")
+            if (uuid.isBlank() || usuario.isBlank()) continue
+            val actualizadoRemoto = fechaMillis(
+                o.optString("actualizado_en")
+            )
+            val local = db.encuestaAptitudDao().porUuid(uuid)
+                ?: db.encuestaAptitudDao().porUsuario(usuario)
+            if (local != null &&
+                local.actualizadoEn >= actualizadoRemoto
+            ) continue
+            val remota = EncuestaAptitud(
+                id = local?.id ?: 0,
+                usuario = usuario,
+                nombre = o.optString("nombre"),
+                atender = o.optInt("atender", 3).coerceIn(1, 5),
+                cobrar = o.optInt("cobrar", 3).coerceIn(1, 5),
+                pedidos = o.optInt("pedidos", 3).coerceIn(1, 5),
+                entregar = o.optInt("entregar", 3).coerceIn(1, 5),
+                despachar = o.optInt("despachar", 3).coerceIn(1, 5),
+                presion = o.optInt("presion", 3).coerceIn(1, 5),
+                limpieza = o.optInt("limpieza", 3).coerceIn(1, 5),
+                pozole = o.optInt("pozole", 3).coerceIn(1, 5),
+                nota = o.optString("nota"),
+                respondidaEn = fechaMillis(
+                    o.optString("respondida_en")
+                ),
+                uuid = local?.uuid?.ifBlank { uuid } ?: uuid,
+                actualizadoEn = actualizadoRemoto,
+                pendienteSubir = false,
+                origenTablet = o.optString("origen_tablet")
+            )
+            if (local == null) {
+                db.encuestaAptitudDao().insertar(remota)
+            } else {
+                db.encuestaAptitudDao().actualizar(remota)
+            }
+            alDia++
+        } catch (e: Exception) {
+            // Una encuesta remota rara no esconde las demas.
+        }
     }
     return alDia
 }

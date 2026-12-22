@@ -47,7 +47,7 @@ enum class Pantalla {
     LOGIN, INICIO, VENTAS, COBRAR, PRODUCTOS,
     RECIBOS, CAJA, TURNO, ADMINISTRACION, DISENO_TICKET,
     SINCRONIZACION, USUARIOS, APARIENCIA, MUSE, PEDIDOS, ROLES,
-    MOSTRADOR
+    MOSTRADOR, ACTIVIDADES
 }
 
 @Composable
@@ -126,7 +126,8 @@ fun GarzaApp(db: AppDatabase) {
         usuario != null && seccion in permisos &&
             (!esCelular || usuario.rol == Rol.ADMIN ||
                 seccion == Seccion.PEDIDOS ||
-                seccion == Seccion.MOSTRADOR)
+                seccion == Seccion.MOSTRADOR ||
+                seccion == Seccion.ACTIVIDADES)
     when {
         usuario == null || pantalla == Pantalla.LOGIN -> {
             LoginScreen(db = db, onEntrar = {
@@ -280,6 +281,15 @@ fun GarzaApp(db: AppDatabase) {
                 onVolver = { pantalla = Pantalla.INICIO }
             )
         }
+        pantalla == Pantalla.ACTIVIDADES &&
+            puede(Seccion.ACTIVIDADES) -> {
+            BackHandler { pantalla = Pantalla.INICIO }
+            ActividadesScreen(
+                db = db,
+                usuario = usuario,
+                onVolver = { pantalla = Pantalla.INICIO }
+            )
+        }
         pantalla == Pantalla.ROLES && usuario.rol == Rol.ADMIN -> {
             BackHandler { pantalla = Pantalla.INICIO }
             RolesScreen(
@@ -307,6 +317,7 @@ fun GarzaApp(db: AppDatabase) {
                 onMuse = { pantalla = Pantalla.MUSE },
                 onPedidos = { pantalla = Pantalla.PEDIDOS },
                 onMostrador = { pantalla = Pantalla.MOSTRADOR },
+                onActividades = { pantalla = Pantalla.ACTIVIDADES },
                 onRoles = { pantalla = Pantalla.ROLES },
                 permisos = permisos,
                 esCelular = esCelular,

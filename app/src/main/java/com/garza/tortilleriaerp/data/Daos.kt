@@ -847,3 +847,88 @@ interface EventoMuseDao {
         actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
     )
 }
+
+// Actividades (v21): checklist por empleado + encuesta.
+// La pantalla filtra en memoria (hoy/empleado/pendientes);
+// aqui solo rangos cortos para no cargar historial entero.
+@Dao
+interface TareaActividadDao {
+    @Insert
+    suspend fun insertar(tarea: TareaActividad): Long
+
+    @Update
+    suspend fun actualizar(tarea: TareaActividad)
+
+    @Query(
+        "SELECT * FROM TareaActividad WHERE activo = 1 " +
+            "AND fechaDia >= :desdeDia AND fechaDia <= :hastaDia " +
+            "ORDER BY fechaDia, horaBloque, asignadoNombre, titulo"
+    )
+    fun entreDias(
+        desdeDia: String, hastaDia: String
+    ): Flow<List<TareaActividad>>
+
+    @Query("SELECT * FROM TareaActividad WHERE uuid = :uuid LIMIT 1")
+    suspend fun porUuid(uuid: String): TareaActividad?
+
+    @Query(
+        "SELECT * FROM TareaActividad WHERE pendienteSubir = 1 " +
+            "ORDER BY actualizadoEn LIMIT 500"
+    )
+    suspend fun pendientesSubir(): List<TareaActividad>
+
+    @Query(
+        "SELECT COUNT(*) FROM TareaActividad " +
+            "WHERE pendienteSubir = 1"
+    )
+    suspend fun contarPendientesSubir(): Int
+
+    @Query(
+        "UPDATE TareaActividad SET pendienteSubir = 0, " +
+            "uuid = :uuid, origenTablet = :origen, " +
+            "actualizadoEn = :actualizadoEnNuevo " +
+            "WHERE id = :id AND actualizadoEn = :actualizadoEnAnterior"
+    )
+    suspend fun marcarSubida(
+        id: Long, uuid: String, origen: String,
+        actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
+    )
+}
+
+@Dao
+interface EncuestaAptitudDao {
+    @Insert
+    suspend fun insertar(encuesta: EncuestaAptitud): Long
+
+    @Update
+    suspend fun actualizar(encuesta: EncuestaAptitud)
+
+    @Query("SELECT * FROM EncuestaAptitud ORDER BY nombre")
+    fun todas(): Flow<List<EncuestaAptitud>>
+
+    @Query(
+        "SELECT * FROM EncuestaAptitud WHERE usuario = :usuario " +
+            "LIMIT 1"
+    )
+    suspend fun porUsuario(usuario: String): EncuestaAptitud?
+
+    @Query("SELECT * FROM EncuestaAptitud WHERE uuid = :uuid LIMIT 1")
+    suspend fun porUuid(uuid: String): EncuestaAptitud?
+
+    @Query(
+        "SELECT * FROM EncuestaAptitud WHERE pendienteSubir = 1 " +
+            "ORDER BY actualizadoEn LIMIT 200"
+    )
+    suspend fun pendientesSubir(): List<EncuestaAptitud>
+
+    @Query(
+        "UPDATE EncuestaAptitud SET pendienteSubir = 0, " +
+            "uuid = :uuid, origenTablet = :origen, " +
+            "actualizadoEn = :actualizadoEnNuevo " +
+            "WHERE id = :id AND actualizadoEn = :actualizadoEnAnterior"
+    )
+    suspend fun marcarSubida(
+        id: Long, uuid: String, origen: String,
+        actualizadoEnNuevo: Long, actualizadoEnAnterior: Long
+    )
+}

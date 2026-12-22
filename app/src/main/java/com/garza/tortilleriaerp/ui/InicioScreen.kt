@@ -42,6 +42,7 @@ fun InicioScreen(
     onMuse: () -> Unit,
     onPedidos: () -> Unit,
     onMostrador: () -> Unit = {},
+    onActividades: () -> Unit = {},
     onRoles: () -> Unit = {},
     // Secciones permitidas a este rol (Admin: todas) y si
     // este aparato es celular (pantalla chica).
@@ -53,6 +54,7 @@ fun InicioScreen(
         Seccion.VENTAS to ("Ventas" to onVentas),
         Seccion.PEDIDOS to ("Pedidos" to onPedidos),
         Seccion.MOSTRADOR to ("Mis pedidos" to onMostrador),
+        Seccion.ACTIVIDADES to ("Actividades" to onActividades),
         Seccion.PRODUCTOS to ("Productos" to onProductos),
         Seccion.ADMINISTRACION to
             ("Administración" to onAdministracion),
@@ -71,7 +73,8 @@ fun InicioScreen(
         seccion in permisos &&
             (!esCelular || usuario.rol == Rol.ADMIN ||
                 seccion == Seccion.PEDIDOS ||
-                seccion == Seccion.MOSTRADOR)
+                seccion == Seccion.MOSTRADOR ||
+                seccion == Seccion.ACTIVIDADES)
     }.map { it.second }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -96,11 +99,7 @@ fun InicioScreen(
             Spacer(Modifier.height(16.dp))
             if (modulos.isEmpty()) {
                 Text(
-                    if (usuario.rol == Rol.TORTILLERA)
-                        "Tu módulo de Producción llega el " +
-                            "próximo año. Por ahora no hay " +
-                            "nada que hacer aquí."
-                    else "Sin secciones permitidas. Pide a " +
+                    "Sin secciones permitidas. Pide a " +
                         "Admin que te dé acceso en Roles y " +
                         "permisos.",
                     fontSize = 16.sp,

@@ -60,10 +60,11 @@ object Seccion {
     const val APARIENCIA = "APARIENCIA"
     const val MUSE = "MUSE"
     const val ROLES = "ROLES"
+    const val ACTIVIDADES = "ACTIVIDADES"
     val TODAS = listOf(
         VENTAS, PEDIDOS, MOSTRADOR, PRODUCTOS, ADMINISTRACION,
         DISENO_TICKET, SINCRONIZACION, USUARIOS, APARIENCIA,
-        MUSE, ROLES
+        MUSE, ROLES, ACTIVIDADES
     )
     fun etiqueta(seccion: String): String = when (seccion) {
         VENTAS -> "Ventas"
@@ -77,15 +78,20 @@ object Seccion {
         APARIENCIA -> "Apariencia"
         MUSE -> "Muse"
         ROLES -> "Roles y permisos"
+        ACTIVIDADES -> "Actividades"
         else -> seccion
     }
     // Permiso inicial si Admin aun no guarda nada: igual que
     // antes de v15 (vendedor/despachador Ventas+Pedidos; en
     // celular la app ademas limita a Pedidos, ver App.kt).
     fun porDefecto(rol: String, seccion: String): Boolean =
-        when (rol) {
-            Rol.ADMIN -> true
-            Rol.MOSTRADOR, Rol.REPARTIDOR ->
+        when {
+            // Actividades es de todo empleado, sin importar
+            // su rol (compilacion 12): cada quien ve su
+            // checklist y su encuesta; Admin crea y ve todo.
+            seccion == ACTIVIDADES -> true
+            rol == Rol.ADMIN -> true
+            rol == Rol.MOSTRADOR || rol == Rol.REPARTIDOR ->
                 seccion == VENTAS || seccion == PEDIDOS ||
                     seccion == MOSTRADOR
             else -> false
@@ -866,4 +872,102 @@ data class EventoMuse(
     val cajaUuid: String = "",
     @androidx.room.ColumnInfo(defaultValue = "0")
     val remoto: Boolean = false
+)
+
+// ---------- Actividades y encuesta (v21, compilacion 12) ----------
+// Checklist por empleado: Admin crea tareas y las asigna a
+// cualquier empleado sin importar su rol; cada quien marca
+// cumpli / no cumpli con la hora. Las recurrentes horarias
+// (barrer, mostrador) se crean como instancias de una serie
+// (serieUuid) para que cada hora se marque por separado.
+// Sincroniza por uuid, el cambio mas reciente gana; offline
+// se guarda local y sube despues. Nada se borra: activo=false.
+object EstadoTarea {
+    const val PENDIENTE = "PENDIENTE"
+    const val CUMPLIDA = "CUMPLIDA"
+    const val NO_CUMPLIDA = "NO_CUMPLIDA"
+}
+
+@Entity(
+    tableName = "TareaActividad",
+    indices = [
+        Index(value = ["uuid"]),
+        Index(value = ["fechaDia", "asignadoUsuario"]),
+        Index(value = ["serieUuid"])
+    ]
+)
+data class TareaActividad(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val titulo: String,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val detalle: String = "",
+    val fechaDia: String,
+    // Hora del bloque "HH:mm" (24h guardado, AM/PM visible).
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val horaBloque: String = "",
+    // Identidad global del empleado: usuario en minusculas.
+    val asignadoUsuario: String,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val asignadoNombre: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val creadoPorNombre: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "'PENDIENTE'")
+    val estado: String = EstadoTarea.PENDIENTE,
+    // Cuando marco cumpli/no cumpli (millis); 0 = sin marcar.
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val marcadaEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val serieUuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val activo: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val origenTablet: String = ""
+)
+
+// Encuesta corta de aptitudes (1 a 5) que responde cada
+// empleado; Admin la ve para asignar mejor. Una por usuario
+// global: al responder de nuevo se actualiza la misma.
+@Entity(
+    tableName = "EncuestaAptitud",
+    indices = [Index(value = ["uuid"]), Index(value = ["usuario"])]
+)
+data class EncuestaAptitud(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val usuario: String,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val nombre: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "3")
+    val atender: Int = 3,
+    @androidx.room.ColumnInfo(defaultValue = "3")
+    val cobrar: Int = 3,
+    @androidx.room.ColumnInfo(defaultValue = "3")
+    val pedidos: Int = 3,
+    @androidx.room.ColumnInfo(defaultValue = "3")
+    val entregar: Int = 3,
+    @androidx.room.ColumnInfo(defaultValue = "3")
+    val despachar: Int = 3,
+    @androidx.room.ColumnInfo(defaultValue = "3")
+    val presion: Int = 3,
+    @androidx.room.ColumnInfo(defaultValue = "3")
+    val limpieza: Int = 3,
+    @androidx.room.ColumnInfo(defaultValue = "3")
+    val pozole: Int = 3,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val nota: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val respondidaEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val uuid: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val actualizadoEn: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val pendienteSubir: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val origenTablet: String = ""
 )

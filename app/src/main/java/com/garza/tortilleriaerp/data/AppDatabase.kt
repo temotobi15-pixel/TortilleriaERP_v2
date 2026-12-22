@@ -22,9 +22,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         Pedido::class,
         PedidoLinea::class,
         PermisoRol::class,
-        EventoMuse::class
+        EventoMuse::class,
+        TareaActividad::class,
+        EncuestaAptitud::class
     ],
-    version = 20,
+    version = 21,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -41,6 +43,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun pedidoDao(): PedidoDao
     abstract fun permisoRolDao(): PermisoRolDao
     abstract fun eventoMuseDao(): EventoMuseDao
+    abstract fun tareaActividadDao(): TareaActividadDao
+    abstract fun encuestaAptitudDao(): EncuestaAptitudDao
 
     companion object {
         @Volatile
@@ -60,7 +64,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRACION_12_13, MIGRACION_13_14, MIGRACION_14_15,
                     MIGRACION_15_16, MIGRACION_16_17,
                     MIGRACION_17_18, MIGRACION_18_19,
-                    MIGRACION_19_20
+                    MIGRACION_19_20, MIGRACION_20_21
                 )
                     .build().also { instancia = it }
             }
@@ -507,6 +511,78 @@ val MIGRACION_19_20 = object : androidx.room.migration.Migration(19, 20) {
             "CREATE INDEX IF NOT EXISTS " +
                 "`index_EventoMuse_fechaDia_tipo` " +
                 "ON `EventoMuse` (`fechaDia`, `tipo`)"
+        )
+    }
+}
+
+// Migracion 20 -> 21 (compilacion 12): Actividades.
+// Solo crea TareaActividad y EncuestaAptitud; no toca
+// ninguna tabla ni dato existente.
+val MIGRACION_20_21 = object : androidx.room.migration.Migration(20, 21) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `TareaActividad` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`titulo` TEXT NOT NULL, " +
+                "`detalle` TEXT NOT NULL DEFAULT '', " +
+                "`fechaDia` TEXT NOT NULL, " +
+                "`horaBloque` TEXT NOT NULL DEFAULT '', " +
+                "`asignadoUsuario` TEXT NOT NULL, " +
+                "`asignadoNombre` TEXT NOT NULL DEFAULT '', " +
+                "`creadoPorNombre` TEXT NOT NULL DEFAULT '', " +
+                "`estado` TEXT NOT NULL DEFAULT 'PENDIENTE', " +
+                "`marcadaEn` INTEGER NOT NULL DEFAULT 0, " +
+                "`serieUuid` TEXT NOT NULL DEFAULT '', " +
+                "`activo` INTEGER NOT NULL DEFAULT 1, " +
+                "`uuid` TEXT NOT NULL DEFAULT '', " +
+                "`actualizadoEn` INTEGER NOT NULL DEFAULT 0, " +
+                "`pendienteSubir` INTEGER NOT NULL DEFAULT 1, " +
+                "`origenTablet` TEXT NOT NULL DEFAULT '')"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS " +
+                "`index_TareaActividad_uuid` " +
+                "ON `TareaActividad` (`uuid`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS " +
+                "`index_TareaActividad_fechaDia_asignadoUsuario` " +
+                "ON `TareaActividad` (`fechaDia`, `asignadoUsuario`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS " +
+                "`index_TareaActividad_serieUuid` " +
+                "ON `TareaActividad` (`serieUuid`)"
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `EncuestaAptitud` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`usuario` TEXT NOT NULL, " +
+                "`nombre` TEXT NOT NULL DEFAULT '', " +
+                "`atender` INTEGER NOT NULL DEFAULT 3, " +
+                "`cobrar` INTEGER NOT NULL DEFAULT 3, " +
+                "`pedidos` INTEGER NOT NULL DEFAULT 3, " +
+                "`entregar` INTEGER NOT NULL DEFAULT 3, " +
+                "`despachar` INTEGER NOT NULL DEFAULT 3, " +
+                "`presion` INTEGER NOT NULL DEFAULT 3, " +
+                "`limpieza` INTEGER NOT NULL DEFAULT 3, " +
+                "`pozole` INTEGER NOT NULL DEFAULT 3, " +
+                "`nota` TEXT NOT NULL DEFAULT '', " +
+                "`respondidaEn` INTEGER NOT NULL DEFAULT 0, " +
+                "`uuid` TEXT NOT NULL DEFAULT '', " +
+                "`actualizadoEn` INTEGER NOT NULL DEFAULT 0, " +
+                "`pendienteSubir` INTEGER NOT NULL DEFAULT 1, " +
+                "`origenTablet` TEXT NOT NULL DEFAULT '')"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS " +
+                "`index_EncuestaAptitud_uuid` " +
+                "ON `EncuestaAptitud` (`uuid`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS " +
+                "`index_EncuestaAptitud_usuario` " +
+                "ON `EncuestaAptitud` (`usuario`)"
         )
     }
 }

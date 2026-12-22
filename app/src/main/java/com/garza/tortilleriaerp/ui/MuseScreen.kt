@@ -72,6 +72,14 @@ fun MuseScreen(
         .collectAsState(initial = emptyList())
     val pedidosVisibles by db.pedidoDao().visibles(desdeDia)
         .collectAsState(initial = emptyList())
+    val hoyMuse = remember {
+        formatoDia.format(Calendar.getInstance().time)
+    }
+    val tareasHoy by db.tareaActividadDao()
+        .entreDias(hoyMuse, hoyMuse)
+        .collectAsState(initial = emptyList())
+    val encuestas by db.encuestaAptitudDao().todas()
+        .collectAsState(initial = emptyList())
 
     val hoy = formatoDia.format(Calendar.getInstance().time)
     val ayerCal = Calendar.getInstance().apply {
@@ -682,6 +690,35 @@ fun MuseScreen(
                         color = CafeGarza
                     )
                 }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                val cumplidasHoy = tareasHoy.count {
+                    it.estado == "CUMPLIDA"
+                }
+                val pendientesHoy = tareasHoy.count {
+                    it.estado == "PENDIENTE"
+                }
+                TarjetaMuse(
+                    titulo = "✅ Actividades de hoy",
+                    valor = if (tareasHoy.isEmpty()) "Sin tareas"
+                        else "$cumplidasHoy de ${tareasHoy.size}",
+                    detalle = if (tareasHoy.isEmpty())
+                        "asigna la primera en Actividades"
+                    else "$pendientesHoy pendiente(s) por marcar",
+                    modifier = Modifier.weight(1f)
+                )
+                TarjetaMuse(
+                    titulo = "🧭 Encuestas de aptitudes",
+                    valor = "${encuestas.size} respuesta(s)",
+                    detalle = if (encuestas.isEmpty())
+                        "cada empleado la responde en Actividades"
+                    else "ya puedo cruzarlas al asignar tareas",
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             Text(
