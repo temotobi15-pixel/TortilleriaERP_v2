@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,8 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -161,7 +158,20 @@ fun ProductosScreen(
     // a acentos y singular/plural, como el buscador de
     // Pedidos. Solo presentacion/filtro: no cambia precios
     // ni datos.
-    val productosVisibles = productos
+    // Duplicados exactos (compilacion 10): en la lista de
+    // activos se ve uno solo si nombre, variante, precio,
+    // unidad y categoria (salvo singular/plural, Fritura/
+    // Frituras) son identicos. Con "Ver desactivados" se
+    // muestran todos, para poder reactivar o eliminar.
+    val productosSinDuplicados = if (verDesactivados) productos
+    else productos.distinctBy {
+        claveAlfabeticaProductos(it.nombre) + "|" +
+            claveAlfabeticaProductos(it.variante) + "|" +
+            it.precioCentavos + "|" + it.unidad + "|" +
+            claveAlfabeticaProductos(it.categoria)
+                .removeSuffix("s")
+    }
+    val productosVisibles = productosSinDuplicados
         .filter { verDesactivados || it.activo }
         .filter {
             categoriaFiltro == null ||

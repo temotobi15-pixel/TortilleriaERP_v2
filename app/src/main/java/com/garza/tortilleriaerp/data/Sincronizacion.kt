@@ -19,7 +19,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
-import java.net.ProtocolException
 import java.net.URL
 import java.time.Instant
 import java.time.LocalDate
@@ -1051,10 +1050,35 @@ private suspend fun bajarCatalogo(
 
     val uuidsProds = mutableSetOf<String>()
     for (i in 0 until prodsRemotos.length()) {
+        uuidsProds.add(
+            prodsRemotos.getJSONObject(i).optString("uuid")
+        )
+    }
+    // Clave de identidad sin uuid: nombre + variante +
+    // categoria (salvo singular/plural: Fritura/Frituras).
+    fun claveProducto(
+        nombre: String, variante: String, categoria: String
+    ): String = nombre.trim().lowercase() + "|" +
+        variante.trim().lowercase() + "|" +
+        categoria.trim().lowercase().removeSuffix("s")
+    for (i in 0 until prodsRemotos.length()) {
         val o = prodsRemotos.getJSONObject(i)
         val uuid = o.optString("uuid")
-        uuidsProds.add(uuid)
+        // Duplicados (compilacion 10): si el uuid no esta
+        // local pero ya existe el mismo producto (semilla o
+        // alta en otra tablet, sin uuid o con uuid que ya
+        // no esta en la nube), se adopta esa fila y se le
+        // pone el uuid de la nube, en vez de insertar una
+        // copia repetida. Su historial local se conserva.
         val existente = db.productoDao().porUuid(uuid)
+            ?: db.productoDao().todosAhora().firstOrNull {
+                claveProducto(it.nombre, it.variante, it.categoria) ==
+                    claveProducto(
+                        o.optString("nombre"),
+                        o.optString("variante", "Normal"),
+                        o.optString("categoria")
+                    ) && it.uuid !in uuidsProds
+            }
         if (existente != null && existente.actualizadoEn >
             fechaMillis(o.optString("actualizado_en")) &&
             existente.actualizadoEn > 0

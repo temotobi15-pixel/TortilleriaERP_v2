@@ -1,7 +1,10 @@
 package com.garza.tortilleriaerp.ui
 
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -265,7 +268,19 @@ fun TemaGarza(contenido: @Composable () -> Unit) {
         onSurface = tema.encabezado,
         error = RojoError
     )
-    MaterialTheme(colorScheme = esquema) {
+    // Formas homogeneas (compilacion 10): tarjetas, campos,
+    // chips y dialogos comparten radios en toda la app y en
+    // todos los temas, incluido alto contraste.
+    MaterialTheme(
+        colorScheme = esquema,
+        shapes = Shapes(
+            extraSmall = RoundedCornerShape(12.dp),
+            small = RoundedCornerShape(14.dp),
+            medium = RoundedCornerShape(14.dp),
+            large = RoundedCornerShape(16.dp),
+            extraLarge = RoundedCornerShape(20.dp)
+        )
+    ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = tema.fondo,

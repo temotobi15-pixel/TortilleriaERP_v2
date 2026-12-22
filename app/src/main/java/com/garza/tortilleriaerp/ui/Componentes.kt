@@ -33,6 +33,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+// Estilo homogeneo Garza (compilacion 10): una sola forma
+// y alturas para botones y campos en toda la app. Los
+// campos llevan 64dp para que la etiqueta flotante nunca
+// corte los numeros (detalle del cobro dividido).
+val FormaGarza = RoundedCornerShape(14.dp)
+val AlturaBotonGarza = 56.dp
+val AlturaCampoGarza = 64.dp
+
 // Encabezado común: GARZA / Molino y Tortillería + título de pantalla.
 @Composable
 fun EncabezadoGarza(
@@ -111,8 +119,8 @@ fun BotonGrande(
     Button(
         onClick = onClick,
         enabled = habilitado,
-        modifier = modifier.height(56.dp),
-        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.height(AlturaBotonGarza),
+        shape = FormaGarza,
         colors = ButtonDefaults.buttonColors(
             containerColor = color,
             // En alto contraste el principal es blanco: texto
@@ -194,8 +202,8 @@ fun BotonSecundarioGarza(
     OutlinedButton(
         onClick = onClick,
         enabled = habilitado,
-        modifier = modifier.height(56.dp),
-        shape = RoundedCornerShape(14.dp)
+        modifier = modifier.height(AlturaBotonGarza),
+        shape = FormaGarza
     ) {
         Text(texto, fontSize = 16.sp, fontWeight = FontWeight.Bold)
     }

@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -77,7 +76,6 @@ import com.garza.tortilleriaerp.data.iniciarVigilanciaRed
 import com.garza.tortilleriaerp.data.programarSubidaAutomatica
 import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.sincronizarCatalogo
-import com.garza.tortilleriaerp.data.Categoria
 import com.garza.tortilleriaerp.data.ColorCategoria
 import com.garza.tortilleriaerp.data.EstadoTicket
 import com.garza.tortilleriaerp.data.LineaBorrador
@@ -1313,7 +1311,7 @@ private fun TarjetaFrecuente(
                     .fillMaxWidth()
                     .weight(1f)
                     .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(10.dp)),
+                    .clip(FormaGarza),
                 colorCategoria = colorCategoria
             )
             Text(
@@ -1417,7 +1415,19 @@ private fun PanelProductos(
     // no se mezclen productos homónimos de categorías distintas.
     // El orden es el de primera aparicion (en frecuentes, el
     // orden guardado de la cuadrícula).
-    val grupos = productos.groupBy {
+    // Duplicados exactos (compilacion 10): mismo nombre,
+    // variante, precio y unidad, con categoria igual salvo
+    // singular/plural (Fritura/Frituras), se ven una sola
+    // vez. Si el precio difiere se muestran ambos: nunca
+    // se esconde un precio distinto. No se borra nada.
+    val sinDuplicados = productos.distinctBy {
+        nombreNormalizado(it.nombre) + "|" +
+            nombreNormalizado(it.variante) + "|" +
+            it.precioCentavos + "|" + it.unidad + "|" +
+            nombreNormalizado(it.categoria)
+                .removeSuffix("s")
+    }
+    val grupos = sinDuplicados.groupBy {
         nombreNormalizado(it.nombre) + "|" + it.categoria.lowercase()
     }.values.toList()
     val editando = esFrecuentes && esAdmin && editandoFrecuentes
@@ -1793,7 +1803,7 @@ private fun PanelProductos(
                                 )
                                 .border(
                                     2.dp, CafeClaro,
-                                    RoundedCornerShape(12.dp)
+                                    FormaGarza
                                 )
                                 .clickable { onAgregarFrecuente() },
                             contentAlignment = Alignment.Center
@@ -1992,7 +2002,7 @@ private fun PanelTicket(
                 ) {
                     OutlinedButton(
                         onClick = onSugerencia,
-                        shape = RoundedCornerShape(20.dp),
+                        shape = FormaGarza,
                         contentPadding = PaddingValues(
                             horizontal = 12.dp, vertical = 4.dp
                         ),
@@ -2103,7 +2113,7 @@ private fun PanelTicket(
                                 )
                             )
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = FormaGarza,
                         modifier = Modifier.height(44.dp)
                     ) {
                         Text("↩ Deshacer último", fontSize = 14.sp)
@@ -2476,7 +2486,7 @@ private fun DialogoVariantes(
                             containerColor = if (seleccionado)
                                 SeleccionGarza else SuperficieGarza
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = FormaGarza,
                         elevation = CardDefaults.cardElevation(1.dp)
                     ) {
                         Row(
