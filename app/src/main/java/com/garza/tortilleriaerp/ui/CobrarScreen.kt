@@ -73,12 +73,23 @@ import kotlinx.coroutines.launch
  * visibles sin desplazar. En vertical se compacta igual y
  * solo desplaza si el teléfono es muy bajo.
  */
-// Una fila del cobro dividido: forma + monto tecleado.
-// La ultima fila no se teclea: es el resto automatico.
+// Una fila del cobro dividido: forma + monto. La ultima
+// fila es el resto: viene prellenado y editable
+// (compilacion 9); mientras restoAutomatico sea true su
+// monto se recalcula solo al cambiar las demas filas, y
+// si el vendedor lo teclea a mano deja de ser automatico
+// hasta que toque otra fila o agregue/quite un pago.
 private data class FilaPagoDividido(
     val formaPago: String,
-    val texto: String = ""
+    val texto: String = "",
+    val restoAutomatico: Boolean = false
 )
+
+// Centavos -> texto tecleable sin simbolo: 11000 -> "110.00".
+private fun textoDeCentavos(centavos: Long): String =
+    String.format(
+        java.util.Locale.US, "%.2f", centavos / 100.0
+    )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,7 +114,10 @@ fun CobrarScreen(
         mutableStateOf(
             listOf(
                 FilaPagoDividido(FormaPago.EFECTIVO),
-                FilaPagoDividido(FormaPago.TARJETA)
+                FilaPagoDividido(
+                    FormaPago.TARJETA,
+                    restoAutomatico = true
+                )
             )
         )
     }
@@ -141,14 +155,21 @@ fun CobrarScreen(
     // confirmar en silencio.
     val sobraCentavos = (borradorEfectivo.montoAbonadoCentavos -
         borradorEfectivo.totalCentavos).coerceAtLeast(0)
-    // Montos del dividido: filas tecleadas + resto final.
-    val montosTecleados = filasDividido.dropLast(1).map {
+    // Montos del dividido: cada fila tiene monto; la
+    // ultima, si es resto automatico, vale total menos
+    // las demas y se muestra prellenada en su campo.
+    val montosSinResto = filasDividido.dropLast(1).map {
         textoAPesosCentavos(it.texto)
     }
     val restoDividido = total -
-        montosTecleados.sumOf { it ?: 0L }
+        montosSinResto.sumOf { it ?: 0L }
     val montosDividido: List<Long?> =
-        montosTecleados + restoDividido
+        filasDividido.mapIndexed { indice, fila ->
+            if (indice == filasDividido.lastIndex &&
+                fila.restoAutomatico
+            ) restoDividido
+            else textoAPesosCentavos(fila.texto)
+        }
     val parteEfectivoDividido = filasDividido
         .zip(montosDividido)
         .filter { it.first.formaPago == FormaPago.EFECTIVO }
@@ -156,9 +177,11 @@ fun CobrarScreen(
     val cambioDividido = if (parteEfectivoDividido > 0 &&
         recibido != null
     ) recibido - parteEfectivoDividido else null
-    val divididoValido = montosTecleados.all {
+    // Suma exacta: ni un centavo de mas ni de menos. Si
+    // el resto se tecleo a mano y no cuadra, no confirma.
+    val divididoValido = montosDividido.all {
         it != null && it > 0
-    } && restoDividido > 0 &&
+    } && montosDividido.sumOf { it ?: 0L } == total &&
         (parteEfectivoDividido == 0L ||
             (recibido != null &&
                 recibido >= parteEfectivoDividido))
@@ -591,7 +614,7 @@ private fun ControlesCobro(
                 label = { Text("Dividir", fontSize = 16.sp) }
             )
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(if (dividido) 4.dp else 10.dp))
 
         if (sobraCentavos > 0) {
             Text(
@@ -613,27 +636,28 @@ private fun ControlesCobro(
         }
 
         if (dividido) {
-            // Filas de pago con desplazamiento propio:
-            // Confirmar/Volver quedan fijos abajo.
+            // Todo en una pantalla, sin scroll (compilacion
+            // 9): cada pago en UNA linea compacta (metodo +
+            // monto), resto prellenado editable, billete y
+            // cambio en la misma linea. Confirmar/Volver
+            // siempre visibles abajo.
             Column(
-                modifier = (if (conAlturaFija)
-                    Modifier.weight(1f) else Modifier)
-                    .verticalScroll(rememberScrollState())
+                modifier = if (conAlturaFija)
+                    Modifier.weight(1f) else Modifier
             ) {
-                Text(
-                    "Divide el saldo en 2 o mas pagos. La " +
-                        "ultima fila es el resto automatico.",
-                    color = CafeClaro, fontSize = 14.sp
-                )
-                Spacer(Modifier.height(8.dp))
                 filasDividido.forEachIndexed { indice, fila ->
                     val esResto =
                         indice == filasDividido.lastIndex
-                    FlowRow(
+                    val montoFila = montosDividido
+                        .getOrNull(indice)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp),
+                        verticalAlignment =
+                            Alignment.CenterVertically,
                         horizontalArrangement =
-                            Arrangement.spacedBy(6.dp),
-                        verticalArrangement =
-                            Arrangement.spacedBy(4.dp)
+                            Arrangement.spacedBy(6.dp)
                     ) {
                         listOf(
                             FormaPago.EFECTIVO to "Efectivo",
@@ -641,133 +665,232 @@ private fun ControlesCobro(
                             FormaPago.TRANSFERENCIA to "Transf."
                         ).forEach { (forma, etiqueta) ->
                             FilterChip(
-                                selected = fila.formaPago == forma,
+                                selected =
+                                    fila.formaPago == forma,
                                 onClick = {
                                     onFilasDividido(
-                                        filasDividido.mapIndexed {
-                                                i, f ->
-                                            if (i == indice)
-                                                f.copy(formaPago = forma)
-                                            else f
+                                        filasDividido
+                                            .mapIndexed { i, f ->
+                                                if (i == indice)
+                                                    f.copy(
+                                                        formaPago =
+                                                            forma
+                                                    )
+                                                else f
+                                            }
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        etiqueta,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            )
+                        }
+                        OutlinedTextField(
+                            value = if (esResto &&
+                                fila.restoAutomatico
+                            ) textoDeCentavos(
+                                (montoFila ?: 0L)
+                                    .coerceAtLeast(0)
+                            ) else fila.texto,
+                            onValueChange = { texto ->
+                                onFilasDividido(
+                                    filasDividido
+                                        .mapIndexed { i, f ->
+                                            when {
+                                                i == indice ->
+                                                    f.copy(
+                                                        texto =
+                                                            texto,
+                                                        restoAutomatico =
+                                                            false
+                                                    )
+                                                // Al tocar
+                                                // otra fila el
+                                                // resto vuelve
+                                                // a calcularse
+                                                // solo.
+                                                i == filasDividido
+                                                    .lastIndex ->
+                                                    f.copy(
+                                                        restoAutomatico =
+                                                            true
+                                                    )
+                                                else -> f
+                                            }
+                                        }
+                                )
+                            },
+                            label = {
+                                Text(
+                                    if (esResto)
+                                        "Resto ($)"
+                                    else "Monto ($)",
+                                    fontSize = 13.sp
+                                )
+                            },
+                            singleLine = true,
+                            isError = montoFila == null ||
+                                montoFila <= 0,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType =
+                                    KeyboardType.Decimal
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                        )
+                        if (filasDividido.size > 2) {
+                            TextButton(
+                                onClick = {
+                                    val restantes =
+                                        filasDividido
+                                            .filterIndexed {
+                                                i, _ ->
+                                                i != indice
+                                            }
+                                    // La nueva ultima fila
+                                    // vuelve a ser resto
+                                    // automatico.
+                                    onFilasDividido(
+                                        restantes.mapIndexed {
+                                            i, f ->
+                                            if (i ==
+                                                restantes
+                                                    .lastIndex
+                                            ) f.copy(
+                                                restoAutomatico =
+                                                    true
+                                            ) else f
                                         }
                                     )
                                 },
-                                label = { Text(etiqueta) }
-                            )
-                        }
-                        if (filasDividido.size > 2) {
-                            TextButton(onClick = {
-                                onFilasDividido(
-                                    filasDividido.filterIndexed {
-                                            i, _ -> i != indice
-                                    }
+                                contentPadding =
+                                    PaddingValues(
+                                        horizontal = 4.dp,
+                                        vertical = 2.dp
+                                    )
+                            ) {
+                                Text(
+                                    "\u2715",
+                                    color = RojoError,
+                                    fontSize = 16.sp
                                 )
-                            }) {
-                                Text("Quitar", color = RojoError)
                             }
                         }
                     }
-                    if (esResto) {
-                        val resto = montosDividido
-                            .getOrNull(indice) ?: 0L
-                        Text(
-                            if (resto > 0)
-                                "Resto: ${pesos(resto)}"
-                            else "Resto: ${pesos(resto)} " +
-                                "(revisa los montos)",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (resto > 0) VerdeOscuro
-                                else RojoError
-                        )
-                    } else {
-                        OutlinedTextField(
-                            value = fila.texto,
-                            onValueChange = { texto ->
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment =
+                        Alignment.CenterVertically,
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp)
+                ) {
+                    if (filasDividido.size < 4) {
+                        OutlinedButton(
+                            onClick = {
+                                // Nuevo pago antes del
+                                // resto; el resto se
+                                // recalcula solo.
                                 onFilasDividido(
-                                    filasDividido.mapIndexed {
-                                            i, f ->
-                                        if (i == indice)
-                                            f.copy(texto = texto)
-                                        else f
-                                    }
+                                    filasDividido.dropLast(1) +
+                                        FilaPagoDividido(
+                                            FormaPago
+                                                .TRANSFERENCIA
+                                        ) +
+                                        filasDividido.last()
+                                            .copy(
+                                                restoAutomatico =
+                                                    true
+                                            )
                                 )
                             },
-                            label = { Text("Monto ($)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal
+                            contentPadding = PaddingValues(
+                                horizontal = 12.dp,
+                                vertical = 4.dp
                             ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                            modifier = Modifier.height(38.dp)
+                        ) { Text("+ Otro pago") }
                     }
-                    Spacer(Modifier.height(10.dp))
-                }
-                if (filasDividido.size < 4) {
-                    OutlinedButton(
-                        onClick = {
-                            // Nuevo pago antes del resto.
-                            onFilasDividido(
-                                filasDividido.dropLast(1) +
-                                    FilaPagoDividido(
-                                        FormaPago.TRANSFERENCIA
-                                    ) +
-                                    filasDividido.last()
-                            )
+                    val sumaDividido =
+                        montosDividido.sumOf { it ?: 0L }
+                    Text(
+                        when {
+                            sumaDividido == total ->
+                                "Suma exacta " +
+                                    pesos(total)
+                            sumaDividido < total ->
+                                "Faltan " +
+                                    pesos(total - sumaDividido)
+                            else -> "Sobran " +
+                                pesos(sumaDividido - total)
                         },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("+ Otro pago") }
-                    Spacer(Modifier.height(8.dp))
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (sumaDividido == total)
+                            VerdeOscuro else RojoError,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 if (parteEfectivoDividido > 0) {
-                    OutlinedTextField(
-                        value = recibidoTexto,
-                        onValueChange = onRecibido,
-                        label = {
-                            Text(
-                                "Pagó con (efectivo " +
-                                    pesos(parteEfectivoDividido) +
-                                    ")"
-                            )
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Decimal
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
                     Spacer(Modifier.height(6.dp))
-                    when {
-                        cambioDividido == null -> Text(
-                            "Cambio: —", fontSize = 20.sp,
-                            color = CafeClaro
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment =
+                            Alignment.CenterVertically,
+                        horizontalArrangement =
+                            Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = recibidoTexto,
+                            onValueChange = onRecibido,
+                            label = {
+                                Text(
+                                    "Billete recibido " +
+                                        "(solo efectivo " +
+                                        pesos(
+                                            parteEfectivoDividido
+                                        ) + ")",
+                                    fontSize = 13.sp
+                                )
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType =
+                                    KeyboardType.Decimal
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
                         )
-                        cambioDividido < 0 -> Text(
-                            "Faltan ${pesos(-cambioDividido)} " +
-                                "de la parte en efectivo",
+                        Text(
+                            when {
+                                cambioDividido == null ->
+                                    "Cambio: \u2014"
+                                cambioDividido < 0 ->
+                                    "Faltan " + pesos(
+                                        -cambioDividido
+                                    )
+                                cambioDividido == 0L ->
+                                    "Exacto, sin cambio"
+                                else -> "Cambio: " +
+                                    pesos(cambioDividido)
+                            },
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
-                            color = RojoError
-                        )
-                        cambioDividido == 0L -> Text(
-                            "Exacto, sin cambio",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = VerdeOscuro
-                        )
-                        else -> Text(
-                            "Cambio: ${pesos(cambioDividido)}",
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = VerdeOscuro
+                            color = when {
+                                cambioDividido == null ->
+                                    CafeClaro
+                                cambioDividido < 0 ->
+                                    RojoError
+                                else -> VerdeOscuro
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    Text(
-                        "El cambio es solo sobre la parte en " +
-                            "efectivo; tarjeta/transferencia " +
-                            "son montos exactos.",
-                        color = CafeClaro, fontSize = 13.sp
-                    )
                 }
             }
         } else if (esEfectivo) {
@@ -896,7 +1019,7 @@ private fun ControlesCobro(
             )
         }
 
-        if (conAlturaFija && !dividido) Spacer(Modifier.weight(1f))
+        if (conAlturaFija) Spacer(Modifier.height(8.dp))
         else Spacer(Modifier.height(16.dp))
         BotonGrande(
             texto = when {

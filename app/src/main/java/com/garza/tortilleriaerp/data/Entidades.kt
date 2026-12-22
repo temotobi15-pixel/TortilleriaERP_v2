@@ -51,6 +51,7 @@ object Rol {
 object Seccion {
     const val VENTAS = "VENTAS"
     const val PEDIDOS = "PEDIDOS"
+    const val MOSTRADOR = "MOSTRADOR"
     const val PRODUCTOS = "PRODUCTOS"
     const val ADMINISTRACION = "ADMINISTRACION"
     const val DISENO_TICKET = "DISENO_TICKET"
@@ -60,13 +61,14 @@ object Seccion {
     const val MUSE = "MUSE"
     const val ROLES = "ROLES"
     val TODAS = listOf(
-        VENTAS, PEDIDOS, PRODUCTOS, ADMINISTRACION,
+        VENTAS, PEDIDOS, MOSTRADOR, PRODUCTOS, ADMINISTRACION,
         DISENO_TICKET, SINCRONIZACION, USUARIOS, APARIENCIA,
         MUSE, ROLES
     )
     fun etiqueta(seccion: String): String = when (seccion) {
         VENTAS -> "Ventas"
         PEDIDOS -> "Pedidos"
+        MOSTRADOR -> "Mis pedidos"
         PRODUCTOS -> "Productos"
         ADMINISTRACION -> "Administración"
         DISENO_TICKET -> "Diseño del ticket"
@@ -84,7 +86,8 @@ object Seccion {
         when (rol) {
             Rol.ADMIN -> true
             Rol.MOSTRADOR, Rol.REPARTIDOR ->
-                seccion == VENTAS || seccion == PEDIDOS
+                seccion == VENTAS || seccion == PEDIDOS ||
+                    seccion == MOSTRADOR
             else -> false
         }
 }

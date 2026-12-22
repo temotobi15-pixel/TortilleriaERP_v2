@@ -183,6 +183,22 @@ interface TicketDao {
     @Query("SELECT * FROM Ticket WHERE id = :id LIMIT 1")
     suspend fun porId(id: Long): Ticket?
 
+    // Folio que tocaria al siguiente ticket local: para
+    // prellenar el flotante de cliente al guardar sin
+    // cobrar (compilacion 9). Si otra tablet mete uno en
+    // el inter, Ventas corrige la estampa con el folio real.
+    @Query("SELECT COALESCE(MAX(id), 0) FROM Ticket")
+    suspend fun maxId(): Long
+
+    @Query(
+        "UPDATE Ticket SET cliente = :cliente, " +
+            "pendienteSubir = 1, actualizadoEn = :ahora " +
+            "WHERE id = :id"
+    )
+    suspend fun actualizarCliente(
+        id: Long, cliente: String, ahora: Long
+    )
+
     @Query(
         "SELECT * FROM Ticket WHERE estado = 'POR_COBRAR' " +
             "ORDER BY fechaHoraCreacion DESC"
@@ -306,6 +322,15 @@ data class UsoVariante(
     val cantidad: Double
 )
 
+// Par "usualmente se vende con" (compilacion 9): cuantas
+// veces el acompanante salio en el mismo ticket que el
+// producto, ultimos 70 dias. Solo lectura.
+data class ParUsual(
+    val productoId: Long,
+    val acompananteId: Long,
+    val veces: Int
+)
+
 @Dao
 interface TicketDetalleDao {
     @Query(
@@ -332,6 +357,28 @@ interface TicketDetalleDao {
     fun usoRecientePorProducto(
         desdeDia: String
     ): Flow<List<UsoVariante>>
+
+    // Co-ocurrencia en el mismo ticket (COBRADO y
+    // POR_COBRAR; devueltos/eliminados no cuentan). Un
+    // ticket cuenta una vez por par aunque la linea se
+    // repita.
+    @Query(
+        "SELECT a.productoId AS productoId, " +
+            "b.productoId AS acompananteId, " +
+            "COUNT(DISTINCT a.ticketId) AS veces " +
+            "FROM TicketDetalle a " +
+            "INNER JOIN TicketDetalle b " +
+            "ON b.ticketId = a.ticketId " +
+            "AND b.productoId != a.productoId " +
+            "INNER JOIN Ticket t ON t.id = a.ticketId " +
+            "WHERE t.fechaDia >= :desdeDia " +
+            "AND t.estado IN ('COBRADO', 'POR_COBRAR') " +
+            "AND a.productoId > 0 AND b.productoId > 0 " +
+            "GROUP BY a.productoId, b.productoId " +
+            "HAVING COUNT(DISTINCT a.ticketId) >= 2 " +
+            "ORDER BY veces DESC"
+    )
+    fun paresUsuales(desdeDia: String): Flow<List<ParUsual>>
 
     @Insert
     suspend fun insertarTodas(lineas: List<TicketDetalle>)

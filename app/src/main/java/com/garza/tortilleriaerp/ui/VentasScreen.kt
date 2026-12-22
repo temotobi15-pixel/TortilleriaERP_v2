@@ -327,6 +327,59 @@ fun VentasScreen(
     val usoPorProducto = remember(usoVariantes) {
         usoVariantes.associateBy { it.productoId }
     }
+    // "Usualmente se vende con" (compilacion 9): pares
+    // aprendidos de los tickets locales (70 dias, minimo 2
+    // veces juntos) y, si aun no hay historial, la regla
+    // segura de temotobi: tortilla -> Papel/Bolsa. Es solo
+    // una sugerencia discreta bajo el ticket: un toque la
+    // agrega, ignorarla no estorba y nada entra solo.
+    val flujoPares = remember(desdeDiaUso) {
+        db.ticketDetalleDao().paresUsuales(desdeDiaUso)
+    }
+    val paresUsuales by flujoPares
+        .collectAsState(initial = emptyList())
+    var sugerenciaDescartada by remember {
+        mutableStateOf<String?>(null)
+    }
+    val ultimaLinea = borrador.lineas.lastOrNull()
+    val idsEnTicket = borrador.lineas.map { it.productoId }.toSet()
+    val productoSugerido: Producto? = run {
+        if (ultimaLinea == null) return@run null
+        val aprendido = paresUsuales
+            .filter {
+                it.productoId == ultimaLinea.productoId &&
+                    it.acompananteId !in idsEnTicket
+            }
+            .maxByOrNull { it.veces }
+            ?.let { par ->
+                productosActivos.firstOrNull {
+                    it.id == par.acompananteId
+                }
+            }
+        if (aprendido != null) return@run aprendido
+        // Regla segura: tortilla (no harina) lleva papel.
+        val nombreUltima = nombreNormalizado(ultimaLinea.nombre)
+        val esTortilla = nombreUltima.contains("tortilla") &&
+            !nombreUltima.contains("harina")
+        if (!esTortilla) return@run null
+        val papeles = productosActivos.filter {
+            nombreNormalizado(it.nombre) == "papel/bolsa" &&
+                it.id !in idsEnTicket
+        }
+        // La variante de papel mas usada; sin historial,
+        // la primera del catalogo.
+        papeles.maxByOrNull {
+            usoPorProducto[it.id]?.lineas ?: 0
+        } ?: papeles.firstOrNull()
+    }
+    val claveSugerencia = if (ultimaLinea != null &&
+        productoSugerido != null
+    ) "${ultimaLinea.productoId}->${productoSugerido.id}"
+    else null
+    val sugerenciaVisible =
+        if (claveSugerencia != null &&
+            claveSugerencia != sugerenciaDescartada
+        ) productoSugerido else null
     // Estilo de tarjetas de frecuentes elegido en Apariencia
     // (por tablet): FONDO / IZQUIERDA / ARRIBA.
     val flujoConfig = remember { db.configuracionDao().observar() }
@@ -415,6 +468,77 @@ fun VentasScreen(
         onCobrar(listo)
     }
 
+    // Guardar sin cobrar (compilacion 9): ya no hay campo
+    // cliente en el panel (quitaba espacio). Al guardar
+    // sale un flotante con el cliente YA LLENO: si el
+    // ticket trae cliente/pedido se conserva; si no, la
+    // referencia "#folio - fecha hora" lista para guardar
+    // de un toque o escribir el nombre encima.
+    var mostrarGuardarCliente by remember {
+        mutableStateOf(false)
+    }
+    var clienteGuardarTexto by remember { mutableStateOf("") }
+    var estampaGuardar by remember { mutableStateOf("") }
+    var folioPrevistoGuardar by remember { mutableStateOf(0L) }
+
+    fun pedirGuardar() {
+        if (borrador.lineas.isEmpty()) {
+            mostrarGuardados = true
+            return
+        }
+        if (!validar() || guardando) return
+        alcance.launch {
+            val folioPrevisto = borrador.ticketId
+                ?: (db.ticketDao().maxId() + 1)
+            folioPrevistoGuardar = folioPrevisto
+            estampaGuardar = "#$folioPrevisto \u00B7 " +
+                fechaHoraTexto(System.currentTimeMillis())
+            clienteGuardarTexto =
+                borrador.cliente.ifBlank { estampaGuardar }
+            mostrarGuardarCliente = true
+        }
+    }
+
+    fun guardarConCliente() {
+        if (guardando) return
+        val texto = clienteGuardarTexto.trim()
+            .ifBlank { estampaGuardar }
+        val eraEstampa = texto == estampaGuardar
+        mostrarGuardarCliente = false
+        guardando = true
+        alcance.launch {
+            val folio = guardarTicket(
+                db, borrador.copy(cliente = texto),
+                EstadoTicket.POR_COBRAR, null,
+                usuario.id
+            )
+            // Si el folio real no fue el previsto (otra
+            // tablet metio un ticket en el inter) y el
+            // cliente era la estampa automatica, se corrige
+            // con el folio verdadero. Un nombre escrito a
+            // mano nunca se toca.
+            if (eraEstampa && folio > 0 &&
+                folio != folioPrevistoGuardar
+            ) {
+                val corregida = "#$folio \u00B7 " +
+                    estampaGuardar.substringAfter("\u00B7 ")
+                db.ticketDao().actualizarCliente(
+                    folio, corregida,
+                    System.currentTimeMillis()
+                )
+            }
+            guardando = false
+            onBorradorChange(TicketBorrador())
+            mensaje =
+                "Ticket guardado sin cobrar, folio $folio"
+            val mac = db.configuracionDao()
+                .obtener()?.impresoraMac
+            if (onImprimir != null && !mac.isNullOrBlank()) {
+                folioParaImprimir = folio
+            }
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = estadoMenu,
         drawerContent = {
@@ -487,7 +611,13 @@ fun VentasScreen(
             EncabezadoGarza(
                 titulo = "Ventas",
                 onVolver = onVolver,
-                accionIzquierda = {
+                // Correccion 21 dic tarde: flecha + logo +
+                // GARZA a la izquierda; alerta, lupa y
+                // rayitas a la DERECHA de la barra, pegados
+                // al area del ticket sin meterse en ella
+                // (en horizontal la barra solo cubre la
+                // columna de productos).
+                accionDerecha = {
                     Row(
                         verticalAlignment =
                             androidx.compose.ui.Alignment.CenterVertically
@@ -604,32 +734,28 @@ fun VentasScreen(
                                 )
                             },
                             onCobrar = { cobrar() },
-                            onGuardarOTickets = {
-                                if (borrador.lineas.isEmpty()) {
-                                    mostrarGuardados = true
-                                } else if (validar() && !guardando) {
-                                    guardando = true
-                                    alcance.launch {
-                                        val folio = guardarTicket(
-                                            db, borrador,
-                                            EstadoTicket.POR_COBRAR, null,
-                                            usuario.id
+                            onGuardarOTickets = { pedirGuardar() },
+                            sugerencia = sugerenciaVisible,
+                            onSugerencia = {
+                                val sugerido = sugerenciaVisible
+                                if (sugerido != null) {
+                                    if (sugerido.unidad ==
+                                        Unidad.PIEZA
+                                    ) {
+                                        agregarUnaPieza(
+                                            sugerido,
+                                            nombreConVariante(
+                                                sugerido
+                                            )
                                         )
-                                        guardando = false
-                                        onBorradorChange(TicketBorrador())
-                                        mensaje =
-                                            "Ticket guardado sin cobrar, folio $folio"
-                                        // Siempre preguntar antes de
-                                        // imprimir, si hay impresora.
-                                        val mac = db.configuracionDao()
-                                            .obtener()?.impresoraMac
-                                        if (onImprimir != null &&
-                                            !mac.isNullOrBlank()
-                                        ) {
-                                            folioParaImprimir = folio
-                                        }
+                                    } else {
+                                        productoCantidad = sugerido
                                     }
                                 }
+                            },
+                            onDescartarSugerencia = {
+                                sugerenciaDescartada =
+                                    claveSugerencia
                             },
                             onCancelar = {
                                 onBorradorChange(TicketBorrador())
@@ -715,32 +841,28 @@ fun VentasScreen(
                                 )
                             },
                             onCobrar = { cobrar() },
-                            onGuardarOTickets = {
-                                if (borrador.lineas.isEmpty()) {
-                                    mostrarGuardados = true
-                                } else if (validar() && !guardando) {
-                                    guardando = true
-                                    alcance.launch {
-                                        val folio = guardarTicket(
-                                            db, borrador,
-                                            EstadoTicket.POR_COBRAR, null,
-                                            usuario.id
+                            onGuardarOTickets = { pedirGuardar() },
+                            sugerencia = sugerenciaVisible,
+                            onSugerencia = {
+                                val sugerido = sugerenciaVisible
+                                if (sugerido != null) {
+                                    if (sugerido.unidad ==
+                                        Unidad.PIEZA
+                                    ) {
+                                        agregarUnaPieza(
+                                            sugerido,
+                                            nombreConVariante(
+                                                sugerido
+                                            )
                                         )
-                                        guardando = false
-                                        onBorradorChange(TicketBorrador())
-                                        mensaje =
-                                            "Ticket guardado sin cobrar, folio $folio"
-                                        // Siempre preguntar antes de
-                                        // imprimir, si hay impresora.
-                                        val mac = db.configuracionDao()
-                                            .obtener()?.impresoraMac
-                                        if (onImprimir != null &&
-                                            !mac.isNullOrBlank()
-                                        ) {
-                                            folioParaImprimir = folio
-                                        }
+                                    } else {
+                                        productoCantidad = sugerido
                                     }
                                 }
+                            },
+                            onDescartarSugerencia = {
+                                sugerenciaDescartada =
+                                    claveSugerencia
                             },
                             onCancelar = {
                                 onBorradorChange(TicketBorrador())
@@ -754,6 +876,50 @@ fun VentasScreen(
                 }
             }
         }
+    }
+
+    // Flotante de cliente al guardar sin cobrar: viene
+    // lleno (nombre si ya habia, si no "#folio - fecha
+    // hora"); guardar de un toque o escribir el nombre.
+    if (mostrarGuardarCliente) {
+        AlertDialog(
+            onDismissRequest = {
+                mostrarGuardarCliente = false
+            },
+            title = { Text("Guardar ticket sin cobrar") },
+            text = {
+                Column {
+                    Text(
+                        "Cliente (ya viene lleno; cambialo " +
+                            "solo si quieres poner nombre)",
+                        color = CafeClaro,
+                        fontSize = 14.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = clienteGuardarTexto,
+                        onValueChange = {
+                            clienteGuardarTexto = it
+                        },
+                        label = { Text("Cliente") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                BotonGrande(
+                    texto = "Guardar",
+                    onClick = { guardarConCliente() },
+                    modifier = Modifier.width(200.dp)
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    mostrarGuardarCliente = false
+                }) { Text("Cancelar") }
+            }
+        )
     }
 
     // Pedir cantidad al tocar un cuadro de producto.
@@ -1658,6 +1824,10 @@ private fun PanelTicket(
     onCobrar: () -> Unit,
     onGuardarOTickets: () -> Unit,
     onCancelar: () -> Unit,
+    // Sugerencia "usualmente se vende con" (compilacion 9).
+    sugerencia: Producto? = null,
+    onSugerencia: () -> Unit = {},
+    onDescartarSugerencia: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var mostrarDescuento by remember { mutableStateOf(false) }
@@ -1692,17 +1862,20 @@ private fun PanelTicket(
                 )
                 Spacer(Modifier.height(4.dp))
             }
-            OutlinedTextField(
-                value = borrador.cliente,
-                onValueChange = { onBorradorChange(borrador.copy(cliente = it)) },
-                label = { Text("Cliente / Pedido (opcional)") },
-                placeholder = {
-                    Text("Vacío: se guarda con fecha, hora y folio")
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
+            // Sin campo cliente en el panel (compilacion 9):
+            // quitaba espacio de lineas. Si el ticket ya
+            // trae cliente/pedido se ve en una linea; al
+            // guardar sin cobrar sale el flotante prellenado.
+            if (borrador.cliente.isNotBlank()) {
+                Text(
+                    "Cliente: ${borrador.cliente}",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = CafeGarza,
+                    maxLines = 1
+                )
+                Spacer(Modifier.height(4.dp))
+            }
 
             if (borrador.lineas.isEmpty()) {
                 Box(
@@ -1802,6 +1975,58 @@ private fun PanelTicket(
                             }
                         }
                         HorizontalDivider()
+                    }
+                }
+            }
+
+            // Chip discreto "usualmente se vende con": un
+            // toque agrega, la X lo descarta por esta vez,
+            // ignorarlo no mueve nada del ticket.
+            if (sugerencia != null &&
+                borrador.lineas.isNotEmpty()
+            ) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = onSugerencia,
+                        shape = RoundedCornerShape(20.dp),
+                        contentPadding = PaddingValues(
+                            horizontal = 12.dp, vertical = 4.dp
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                    ) {
+                        Text(
+                            "Usualmente con " +
+                                nombreConVariante(sugerencia) +
+                                " \u00B7 +" +
+                                pesos(
+                                    sugerencia.precioCentavos
+                                ) +
+                                if (sugerencia.unidad ==
+                                    Unidad.PIEZA
+                                ) "" else "/" +
+                                    sugerencia.unidad.lowercase(),
+                            fontSize = 14.sp,
+                            maxLines = 1
+                        )
+                    }
+                    TextButton(
+                        onClick = onDescartarSugerencia,
+                        contentPadding = PaddingValues(
+                            horizontal = 6.dp, vertical = 2.dp
+                        ),
+                        modifier = Modifier.height(40.dp)
+                    ) {
+                        Text(
+                            "\u2715",
+                            fontSize = 15.sp,
+                            color = CafeClaro
+                        )
                     }
                 }
             }

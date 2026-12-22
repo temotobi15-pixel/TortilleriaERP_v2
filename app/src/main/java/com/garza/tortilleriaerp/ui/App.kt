@@ -46,7 +46,8 @@ import kotlinx.coroutines.launch
 enum class Pantalla {
     LOGIN, INICIO, VENTAS, COBRAR, PRODUCTOS,
     RECIBOS, CAJA, TURNO, ADMINISTRACION, DISENO_TICKET,
-    SINCRONIZACION, USUARIOS, APARIENCIA, MUSE, PEDIDOS, ROLES
+    SINCRONIZACION, USUARIOS, APARIENCIA, MUSE, PEDIDOS, ROLES,
+    MOSTRADOR
 }
 
 @Composable
@@ -124,7 +125,8 @@ fun GarzaApp(db: AppDatabase) {
     fun puede(seccion: String): Boolean =
         usuario != null && seccion in permisos &&
             (!esCelular || usuario.rol == Rol.ADMIN ||
-                seccion == Seccion.PEDIDOS)
+                seccion == Seccion.PEDIDOS ||
+                seccion == Seccion.MOSTRADOR)
     when {
         usuario == null || pantalla == Pantalla.LOGIN -> {
             LoginScreen(db = db, onEntrar = {
@@ -269,6 +271,15 @@ fun GarzaApp(db: AppDatabase) {
                 }
             )
         }
+        pantalla == Pantalla.MOSTRADOR &&
+            puede(Seccion.MOSTRADOR) -> {
+            BackHandler { pantalla = Pantalla.INICIO }
+            MostradorScreen(
+                db = db,
+                usuario = usuario,
+                onVolver = { pantalla = Pantalla.INICIO }
+            )
+        }
         pantalla == Pantalla.ROLES && usuario.rol == Rol.ADMIN -> {
             BackHandler { pantalla = Pantalla.INICIO }
             RolesScreen(
@@ -295,6 +306,7 @@ fun GarzaApp(db: AppDatabase) {
                 onApariencia = { pantalla = Pantalla.APARIENCIA },
                 onMuse = { pantalla = Pantalla.MUSE },
                 onPedidos = { pantalla = Pantalla.PEDIDOS },
+                onMostrador = { pantalla = Pantalla.MOSTRADOR },
                 onRoles = { pantalla = Pantalla.ROLES },
                 permisos = permisos,
                 esCelular = esCelular,

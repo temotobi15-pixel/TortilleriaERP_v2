@@ -41,6 +41,7 @@ fun InicioScreen(
     onApariencia: () -> Unit,
     onMuse: () -> Unit,
     onPedidos: () -> Unit,
+    onMostrador: () -> Unit = {},
     onRoles: () -> Unit = {},
     // Secciones permitidas a este rol (Admin: todas) y si
     // este aparato es celular (pantalla chica).
@@ -51,6 +52,7 @@ fun InicioScreen(
     val todos = listOf(
         Seccion.VENTAS to ("Ventas" to onVentas),
         Seccion.PEDIDOS to ("Pedidos" to onPedidos),
+        Seccion.MOSTRADOR to ("Mis pedidos" to onMostrador),
         Seccion.PRODUCTOS to ("Productos" to onProductos),
         Seccion.ADMINISTRACION to
             ("Administración" to onAdministracion),
@@ -68,7 +70,8 @@ fun InicioScreen(
     val modulos = todos.filter { (seccion, _) ->
         seccion in permisos &&
             (!esCelular || usuario.rol == Rol.ADMIN ||
-                seccion == Seccion.PEDIDOS)
+                seccion == Seccion.PEDIDOS ||
+                seccion == Seccion.MOSTRADOR)
     }.map { it.second }
 
     Column(modifier = Modifier.fillMaxSize()) {
