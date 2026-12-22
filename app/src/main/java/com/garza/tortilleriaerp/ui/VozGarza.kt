@@ -16,7 +16,7 @@ import java.text.Normalizer
 import java.time.LocalDate
 
 /*
- * Dictado por voz (compilacion 14, prueba): usa el
+ * Dictado por voz (compilacion 15): usa el
  * reconocimiento del propio Android (sin llave ni costo).
  * Solo rellena el formulario; SIEMPRE se confirma en
  * pantalla antes de guardar. Si no hay reconocimiento,
@@ -93,7 +93,8 @@ data class PedidoVoz(
     val fecha: String,
     val hora: String,
     val lineas: List<LineaVozPedido>,
-    val transcripcion: String
+    val transcripcion: String,
+    val abonoCentavos: Long = 0
 )
 
 data class TareaVoz(
@@ -107,7 +108,7 @@ data class TareaVoz(
 private fun normalizarVoz(texto: String): String =
     Normalizer.normalize(texto.lowercase(), Normalizer.Form.NFD)
         .replace(Regex("\\p{Mn}+"), "")
-        .replace(Regex("[^a-z0-9:./ ]"), " ")
+        .replace(Regex("[^a-z0-9:./,$ ]"), " ")
         .replace(Regex(" +"), " ")
         .trim()
 
@@ -115,6 +116,8 @@ private fun raizVoz(palabra: String): String {
     var p = palabra
     if (p.length > 4 && p.endsWith("es")) p = p.dropLast(2)
     else if (p.length > 3 && p.endsWith("s")) p = p.dropLast(1)
+    // sope/sopes, dulce/dulces, grande/grandes: misma raiz.
+    if (p.length > 3 && p.endsWith("e")) p = p.dropLast(1)
     return p
 }
 
@@ -127,66 +130,234 @@ private val numerosVoz = mapOf(
     "quince" to 15.0, "dieciseis" to 16.0,
     "diecisiete" to 17.0, "dieciocho" to 18.0,
     "diecinueve" to 19.0, "veinte" to 20.0,
-    "veintiuno" to 21.0, "veintidos" to 22.0,
-    "veintitres" to 23.0, "veinticuatro" to 24.0,
-    "veinticinco" to 25.0, "treinta" to 30.0,
-    "cuarenta" to 40.0, "cincuenta" to 50.0,
-    "sesenta" to 60.0, "setenta" to 70.0,
-    "ochenta" to 80.0, "noventa" to 90.0,
-    "cien" to 100.0, "ciento" to 100.0,
-    "doscientos" to 200.0, "trescientos" to 300.0,
-    "cuatrocientos" to 400.0, "quinientos" to 500.0,
+    "veintiuno" to 21.0, "veintiuna" to 21.0,
+    "veintidos" to 22.0, "veintitres" to 23.0,
+    "veinticuatro" to 24.0, "veinticinco" to 25.0,
+    "veintiseis" to 26.0, "veintisiete" to 27.0,
+    "veintiocho" to 28.0, "veintinueve" to 29.0,
+    "treinta" to 30.0, "cuarenta" to 40.0,
+    "cincuenta" to 50.0, "sesenta" to 60.0,
+    "setenta" to 70.0, "ochenta" to 80.0,
+    "noventa" to 90.0, "cien" to 100.0,
+    "ciento" to 100.0, "doscientos" to 200.0,
+    "doscientas" to 200.0, "trescientos" to 300.0,
+    "trescientas" to 300.0, "cuatrocientos" to 400.0,
+    "cuatrocientas" to 400.0, "quinientos" to 500.0,
+    "quinientas" to 500.0, "seiscientos" to 600.0,
+    "setecientos" to 700.0, "ochocientos" to 800.0,
+    "novecientos" to 900.0, "mil" to 1000.0,
     "medio" to 0.5, "media" to 0.5
 )
 
-// Numero justo antes de la posicion (digitos o palabras,
-// compuestos tipo "ciento cincuenta" / "treinta y cinco").
-private fun numeroAntes(tokens: List<String>, indice: Int): Double? {
-    var i = indice - 1
-    // Saltar la unidad si va entre numero y producto:
-    // "3 kilos de tortillas".
-    while (i >= 0 && tokens[i] in setOf(
-            "kg", "kilo", "kilos", "pieza", "piezas",
-            "litro", "litros", "de"
-        )
-    ) i--
-    if (i < 0) return null
-    tokens[i].replace(",", ".").toDoubleOrNull()?.let { return it }
+private val mesesVoz = mapOf(
+    "enero" to 1, "febrero" to 2, "marzo" to 3,
+    "abril" to 4, "mayo" to 5, "junio" to 6,
+    "julio" to 7, "agosto" to 8, "septiembre" to 9,
+    "setiembre" to 9, "octubre" to 10,
+    "noviembre" to 11, "diciembre" to 12
+)
+
+// Numero en la posicion i (digitos o palabras compuestas:
+// "ciento cincuenta", "treinta y cinco", "dos mil").
+// Devuelve valor y cuantos tokens consume.
+private fun numeroEnVoz(
+    tokens: List<String>,
+    i: Int
+): Pair<Double, Int>? {
+    if (i !in tokens.indices) return null
+    val limpio = tokens[i].removePrefix("$")
+    limpio.replace(",", ".").toDoubleOrNull()?.let {
+        // Fraccion pegada al entero: "1 1/2".
+        val frac = tokens.getOrNull(i + 1)
+        if (frac != null && frac.contains("/")) {
+            val partes = frac.split("/")
+            val num = partes.getOrNull(0)?.toDoubleOrNull()
+            val den = partes.getOrNull(1)?.toDoubleOrNull()
+            if (num != null && den != null && den != 0.0) {
+                return Pair(it + num / den, 2)
+            }
+        }
+        return Pair(it, 1)
+    }
+    if (limpio.contains(":")) {
+        val partes = limpio.split(":")
+        val hh = partes.getOrNull(0)?.toDoubleOrNull()
+        val mm = partes.getOrNull(1)?.toDoubleOrNull()
+        if (hh != null && mm != null &&
+            hh in 0.0..23.0 && mm in 0.0..59.0
+        ) return Pair(hh, 1)
+        return null
+    }
+    if (limpio.contains("/")) {
+        val partes = limpio.split("/")
+        val num = partes.getOrNull(0)?.toDoubleOrNull()
+        val den = partes.getOrNull(1)?.toDoubleOrNull()
+        // Fraccion de cocina (1/2, 3/4); 24/12 es fecha.
+        if (num != null && den != null &&
+            den in setOf(2.0, 3.0, 4.0, 8.0)
+        ) {
+            return Pair(num / den, 1)
+        }
+        return null
+    }
+    if (tokens[i] !in numerosVoz) return null
     var total = 0.0
+    var actual = 0.0
+    var j = i
     var visto = false
-    while (i >= 0) {
-        val t = tokens[i]
+    while (j < tokens.size) {
+        val t = tokens[j]
         when {
-            t == "y" && visto -> i--
-            numerosVoz.containsKey(t) -> {
-                total += numerosVoz.getValue(t)
+            t == "y" && visto &&
+                tokens.getOrNull(j + 1) in numerosVoz &&
+                tokens[j + 1] != "medio" &&
+                tokens[j + 1] != "media" -> j++
+            t == "mil" -> {
+                actual = if (actual == 0.0) 1000.0
+                else actual * 1000.0
+                total += actual
+                actual = 0.0
                 visto = true
-                i--
+                j++
+            }
+            t in numerosVoz -> {
+                actual += numerosVoz.getValue(t)
+                visto = true
+                j++
             }
             else -> break
         }
     }
-    return if (visto && total > 0) total else null
+    val valor = total + actual
+    return if (visto && valor > 0) Pair(valor, j - i)
+    else null
 }
 
-private fun unidadCerca(
+private data class CantidadVoz(
+    val cantidad: Double,
+    val unidad: String?,
+    val consumidos: Int
+)
+
+// Cantidad al inicio de un segmento de producto, con su
+// unidad si se dijo: "kilo y medio", "medio kilo",
+// "dos kilos y medio", "tres cuartos de kilo",
+// "dos manojos", "una docena", "500 gramos", "150".
+private fun cantidadEnVoz(
     tokens: List<String>,
-    indice: Int,
-    defecto: String
-): String {
-    val ventana = tokens.subList(
-        maxOf(0, indice - 4),
-        minOf(tokens.size, indice + 4)
-    )
-    return when {
-        ventana.any { it in setOf("kg", "kilo", "kilos") } ->
-            Unidad.KG
-        ventana.any { it in setOf("pieza", "piezas") } ->
-            Unidad.PIEZA
-        ventana.any { it in setOf("litro", "litros") } ->
-            Unidad.LITRO
-        else -> defecto
+    i: Int
+): CantidadVoz? {
+    if (i !in tokens.indices) return null
+    fun en(k: Int): String = tokens.getOrNull(k).orEmpty()
+    val unidadesKg = setOf("kg", "kilo", "kilos")
+    val unidadesLitro = setOf("litro", "litros", "l")
+    // "kilo y medio de ..." / "litro y cuarto de ..."
+    if (en(i) in unidadesKg || en(i) in unidadesLitro) {
+        val unidad = if (en(i) in unidadesKg) Unidad.KG
+        else Unidad.LITRO
+        if (en(i + 1) == "y" &&
+            (en(i + 2) == "medio" || en(i + 2) == "media")
+        ) return CantidadVoz(1.5, unidad, 3)
+        if (en(i + 1) == "y" && en(i + 2) == "cuarto") {
+            return CantidadVoz(1.25, unidad, 3)
+        }
+        return CantidadVoz(1.0, unidad, 1)
     }
+    // "medio kilo" / "media docena" / "cuarto de kilo"
+    if (en(i) == "medio" || en(i) == "media") {
+        return when {
+            en(i + 1) in unidadesKg ->
+                CantidadVoz(0.5, Unidad.KG, 2)
+            en(i + 1) in unidadesLitro ->
+                CantidadVoz(0.5, Unidad.LITRO, 2)
+            en(i + 1) == "docena" ->
+                CantidadVoz(6.0, Unidad.PIEZA, 2)
+            else -> CantidadVoz(0.5, null, 1)
+        }
+    }
+    if (en(i) == "cuarto") {
+        var j = i + 1
+        if (en(j) == "de") j++
+        return when {
+            en(j) in unidadesKg ->
+                CantidadVoz(0.25, Unidad.KG, j - i + 1)
+            en(j) in unidadesLitro ->
+                CantidadVoz(0.25, Unidad.LITRO, j - i + 1)
+            else -> CantidadVoz(0.25, null, 1)
+        }
+    }
+    if (en(i) == "docena") {
+        return CantidadVoz(12.0, Unidad.PIEZA, 1)
+    }
+    val numero = numeroEnVoz(tokens, i) ?: return null
+    var valor = numero.first
+    var j = i + numero.second
+    // "tres cuartos de kilo"
+    if (en(j) == "cuartos" || en(j) == "cuarto") {
+        var k = j + 1
+        if (en(k) == "de") k++
+        val unidad = when {
+            en(k) in unidadesKg -> Unidad.KG
+            en(k) in unidadesLitro -> Unidad.LITRO
+            else -> null
+        }
+        val consumidos = if (unidad != null) k - i + 1
+        else j - i + 1
+        return CantidadVoz(valor * 0.25, unidad, consumidos)
+    }
+    // "dos y medio kilos" / "dos kilos y medio"
+    var extra = 0.0
+    if (en(j) == "y" &&
+        (en(j + 1) == "medio" || en(j + 1) == "media")
+    ) {
+        extra = 0.5
+        j += 2
+    } else if (en(j) == "y" && en(j + 1) == "cuarto") {
+        extra = 0.25
+        j += 2
+    }
+    var unidad: String? = null
+    when {
+        en(j) in unidadesKg -> {
+            unidad = Unidad.KG
+            j++
+        }
+        en(j) in unidadesLitro -> {
+            unidad = Unidad.LITRO
+            j++
+        }
+        en(j) == "gramo" || en(j) == "gramos" ||
+            en(j) == "gr" || en(j) == "g" -> {
+            unidad = Unidad.KG
+            valor /= 1000.0
+            j++
+        }
+        en(j) in setOf(
+            "pieza", "piezas", "pza", "pzas",
+            "manojo", "manojos", "paquete", "paquetes",
+            "bolsa", "bolsas"
+        ) -> {
+            unidad = Unidad.PIEZA
+            j++
+        }
+        en(j) == "docena" || en(j) == "docenas" -> {
+            unidad = Unidad.PIEZA
+            valor *= 12.0
+            j++
+        }
+    }
+    if (extra == 0.0 && en(j) == "y" &&
+        (en(j + 1) == "medio" || en(j + 1) == "media")
+    ) {
+        extra = 0.5
+        j += 2
+    } else if (extra == 0.0 && en(j) == "y" &&
+        en(j + 1) == "cuarto"
+    ) {
+        extra = 0.25
+        j += 2
+    }
+    return CantidadVoz(valor + extra, unidad, j - i)
 }
 
 fun interpretarPedidoVoz(
@@ -196,126 +367,553 @@ fun interpretarPedidoVoz(
 ): PedidoVoz {
     val texto = normalizarVoz(dicho)
     val tokens = texto.split(" ").filter { it.isNotBlank() }
-    val raices = tokens.map { raizVoz(it) }
-
-    // Productos mencionados: gana la coincidencia mas
-    // completa (nombre + variante); sin variante dicha se
-    // prefiere la Normal para no adivinar otra.
-    val encontrados = mutableMapOf<Long, LineaVozPedido>()
-    val puntajes = mutableMapOf<Long, Int>()
-    productos.filter { it.activo }.forEach { producto ->
-        val nombreTokens = normalizarVoz(producto.nombre)
-            .split(" ").filter { it.isNotBlank() }
-            .map { raizVoz(it) }
-        if (nombreTokens.isEmpty()) return@forEach
-        val varianteTokens = normalizarVoz(producto.variante)
-            .split(" ").filter { it.isNotBlank() }
-            .map { raizVoz(it) }
-            .filter { it != "normal" }
-        var indice = -1
-        var puntos = 0
-        // Frase completa del nombre, o su primera palabra.
-        for (i in raices.indices) {
-            if (i + nombreTokens.size <= raices.size &&
-                raices.subList(i, i + nombreTokens.size) ==
-                nombreTokens
-            ) {
-                indice = i
-                puntos = nombreTokens.size * 2
-                break
-            }
-        }
-        if (indice < 0) {
-            val i = raices.indexOf(nombreTokens.first())
-            if (i >= 0) {
-                indice = i
-                puntos = 1
-            }
-        }
-        if (indice < 0) return@forEach
-        if (varianteTokens.isNotEmpty() &&
-            varianteTokens.all { it in raices }
-        ) puntos += 3
-        if (producto.variante.equals("Normal", true)) puntos += 1
-        val cantidad = numeroAntes(tokens, indice) ?: 1.0
-        val unidadDefecto =
-            if (producto.nombre.trim()
-                    .equals("Sope normal", true)
-            ) Unidad.PIEZA else producto.unidad
-        val unidad = unidadCerca(tokens, indice, unidadDefecto)
-        val anterior = puntajes[producto.id] ?: -1
-        if (puntos > anterior) {
-            puntajes[producto.id] = puntos
-            encontrados[producto.id] = LineaVozPedido(
-                producto, cantidad, unidad
-            )
+    val originales = dicho.trim().split(Regex("[\\s,;]+"))
+        .map { it.trim('.', ':', '"') }
+        .filter { it.isNotBlank() }
+    // Tokens ya explicados (cliente, abono, fecha, hora):
+    // sus numeros NUNCA se vuelven productos.
+    val apartados = BooleanArray(tokens.size)
+    fun apartar(desde: Int, hastaExclusivo: Int) {
+        for (k in desde until hastaExclusivo) {
+            if (k in tokens.indices) apartados[k] = true
         }
     }
-    // Mismo nombre con varias variantes y solo una cantidad
-    // dicha: quedarse con la de mayor puntaje.
-    val lineas = encontrados.values
-        .groupBy { normalizarVoz(it.producto.nombre) }
-        .values.map { grupo ->
-            grupo.maxByOrNull { puntajes[it.producto.id] ?: 0 }
-                ?: grupo.first()
-        }
+    val hoyFecha = try {
+        LocalDate.parse(hoy)
+    } catch (e: Exception) {
+        LocalDate.now()
+    }
 
-    // Cliente: "para <nombre>" hasta una palabra de corte.
-    var cliente = ""
-    val cortes = setOf(
-        "hoy", "manana", "a", "el", "la", "con", "y",
-        "kg", "kilo", "kilos", "pieza", "piezas"
+    // ---- Abono: "deja $100", "abona cien pesos",
+    // "100 de abono", "anticipo de 200".
+    var abonoCentavos = 0L
+    val marcadoresAbono = setOf(
+        "deja", "dejo", "dejaron", "abono", "abona",
+        "abonan", "abonaron", "anticipo", "deposito",
+        "pago", "paga", "pagaron"
     )
-    val iPara = tokens.indexOf("para")
-    if (iPara >= 0) {
-        val partes = mutableListOf<String>()
-        var i = iPara + 1
-        while (i < tokens.size && partes.size < 3 &&
-            tokens[i] !in cortes &&
-            tokens[i].toDoubleOrNull() == null
-        ) {
-            partes.add(tokens[i])
-            i++
+    var iAbono = 0
+    while (iAbono < tokens.size && abonoCentavos == 0L) {
+        if (tokens[iAbono] in marcadoresAbono) {
+            var j = iAbono + 1
+            if (tokens.getOrNull(j) == "de") j++
+            if (tokens.getOrNull(j) == "$") j++
+            val monto = numeroEnVoz(tokens, j)
+            if (monto != null) {
+                abonoCentavos =
+                    kotlin.math.round(monto.first * 100).toLong()
+                var fin = j + monto.second
+                if (tokens.getOrNull(fin) == "pesos" ||
+                    tokens.getOrNull(fin) == "peso"
+                ) fin++
+                apartar(iAbono, fin)
+            }
         }
-        cliente = partes.joinToString(" ") {
-            it.replaceFirstChar { c -> c.uppercase() }
+        iAbono++
+    }
+    if (abonoCentavos == 0L) {
+        // "$100 de abono" (monto antes del marcador).
+        for (i in tokens.indices) {
+            if (tokens[i] == "abono" || tokens[i] == "anticipo") {
+                var j = i - 1
+                if (tokens.getOrNull(j) == "de") j--
+                // Buscar el inicio del numero hacia atras.
+                var inicio = j
+                while (inicio > 0 &&
+                    (tokens[inicio - 1] in numerosVoz ||
+                        tokens[inicio - 1] == "y" ||
+                        tokens[inicio - 1].startsWith("$"))
+                ) inicio--
+                val monto = numeroEnVoz(tokens, inicio)
+                if (monto != null && inicio + monto.second > j) {
+                    abonoCentavos = kotlin.math
+                        .round(monto.first * 100).toLong()
+                    apartar(inicio, i + 1)
+                    break
+                }
+            }
         }
     }
 
-    val fecha = if ("manana" in tokens) {
-        try {
-            LocalDate.parse(hoy).plusDays(1).toString()
-        } catch (e: Exception) {
-            hoy
+    // ---- Fecha: hoy, manana, pasado manana,
+    // "el 24 de diciembre", "24/12", "el 24", dia semana.
+    var fecha = hoy
+    var fechaDicha = false
+    fun fijarFecha(f: LocalDate, desde: Int, fin: Int) {
+        fecha = f.toString()
+        fechaDicha = true
+        apartar(desde, fin)
+    }
+    var iFecha = 0
+    while (iFecha < tokens.size && !fechaDicha) {
+        val t = tokens[iFecha]
+        when {
+            apartados[iFecha] -> iFecha++
+            t == "pasado" &&
+                tokens.getOrNull(iFecha + 1) == "manana" ->
+                fijarFecha(
+                    hoyFecha.plusDays(2), iFecha, iFecha + 2
+                )
+            t == "manana" && tokens.getOrNull(iFecha - 1) != "la" &&
+                tokens.getOrNull(iFecha - 1) != "de" ->
+                fijarFecha(
+                    hoyFecha.plusDays(1), iFecha, iFecha + 1
+                )
+            t == "hoy" ->
+                fijarFecha(hoyFecha, iFecha, iFecha + 1)
+            else -> {
+                // "24 de diciembre" / "veinticuatro de diciembre"
+                val diaNum = numeroEnVoz(tokens, iFecha)
+                val trasDia = if (diaNum != null) {
+                    iFecha + diaNum.second
+                } else -1
+                val mes = if (trasDia >= 0 &&
+                    tokens.getOrNull(trasDia) == "de"
+                ) tokens.getOrNull(trasDia + 1)?.let { mesesVoz[it] }
+                else null
+                if (diaNum != null && mes != null &&
+                    diaNum.first in 1.0..31.0 &&
+                    diaNum.first % 1.0 == 0.0
+                ) {
+                    var anio = hoyFecha.year
+                    var fin = trasDia + 2
+                    val anioDicho = tokens.getOrNull(fin)
+                        ?.toIntOrNull()
+                    if (anioDicho != null && anioDicho > 2000) {
+                        anio = anioDicho
+                        fin++
+                    } else if (tokens.getOrNull(fin) == "de" &&
+                        (tokens.getOrNull(fin + 1)
+                            ?.toIntOrNull() ?: 0) > 2000
+                    ) {
+                        anio = tokens[fin + 1].toInt()
+                        fin += 2
+                    }
+                    try {
+                        var f = LocalDate.of(
+                            anio, mes, diaNum.first.toInt()
+                        )
+                        if (anioDicho == null && f < hoyFecha) {
+                            f = f.plusYears(1)
+                        }
+                        val desde = if (iFecha > 0 &&
+                            tokens[iFecha - 1] == "el" &&
+                            !apartados[iFecha - 1]
+                        ) iFecha - 1 else iFecha
+                        fijarFecha(f, desde, fin)
+                    } catch (e: Exception) {
+                        iFecha++
+                    }
+                } else if (t.contains("/") &&
+                    t.count { it == '/' } >= 1 &&
+                    tokens.getOrNull(iFecha + 1) !in setOf(
+                        "kg", "kilo", "kilos", "litro", "litros",
+                        "pieza", "piezas", "manojo", "manojos"
+                    )
+                ) {
+                    val partes = t.split("/")
+                    val d = partes.getOrNull(0)?.toIntOrNull()
+                    val m = partes.getOrNull(1)?.toIntOrNull()
+                    if (d != null && m != null &&
+                        d in 1..31 && m in 1..12
+                    ) {
+                        try {
+                            var f = LocalDate.of(
+                                hoyFecha.year, m, d
+                            )
+                            if (f < hoyFecha) f = f.plusYears(1)
+                            fijarFecha(f, iFecha, iFecha + 1)
+                        } catch (e: Exception) {
+                            iFecha++
+                        }
+                    } else iFecha++
+                } else if ((t == "el" || t == "para") &&
+                    numeroEnVoz(tokens, iFecha + 1) != null &&
+                    (numeroEnVoz(tokens, iFecha + 1)?.first
+                        ?: 0.0) in 1.0..31.0 &&
+                    tokens.getOrNull(
+                        iFecha + 1 +
+                            (numeroEnVoz(tokens, iFecha + 1)
+                                ?.second ?: 1)
+                    ) !in setOf(
+                        "kg", "kilo", "kilos", "pieza",
+                        "piezas", "litro", "litros", "am",
+                        "pm", "pesos"
+                    )
+                ) {
+                    // "para el 24" sin mes: este mes o el que
+                    // sigue si ya paso.
+                    val diaNum2 =
+                        numeroEnVoz(tokens, iFecha + 1)!!
+                    try {
+                        var f = LocalDate.of(
+                            hoyFecha.year, hoyFecha.monthValue,
+                            diaNum2.first.toInt()
+                        )
+                        if (f < hoyFecha) f = f.plusMonths(1)
+                        fijarFecha(
+                            f, iFecha,
+                            iFecha + 1 + diaNum2.second
+                        )
+                    } catch (e: Exception) {
+                        iFecha++
+                    }
+                } else {
+                    val diasSemana = mapOf(
+                        "lunes" to java.time.DayOfWeek.MONDAY,
+                        "martes" to java.time.DayOfWeek.TUESDAY,
+                        "miercoles" to
+                            java.time.DayOfWeek.WEDNESDAY,
+                        "jueves" to java.time.DayOfWeek.THURSDAY,
+                        "viernes" to java.time.DayOfWeek.FRIDAY,
+                        "sabado" to java.time.DayOfWeek.SATURDAY,
+                        "domingo" to java.time.DayOfWeek.SUNDAY
+                    )
+                    val diaSemana = diasSemana[t]
+                    if (diaSemana != null &&
+                        tokens.getOrNull(iFecha - 1) in
+                        setOf("el", "este", "para")
+                    ) {
+                        var f = hoyFecha
+                        while (f.dayOfWeek != diaSemana) {
+                            f = f.plusDays(1)
+                        }
+                        fijarFecha(f, iFecha - 1, iFecha + 1)
+                    } else iFecha++
+                }
+            }
         }
-    } else hoy
+    }
 
-    // Hora: "a las 4", "4 pm", "10 de la manana".
+    // ---- Hora: "a las 10 a.m", "a las cuatro y media de
+    // la tarde", "4 pm", "mediodia".
     var hora = "12:00"
-    val patron = Regex(
-        "(\\d{1,2})(?::(\\d{2}))?\\s*" +
-            "(am|pm|de la manana|de la tarde|de la noche)?"
-    )
-    val iLas = tokens.indexOf("las")
-    val zona = if (iLas >= 0) {
-        tokens.drop(iLas + 1).take(5).joinToString(" ")
-    } else texto
-    patron.find(zona)?.let { m ->
-        var h = m.groupValues[1].toIntOrNull() ?: 12
-        val min = m.groupValues[2].toIntOrNull() ?: 0
-        val sufijo = m.groupValues[3]
-        if ((sufijo == "pm" || sufijo.contains("tarde") ||
-                sufijo.contains("noche")) && h in 1..11
+    fun fijarHora(h0: Int, min: Int, sufijo: String) {
+        var h = h0
+        if ((sufijo.startsWith("pm") || sufijo.startsWith("p.m") || sufijo == "tarde" ||
+                sufijo == "noche") && h in 1..11
         ) h += 12
+        if ((sufijo == "am" || sufijo.startsWith("a.m")) && h == 12) h = 0
         if (h in 0..23 && min in 0..59) {
             hora = String.format(
                 java.util.Locale.US, "%02d:%02d", h, min
             )
         }
     }
+    var iHora = 0
+    var horaDicha = false
+    while (iHora < tokens.size && !horaDicha) {
+        val t = tokens[iHora]
+        if (apartados[iHora]) {
+            iHora++
+            continue
+        }
+        if (t == "mediodia") {
+            hora = "12:00"
+            apartar(iHora, iHora + 1)
+            horaDicha = true
+            break
+        }
+        if (t == "medianoche") {
+            hora = "00:00"
+            apartar(iHora, iHora + 1)
+            horaDicha = true
+            break
+        }
+        val trasLas = (t == "a" &&
+            (tokens.getOrNull(iHora + 1) == "las" ||
+                tokens.getOrNull(iHora + 1) == "la"))
+        val inicioNum = if (trasLas) iHora + 2 else iHora
+        val numHora = numeroEnVoz(tokens, inicioNum)
+        if (numHora != null && numHora.first in 1.0..23.0 &&
+            numHora.first % 1.0 == 0.0
+        ) {
+            var j = inicioNum + numHora.second
+            var min = 0
+            // "10:30" ya viene como un token.
+            val tokenHora = tokens[inicioNum]
+            if (tokenHora.contains(":")) {
+                val partes = tokenHora.split(":")
+                val hh = partes.getOrNull(0)?.toIntOrNull()
+                val mm = partes.getOrNull(1)?.toIntOrNull()
+                if (hh != null && mm != null) {
+                    var sufijo = ""
+                    if (tokens.getOrNull(j) in
+                        setOf("am", "pm", "a.m", "p.m", "a.m.", "p.m.")
+                    ) {
+                        sufijo = tokens[j]
+                        j++
+                    }
+                    fijarHora(hh, mm, sufijo)
+                    apartar(iHora, j)
+                    horaDicha = true
+                    break
+                }
+            }
+            if (tokens.getOrNull(j) == "y" &&
+                tokens.getOrNull(j + 1) == "media"
+            ) {
+                min = 30
+                j += 2
+            } else if (tokens.getOrNull(j) == "y" &&
+                tokens.getOrNull(j + 1) == "cuarto"
+            ) {
+                min = 15
+                j += 2
+            } else if (tokens.getOrNull(j) == "con" &&
+                numeroEnVoz(tokens, j + 1) != null
+            ) {
+                val minNum = numeroEnVoz(tokens, j + 1)!!
+                if (minNum.first in 0.0..59.0) {
+                    min = minNum.first.toInt()
+                    j += 1 + minNum.second
+                }
+            }
+            var sufijo = ""
+            when {
+                tokens.getOrNull(j) in setOf("am", "pm", "a.m", "p.m", "a.m.", "p.m.") -> {
+                    sufijo = tokens[j]
+                    j++
+                }
+                tokens.getOrNull(j) == "de" &&
+                    tokens.getOrNull(j + 1) == "la" &&
+                    tokens.getOrNull(j + 2) in setOf(
+                        "manana", "tarde", "noche"
+                    ) -> {
+                    sufijo = tokens[j + 2]
+                    j += 3
+                }
+                tokens.getOrNull(j) == "de" &&
+                    tokens.getOrNull(j + 1) == "la" &&
+                    tokens.getOrNull(j + 2) == "madrugada" -> {
+                    sufijo = "am"
+                    j += 3
+                }
+            }
+            // Sin "a las" solo cuenta si trae am/pm o
+            // "de la tarde/manana": un numero suelto es
+            // cantidad de producto, no hora.
+            if (trasLas || sufijo.isNotEmpty()) {
+                fijarHora(numHora.first.toInt(), min, sufijo)
+                apartar(iHora, j)
+                horaDicha = true
+                break
+            }
+        }
+        iHora++
+    }
 
-    return PedidoVoz(cliente, fecha, hora, lineas, dicho.trim())
+    // ---- Cliente: "para <nombre>" y se corta en deja,
+    // abono, fecha, hora... "deja" NO es apellido.
+    var cliente = ""
+    val cortesCliente = setOf(
+        "deja", "dejo", "dejaron", "abono", "abona",
+        "anticipo", "pago", "paga", "hoy", "manana",
+        "para", "a", "el", "con", "telefono", "celular",
+        "recoge", "recoger", "entrega", "entregar",
+        "llevar", "mostrador", "y", "e"
+    )
+    for (i in tokens.indices) {
+        if (tokens[i] != "para" || apartados[i]) continue
+        val siguiente = tokens.getOrNull(i + 1).orEmpty()
+        if (siguiente in setOf(
+                "el", "la", "llevar", "recoger", "hoy",
+                "manana", "que", "las", "atole", "tamal",
+                "tamales", "pozole", "corundas", "sopes",
+                "tortillas", "masa", "hoja", "hojas"
+            ) || siguiente.isBlank() ||
+            apartados.getOrElse(i + 1) { true }
+        ) continue
+        val partes = mutableListOf<Int>()
+        var j = i + 1
+        while (j < tokens.size && partes.size < 4 &&
+            !apartados[j] && tokens[j] !in cortesCliente &&
+            numeroEnVoz(tokens, j) == null
+        ) {
+            // "Maria de la Luz": de/la entre nombres si.
+            if (tokens[j] == "de" || tokens[j] == "la" ||
+                tokens[j] == "los" || tokens[j] == "las"
+            ) {
+                if (partes.isEmpty() ||
+                    tokens.getOrNull(j + 1) in cortesCliente ||
+                    tokens.getOrNull(j + 1) == null
+                ) break
+            }
+            partes.add(j)
+            j++
+        }
+        // Quitar de/la colgando al final.
+        while (partes.isNotEmpty() &&
+            tokens[partes.last()] in
+            setOf("de", "la", "los", "las")
+        ) partes.removeAt(partes.lastIndex)
+        if (partes.isNotEmpty()) {
+            cliente = partes.mapIndexed { orden, idx ->
+                val original = if (
+                    originales.size == tokens.size
+                ) originales[idx] else ""
+                val base = if (original.isNotBlank() &&
+                    normalizarVoz(original) == tokens[idx]
+                ) original else tokens[idx]
+                if (orden > 0 && tokens[idx] in
+                    setOf("de", "la", "los", "las")
+                ) {
+                    tokens[idx]
+                } else {
+                    base.replaceFirstChar { it.uppercase() }
+                }
+            }.joinToString(" ")
+            apartar(i, partes.last() + 1)
+            break
+        }
+    }
+
+    // ---- Productos por segmento: cada cantidad manda
+    // sobre las palabras que siguen hasta la siguiente
+    // cantidad o lo apartado. Nada se busca "en todo el
+    // dictado": asi "hoja" no inventa tamales ni "masa"
+    // inventa atole.
+    val activos = productos.filter { it.activo }
+    fun tokensProducto(p: Producto): Pair<List<String>, List<String>> {
+        val nombre = normalizarVoz(p.nombre).split(" ")
+            .filter { it.isNotBlank() && it != "de" }
+            .map { raizVoz(it) }
+        val variante = normalizarVoz(p.variante).split(" ")
+            .filter {
+                it.isNotBlank() && it != "de" && it != "para"
+            }
+            .map { raizVoz(it) }
+            .filter { it !in nombre }
+        return Pair(nombre, variante)
+    }
+    fun buscarProducto(segmento: List<String>): Producto? {
+        if (segmento.isEmpty()) return null
+        val raicesSeg = segmento.map { raizVoz(it) }
+        val conjunto = raicesSeg.toSet()
+        // Alias de mostrador.
+        val conAlias = conjunto.toMutableSet()
+        if ("sal" in conjunto) conAlias.add("salada")
+        if ("salada" in conjunto) conAlias.add("sal")
+        if ("hoja" in conjunto) conAlias.add("hoja")
+        val distintivas = setOf(
+            "dulc", "salada", "sal", "atol", "harina",
+            "maiz", "chico", "chica", "grand", "normal",
+            "pozolero", "pozolera", "preparada", "hoja"
+        )
+        var mejor: Producto? = null
+        var mejorPuntos = 0
+        activos.forEach { p ->
+            val (nombre, variante) = tokensProducto(p)
+            if (nombre.isEmpty()) return@forEach
+            val completo = (nombre + variante).toSet()
+            val coincideNombre = nombre.count { it in conAlias }
+            // Sin ninguna palabra del nombre en el segmento
+            // no se inventa el producto.
+            if (coincideNombre == 0) return@forEach
+            var puntos = coincideNombre * 6
+            puntos += variante.count { it in conAlias } * 8
+            // Frase completa del nombre, en orden.
+            if (nombre.size > 1 &&
+                raicesSeg.windowed(nombre.size)
+                    .any { it == nombre }
+            ) puntos += 14
+            if (nombre.size == 1 && nombre.first() in conjunto) {
+                puntos += 6
+            }
+            // Lo distintivo dicho manda: dulce no es salada,
+            // sal no es dulce, hoja no es tamal.
+            distintivas.forEach { d ->
+                if (d in conAlias && d in completo) puntos += 12
+                if (d in conAlias && d !in completo &&
+                    d in setOf("dulc", "salada", "atol", "hoja")
+                ) puntos -= 14
+                if (d in completo && d !in conAlias &&
+                    d in setOf("dulc", "atol", "hoja")
+                ) puntos -= 10
+            }
+            if (p.variante.equals("Normal", true)) puntos += 3
+            // Nombre con palabras no dichas (Hojas DE TAMAL
+            // cuando solo dijeron "tamales") resta un poco.
+            puntos -= (nombre.size - coincideNombre) * 2
+            if (puntos > mejorPuntos) {
+                mejorPuntos = puntos
+                mejor = p
+            }
+        }
+        return if (mejorPuntos > 0) mejor else null
+    }
+
+    val lineas = mutableListOf<LineaVozPedido>()
+    fun agregarLinea(
+        producto: Producto,
+        cantidad: Double,
+        unidadDicha: String?
+    ) {
+        val unidadDefecto = if (
+            producto.nombre.trim().equals("Sope normal", true)
+        ) Unidad.PIEZA else producto.unidad
+        val unidad = unidadDicha ?: unidadDefecto
+        val idx = lineas.indexOfFirst {
+            it.producto.id == producto.id && it.unidad == unidad
+        }
+        if (idx >= 0) {
+            val ant = lineas[idx]
+            lineas[idx] = ant.copy(
+                cantidad = ant.cantidad + cantidad
+            )
+        } else {
+            lineas.add(LineaVozPedido(producto, cantidad, unidad))
+        }
+    }
+
+    // Inicios de segmento = cantidades no apartadas.
+    val inicios = mutableListOf<Pair<Int, CantidadVoz>>()
+    var iSeg = 0
+    while (iSeg < tokens.size) {
+        if (!apartados[iSeg]) {
+            val cant = cantidadEnVoz(tokens, iSeg)
+            if (cant != null && cant.cantidad > 0) {
+                inicios.add(Pair(iSeg, cant))
+                iSeg += cant.consumidos
+                continue
+            }
+        }
+        iSeg++
+    }
+    inicios.forEachIndexed { orden, (inicio, cant) ->
+        val finSegmento = if (orden + 1 < inicios.size) {
+            inicios[orden + 1].first
+        } else tokens.size
+        var desde = inicio + cant.consumidos
+        // Saltar "de" entre cantidad y producto.
+        while (desde < finSegmento &&
+            tokens[desde] in setOf("de", "del")
+        ) desde++
+        val segmento = (desde until finSegmento)
+            .filter { !apartados[it] }
+            .map { tokens[it] }
+            .dropLastWhile { it == "y" || it == "e" }
+        val producto = buscarProducto(segmento)
+        if (producto != null) {
+            agregarLinea(producto, cant.cantidad, cant.unidad)
+        }
+    }
+    if (lineas.isEmpty()) {
+        // Sin cantidades dichas: solo frase exacta de un
+        // producto, cantidad 1, sin inventar.
+        val resto = tokens.indices
+            .filter { !apartados[it] }
+            .map { tokens[it] }
+        val producto = buscarProducto(resto)
+        if (producto != null) agregarLinea(producto, 1.0, null)
+    }
+
+    return PedidoVoz(
+        cliente, fecha, hora, lineas, dicho.trim(),
+        abonoCentavos
+    )
 }
+
 
 fun interpretarTareaVoz(
     dicho: String,

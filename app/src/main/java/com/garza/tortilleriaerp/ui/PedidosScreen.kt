@@ -1515,6 +1515,20 @@ private fun DialogoPedido(
                                 }
                                 fecha = v.fecha
                                 hora = v.hora
+                                if (v.abonoCentavos > 0) {
+                                    abonoTexto = if (
+                                        v.abonoCentavos % 100L == 0L
+                                    ) {
+                                        (v.abonoCentavos / 100L)
+                                            .toString()
+                                    } else {
+                                        String.format(
+                                            java.util.Locale.US,
+                                            "%.2f",
+                                            v.abonoCentavos / 100.0
+                                        )
+                                    }
+                                }
                                 v.lineas.forEach { lv ->
                                     val uv =
                                         unidadVentaPedido(lv.producto)
@@ -1565,7 +1579,8 @@ private fun DialogoPedido(
                                 dictado = "Escuché: \"" +
                                     v.transcripcion +
                                     "\". Revisa cliente, " +
-                                    "productos, fecha y hora " +
+                                    "productos, fecha, hora y " +
+                                    "abono " +
                                     "antes de guardar."
                                 error = if (v.lineas.isEmpty())
                                     "No reconocí productos en " +

@@ -312,8 +312,9 @@ fun MuseScreen(
     val pedidosCancelados =
         conteoEvento(TipoEventoMuse.PEDIDO_CANCELADO)
     val erroresSync = conteoEvento(TipoEventoMuse.ERROR_SYNC)
-    val dictadosVoz = conteoEvento(TipoEventoMuse.VOZ_PEDIDO) +
-        conteoEvento(TipoEventoMuse.VOZ_TAREA)
+    val dictadosPedido = conteoEvento(TipoEventoMuse.VOZ_PEDIDO)
+    val dictadosTarea = conteoEvento(TipoEventoMuse.VOZ_TAREA)
+    val dictadosVoz = dictadosPedido + dictadosTarea
     val pedidosAtrasados = pedidosVisibles.filter {
         (it.estado == EstadoPedido.PENDIENTE ||
             it.estado == EstadoPedido.LISTO) &&
@@ -613,7 +614,9 @@ fun MuseScreen(
                         fontSize = 16.sp, color = CafeGarza
                     )
                     Text(
-                        "• Dictados por voz: $dictadosVoz",
+                        "• Dictados por voz: $dictadosVoz " +
+                            "($dictadosPedido pedidos, " +
+                            "$dictadosTarea tareas)",
                         fontSize = 16.sp, color = CafeGarza
                     )
                     Text(
