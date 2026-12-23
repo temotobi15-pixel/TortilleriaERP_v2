@@ -439,7 +439,8 @@ data class PedidoVoz(
     val lineas: List<LineaVozPedido>,
     val transcripcion: String,
     val abonoCentavos: Long = 0,
-    val nota: String = ""
+    val nota: String = "",
+    val telefono: String = ""
 )
 
 data class TareaVoz(
@@ -729,6 +730,116 @@ fun interpretarPedidoVoz(
         LocalDate.parse(hoy)
     } catch (e: Exception) {
         LocalDate.now()
+    }
+
+    // ---- Telefono: "numero de telefono 44 33 23 16 37",
+    // "celular 4433231637" o digitos en palabra. Se aparta
+    // ANTES que abono/fecha/hora/productos para que sus
+    // numeros nunca se vuelvan otra cosa del pedido.
+    var telefono = ""
+    val marcadoresTelefono = listOf(
+        listOf("numero", "de", "telefono"),
+        listOf("numero", "telefono"),
+        listOf("telefono"),
+        listOf("celular"),
+        listOf("whatsapp")
+    )
+    val digitosPalabra = mapOf(
+        "cero" to "0", "uno" to "1", "una" to "1",
+        "dos" to "2", "tres" to "3", "cuatro" to "4",
+        "cinco" to "5", "seis" to "6", "siete" to "7",
+        "ocho" to "8", "nueve" to "9"
+    )
+    val paresPalabra = mapOf(
+        "diez" to "10", "once" to "11", "doce" to "12",
+        "trece" to "13", "catorce" to "14",
+        "quince" to "15", "dieciseis" to "16",
+        "diecisiete" to "17", "dieciocho" to "18",
+        "diecinueve" to "19", "veinte" to "20",
+        "veintiuno" to "21", "veintiuna" to "21",
+        "veintidos" to "22", "veintitres" to "23",
+        "veinticuatro" to "24", "veinticinco" to "25",
+        "veintiseis" to "26", "veintisiete" to "27",
+        "veintiocho" to "28", "veintinueve" to "29",
+        "treinta" to "30", "cuarenta" to "40",
+        "cincuenta" to "50", "sesenta" to "60",
+        "setenta" to "70", "ochenta" to "80",
+        "noventa" to "90"
+    )
+    var iTelefono = 0
+    while (iTelefono < tokens.size && telefono.isBlank()) {
+        val marcador = marcadoresTelefono.firstOrNull { seq ->
+            iTelefono + seq.size <= tokens.size &&
+                tokens.subList(iTelefono, iTelefono + seq.size) ==
+                seq
+        }
+        if (marcador == null) {
+            iTelefono++
+            continue
+        }
+        var j = iTelefono + marcador.size
+        while (tokens.getOrNull(j) in
+            setOf("es", "de", "del", "al")
+        ) j++
+        val digitos = StringBuilder()
+        var k = j
+        while (k < tokens.size && digitos.length < 12) {
+            val t = tokens[k]
+            val siguiente = tokens.getOrNull(k + 1)
+            val trasSiguiente = tokens.getOrNull(k + 2)
+            when {
+                t.isNotEmpty() && t.all { it.isDigit() } -> {
+                    digitos.append(
+                        t.take(12 - digitos.length)
+                    )
+                    k++
+                }
+                // "cuarenta y cuatro" = 44, en pares.
+                paresPalabra.containsKey(t) &&
+                    siguiente == "y" &&
+                    trasSiguiente != null &&
+                    digitosPalabra.containsKey(trasSiguiente) &&
+                    trasSiguiente != "cero" &&
+                    (paresPalabra.getValue(t).toInt() % 10 == 0) -> {
+                    digitos.append(
+                        paresPalabra.getValue(t).first()
+                    )
+                    digitos.append(
+                        digitosPalabra.getValue(trasSiguiente)
+                    )
+                    k += 3
+                }
+                paresPalabra.containsKey(t) -> {
+                    digitos.append(paresPalabra.getValue(t))
+                    k++
+                }
+                digitosPalabra.containsKey(t) -> {
+                    digitos.append(digitosPalabra.getValue(t))
+                    k++
+                }
+                else -> break
+            }
+        }
+        if (k > j) {
+            // Aunque venga incompleto se aparta: lo dicho
+            // como telefono no debe inventar productos.
+            apartar(iTelefono, k)
+            val crudo = digitos.toString()
+            telefono = when {
+                crudo.length == 10 -> crudo
+                crudo.length == 12 &&
+                    crudo.startsWith("52") -> crudo.drop(2)
+                crudo.length in 7..9 -> crudo
+                else -> ""
+            }
+            if (telefono.isBlank()) {
+                // Marcador sin numero valido: seguir buscando
+                // otro marcador mas adelante, sin desapartar.
+                iTelefono = k
+                continue
+            }
+        }
+        iTelefono++
     }
 
     // ---- Abono: "deja $100", "abona cien pesos",
@@ -1253,20 +1364,25 @@ fun interpretarPedidoVoz(
             .map { tokens[it] }
             .dropLastWhile { it == "y" || it == "e" }
         var producto = buscarProducto(segmento)
-        if (producto == null) {
-            // Orden al reves: "masa de dulce kilo y medio".
-            val antes = (maxOf(0, inicio - 4) until inicio)
-                .filter { !apartados[it] }
-                .map { tokens[it] }
-                .dropWhile { it == "y" || it == "e" }
+        // Orden al reves: "masa de dulce kilo y medio".
+        // Solo ese tramo anterior puede aportar el color;
+        // nunca se mira el segmento de otro producto, asi
+        // una masa amarilla no hereda un "rosa" anterior.
+        val antes = (maxOf(0, inicio - 4) until inicio)
+            .filter { !apartados[it] }
+            .map { tokens[it] }
+            .dropWhile { it == "y" || it == "e" }
+        val productoAlReves = producto == null
+        if (productoAlReves) {
             producto = buscarProducto(antes)
         }
         if (producto != null) {
             agregarLinea(producto, cant.cantidad, cant.unidad)
             // Color de la masa de dulce -> nota del pedido.
-            val color = (segmento + tokens.subList(
-                maxOf(0, inicio - 4), inicio
-            )).firstNotNullOfOrNull { tok ->
+            // Solo el color dicho en ESTE segmento.
+            val tokensColor = if (productoAlReves) antes
+            else segmento
+            val color = tokensColor.firstNotNullOfOrNull { tok ->
                 when (tok) {
                     "rosa", "rosada", "rosado" -> "rosa"
                     "verde" -> "verde"
@@ -1314,7 +1430,8 @@ fun interpretarPedidoVoz(
     return PedidoVoz(
         cliente, fecha, hora, lineas, dicho.trim(),
         abonoCentavos,
-        nota = notasColor.distinct().joinToString("; ")
+        nota = notasColor.distinct().joinToString("; "),
+        telefono = telefono
     )
 }
 

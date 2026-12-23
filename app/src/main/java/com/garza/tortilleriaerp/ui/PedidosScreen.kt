@@ -1371,6 +1371,10 @@ private fun DialogoPedido(
     val manana = LocalDate.parse(hoy).plusDays(1).toString()
     val alcance = rememberCoroutineScope()
     var dictado by remember { mutableStateOf<String?>(null) }
+    // Volver a dictar REEMPLAZA el dictado anterior
+    // completo (productos, nota, cliente, telefono,
+    // fecha, hora y abono): nunca se suma encima.
+    var yaDictoPedido by remember { mutableStateOf(false) }
     var sugerenciaDescartada by remember {
         mutableStateOf<String?>(null)
     }
@@ -1509,13 +1513,47 @@ private fun DialogoPedido(
                                 val v = interpretarPedidoVoz(
                                     dicho, productos, hoy
                                 )
+                                val reemplazaAnterior =
+                                    yaDictoPedido
+                                if (reemplazaAnterior) {
+                                    // Dictado nuevo = pedido
+                                    // nuevo: se borra TODO lo
+                                    // que dejo el anterior,
+                                    // tambien si este no trae
+                                    // cliente/telefono/nota/
+                                    // abono. Nada se suma.
+                                    cliente = ""
+                                    telefono = ""
+                                    nota = ""
+                                    abonoTexto = ""
+                                    abonoForma =
+                                        FormaPago.EFECTIVO
+                                    borrador.clear()
+                                    buscar = ""
+                                    cantidadTexto = ""
+                                    seleccionado = null
+                                    sugerenciaDescartada = null
+                                    error = null
+                                }
+                                yaDictoPedido = true
                                 if (v.cliente.isNotBlank()) {
                                     cliente = v.cliente
                                     sugerenciasOcultas = true
+                                } else if (reemplazaAnterior) {
+                                    sugerenciasOcultas = false
+                                }
+                                if (v.telefono.isNotBlank()) {
+                                    telefono = v.telefono
                                 }
                                 fecha = v.fecha
                                 hora = v.hora
-                                if (v.nota.isNotBlank() &&
+                                if (reemplazaAnterior) {
+                                    // Solo la nota de ESTE
+                                    // dictado (ej. masa
+                                    // amarilla, nunca la rosa
+                                    // del dictado anterior).
+                                    nota = v.nota
+                                } else if (v.nota.isNotBlank() &&
                                     !nota.contains(v.nota)
                                 ) {
                                     nota = if (nota.isBlank()) {
@@ -1582,14 +1620,13 @@ private fun DialogoPedido(
                                         )
                                     }
                                 }
-                                if (v.lineas.isNotEmpty()) {
-                                    mostrarBuscador = false
-                                }
+                                mostrarBuscador =
+                                    v.lineas.isEmpty()
                                 dictado = "Escuché: \"" +
                                     v.transcripcion +
                                     "\". Revisa cliente, " +
-                                    "productos, fecha, hora y " +
-                                    "abono " +
+                                    "telefono, productos, " +
+                                    "fecha, hora y abono " +
                                     "antes de guardar."
                                 error = if (v.lineas.isEmpty())
                                     "Escuché: \"" +
