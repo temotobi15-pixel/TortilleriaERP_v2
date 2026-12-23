@@ -482,7 +482,7 @@ suspend fun eliminarTicketGuardado(
             val pedido = db.pedidoDao()
                 .porUuid(ticket.pedidoUuid)
             if (pedido != null) {
-                val otrosVivos = db.ticketDao()
+                val otrosVivos: List<Ticket> = db.ticketDao()
                     .todosPorPedidoUuid(ticket.pedidoUuid)
                     .filter {
                         it.id != ticket.id &&
@@ -802,7 +802,7 @@ suspend fun guardarPedidoConTicket(
         // duplicado ya eliminado pero queda otro vivo del
         // mismo pedido, se usa el vivo; nunca se crea un
         // tercero anidado.
-        val ligados = db.ticketDao()
+        val ligados: List<Ticket> = db.ticketDao()
             .todosPorPedidoUuid(pedidoUuid)
         val ticketPrevio = ligados.firstOrNull {
             it.uuid == existente?.ticketUuid &&
@@ -1061,7 +1061,7 @@ suspend fun asegurarTicketsPedidosActivos(db: AppDatabase): Int {
                 val pedidoUuid = pedido.uuid.ifBlank {
                     UUID.randomUUID().toString()
                 }
-                val ligados = db.ticketDao()
+                val ligados: List<Ticket> = db.ticketDao()
                     .todosPorPedidoUuid(pedidoUuid)
                 var ticket = ligados.firstOrNull {
                     it.uuid == pedido.ticketUuid &&
@@ -1288,8 +1288,8 @@ suspend fun cambiarEstadoPedido(
 ): Boolean {
     val ahora = System.currentTimeMillis()
     val hecho = db.withTransaction {
-        val ligados = if (pedido.uuid.isBlank()) {
-            emptyList()
+        val ligados: List<Ticket> = if (pedido.uuid.isBlank()) {
+            emptyList<Ticket>()
         } else {
             db.ticketDao().todosPorPedidoUuid(pedido.uuid)
         }

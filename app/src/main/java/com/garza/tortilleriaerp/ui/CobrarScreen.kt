@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -491,7 +492,7 @@ private fun DetalleCobro(
         ) {
             Row(
                 modifier = Modifier.padding(
-                    horizontal = 16.dp, vertical = 8.dp
+                    horizontal = 16.dp, vertical = 12.dp
                 ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -500,13 +501,15 @@ private fun DetalleCobro(
                     if (borrador.montoAbonadoCentavos > 0)
                         "Saldo a cobrar" else "Total a cobrar",
                     color = CafeClaro,
-                    fontSize = 16.sp
+                    fontSize = 16.sp,
+                    lineHeight = 21.sp
                 )
                 Text(
                     pesos(total) +
                         if (borrador.tienePorPesar)
                             " + por pesar" else "",
                     fontSize = 36.sp,
+                    lineHeight = 44.sp,
                     fontWeight = FontWeight.Bold,
                     color = VerdeOscuro
                 )
@@ -781,7 +784,8 @@ private fun ControlesCobro(
                             isError = montoFila == null ||
                                 montoFila <= 0,
                             textStyle = TextStyle(
-                                fontSize = 18.sp
+                                fontSize = 18.sp,
+                                lineHeight = 24.sp
                             ),
                             shape = FormaGarza,
                             keyboardOptions = KeyboardOptions(
@@ -790,7 +794,7 @@ private fun ControlesCobro(
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(alturaCampo)
+                                .heightIn(min = alturaCampo)
                         )
                         if (filasDividido.size > 2) {
                             TextButton(
@@ -882,7 +886,8 @@ private fun ControlesCobro(
                                             cambioFila == null ||
                                             cambioFila < 0),
                                 textStyle = TextStyle(
-                                    fontSize = 18.sp
+                                    fontSize = 18.sp,
+                                    lineHeight = 24.sp
                                 ),
                                 shape = FormaGarza,
                                 keyboardOptions =
@@ -892,7 +897,7 @@ private fun ControlesCobro(
                                     ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(alturaCampo)
+                                    .heightIn(min = alturaCampo)
                             )
                             Text(
                                 when {
@@ -983,14 +988,17 @@ private fun ControlesCobro(
                 onValueChange = onRecibido,
                 label = { Text("Efectivo recibido ($)") },
                 singleLine = true,
-                textStyle = TextStyle(fontSize = 20.sp),
+                textStyle = TextStyle(
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp
+                ),
                 shape = FormaGarza,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Decimal
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(AlturaCampoGarza)
+                    .heightIn(min = AlturaCampoGarza)
             )
             Spacer(Modifier.height(8.dp))
             // Billetes que se suman: toca los que te dan.
@@ -1066,23 +1074,27 @@ private fun ControlesCobro(
                 recibido == null -> Text(
                     "Cambio: —",
                     fontSize = 22.sp,
+                    lineHeight = 28.sp,
                     color = CafeClaro
                 )
                 cambio!! < 0 -> Text(
                     "Faltan ${pesos(-cambio)}",
                     fontSize = 28.sp,
+                    lineHeight = 34.sp,
                     fontWeight = FontWeight.Bold,
                     color = RojoError
                 )
                 cambio == 0L -> Text(
                     "Exacto, sin cambio",
                     fontSize = 28.sp,
+                    lineHeight = 34.sp,
                     fontWeight = FontWeight.Bold,
                     color = VerdeOscuro
                 )
                 else -> Text(
                     "Cambio: ${pesos(cambio)}",
                     fontSize = 32.sp,
+                    lineHeight = 40.sp,
                     fontWeight = FontWeight.Bold,
                     color = VerdeOscuro
                 )

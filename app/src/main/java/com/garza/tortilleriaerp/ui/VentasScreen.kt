@@ -131,6 +131,7 @@ val FRECUENTES_PRECARGA = listOf(
     "1/4kg Queso Oaxaca", "Tortillas de Harina", "Sope normal",
     "Plato de Pozole", "1 Peso", "1L Atole Blanco", "Totopos"
 )
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VentasScreen(
     db: AppDatabase,
@@ -1118,6 +1119,15 @@ fun VentasScreen(
     var ticketAEliminar by remember {
         mutableStateOf<com.garza.tortilleriaerp.data.Ticket?>(null)
     }
+    var eliminarEsDuplicado by remember {
+        mutableStateOf(false)
+    }
+    // 0 = tickets sin cobrar (venta guardada),
+    // 1 = tickets de pedidos. Separados (24): mezclados
+    // la lista se volvia confusa en el mostrador.
+    var pestanaGuardados by remember {
+        mutableStateOf(0)
+    }
     if (mostrarGuardados) {
         LaunchedEffect(Unit) { sincronizarCatalogo(db) }
         val guardados by db.ticketDao().porCobrar()
@@ -1125,15 +1135,65 @@ fun VentasScreen(
         val idsPorPesar by db.ticketDetalleDao()
             .ticketIdsConPorPesar()
             .collectAsState(initial = emptyList())
+        val sinCobrar = guardados.filter {
+            it.pedidoUuid.isBlank()
+        }
+        val dePedidos = guardados.filter {
+            it.pedidoUuid.isNotBlank()
+        }
+        val visibles = if (pestanaGuardados == 1) {
+            dePedidos
+        } else {
+            sinCobrar
+        }
         AlertDialog(
             onDismissRequest = { mostrarGuardados = false },
-            title = { Text("Tickets guardados sin cobrar") },
+            title = { Text("Tickets guardados") },
             text = {
-                if (guardados.isEmpty()) {
-                    Text("No hay tickets pendientes de cobro.")
-                } else {
-                    LazyColumn {
-                        items(guardados, key = { it.id }) { ticket ->
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement =
+                            Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            modifier = Modifier.weight(1f),
+                            selected = pestanaGuardados == 0,
+                            onClick = { pestanaGuardados = 0 },
+                            label = {
+                                Text(
+                                    "Sin cobrar (" +
+                                        sinCobrar.size + ")"
+                                )
+                            }
+                        )
+                        FilterChip(
+                            modifier = Modifier.weight(1f),
+                            selected = pestanaGuardados == 1,
+                            onClick = { pestanaGuardados = 1 },
+                            label = {
+                                Text(
+                                    "📦 De pedidos (" +
+                                        dePedidos.size + ")"
+                                )
+                            }
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    if (visibles.isEmpty()) {
+                        Text(
+                            if (pestanaGuardados == 1)
+                                "No hay tickets de pedidos " +
+                                    "pendientes de cobro."
+                            else
+                                "No hay tickets sin cobrar."
+                        )
+                    } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .heightIn(max = 460.dp)
+                    ) {
+                        items(visibles, key = { it.id }) { ticket ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1185,8 +1245,21 @@ fun VentasScreen(
                                         Text("Compartir")
                                     }
                                 }
-                                if (ticket.montoAbonadoCentavos == 0L) {
+                                // Basurita tambien con abono
+                                // si es Admin (23): antes los
+                                // de pedido con abono quedaban
+                                // anidados sin poder quitarse.
+                                if (ticket.montoAbonadoCentavos == 0L ||
+                                    usuario.rol == Rol.ADMIN
+                                ) {
                                     IconButton(onClick = {
+                                        eliminarEsDuplicado =
+                                            ticket.pedidoUuid
+                                                .isNotBlank() &&
+                                                guardados.count {
+                                                    it.pedidoUuid ==
+                                                        ticket.pedidoUuid
+                                                } > 1
                                         ticketAEliminar = ticket
                                     }) {
                                         Icon(
@@ -1220,6 +1293,7 @@ fun VentasScreen(
                             HorizontalDivider()
                         }
                     }
+                    }
                 }
             },
             confirmButton = {
@@ -1241,20 +1315,41 @@ fun VentasScreen(
                 Text(
                     "¿Eliminar el ticket #${aEliminar.id} de " +
                         "${aEliminar.cliente} por " +
-                        pesos(aEliminar.totalCentavos) +
-                        "? Desaparecerá en todas las tablets."
+                        pesos(aEliminar.totalCentavos) + "?" +
+                        (if (aEliminar.montoAbonadoCentavos > 0) {
+                            " Tiene abono de " + pesos(
+                                aEliminar.montoAbonadoCentavos
+                            ) + ": ese dinero no se borra " +
+                                "del corte; devuélvelo o " +
+                                "regístralo aparte si aplica."
+                        } else "") +
+                        when {
+                            eliminarEsDuplicado ->
+                                " Queda otro ticket de este " +
+                                    "pedido: el pedido no " +
+                                    "se cancela."
+                            aEliminar.pedidoUuid.isNotBlank() ->
+                                " También se cancela el " +
+                                    "pedido ligado."
+                            else -> ""
+                        } +
+                        " Desaparecerá en todas las tablets."
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     ticketAEliminar = null
                     alcance.launch {
-                        if (eliminarTicketGuardado(db, aEliminar.id)) {
+                        if (eliminarTicketGuardado(
+                                db, aEliminar.id,
+                                esAdmin = usuario.rol == Rol.ADMIN
+                            )
+                        ) {
                             mensaje = "Ticket #${aEliminar.id} eliminado"
                             sincronizarCatalogo(db)
                         } else {
-                            mensaje = "Ese ticket ya tiene abonos; " +
-                                "no se puede eliminar"
+                            mensaje = "No se pudo eliminar: " +
+                                "con abono solo puede el Admin"
                         }
                     }
                 }) { Text("Sí, eliminar", color = RojoError) }

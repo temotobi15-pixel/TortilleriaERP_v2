@@ -526,7 +526,11 @@ fun AdministracionScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = VerdeOscuro
                             )
-                            if (ticket.montoAbonadoCentavos == 0L) {
+                            // Con abono tambien, si es
+                            // Admin (23), igual que Ventas.
+                            if (ticket.montoAbonadoCentavos == 0L ||
+                                usuario.rol == Rol.ADMIN
+                            ) {
                                 IconButton(onClick = {
                                     ticketAEliminar = ticket
                                 }) {
@@ -784,8 +788,29 @@ fun AdministracionScreen(
                 Text(
                     "¿Eliminar el ticket #${aEliminar.id} de " +
                         "${aEliminar.cliente} por " +
-                        pesos(aEliminar.totalCentavos) +
-                        "? Desaparecerá en todas las tablets."
+                        pesos(aEliminar.totalCentavos) + "?" +
+                        (if (aEliminar.montoAbonadoCentavos > 0) {
+                            " Tiene abono de " + pesos(
+                                aEliminar.montoAbonadoCentavos
+                            ) + ": ese dinero no se borra " +
+                                "del corte; devuélvelo o " +
+                                "regístralo aparte si aplica."
+                        } else "") +
+                        when {
+                            aEliminar.pedidoUuid.isNotBlank() &&
+                                porCobrar.count {
+                                    it.pedidoUuid ==
+                                        aEliminar.pedidoUuid
+                                } > 1 ->
+                                " Queda otro ticket de este " +
+                                    "pedido: el pedido no " +
+                                    "se cancela."
+                            aEliminar.pedidoUuid.isNotBlank() ->
+                                " También se cancela el " +
+                                    "pedido ligado."
+                            else -> ""
+                        } +
+                        " Desaparecerá en todas las tablets."
                 )
             },
             confirmButton = {
@@ -793,7 +818,10 @@ fun AdministracionScreen(
                     ticketAEliminar = null
                     alcance.launch {
                         com.garza.tortilleriaerp.data
-                            .eliminarTicketGuardado(db, aEliminar.id)
+                            .eliminarTicketGuardado(
+                                db, aEliminar.id,
+                                esAdmin = usuario.rol == Rol.ADMIN
+                            )
                         com.garza.tortilleriaerp.data
                             .sincronizarCatalogo(db)
                         recargar()

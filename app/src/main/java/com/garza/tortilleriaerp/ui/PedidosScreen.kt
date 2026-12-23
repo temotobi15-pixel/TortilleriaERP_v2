@@ -164,15 +164,27 @@ fun PedidosScreen(
     // pagado por adelantado): tambien los ya cobrados.
     val ticketsPedidos by db.ticketDao().dePedidos()
         .collectAsState(initial = emptyList())
-    val ticketPorPedidoUuid = ticketsPedidos
-        .filter { it.pedidoUuid.isNotBlank() }
-        .associateBy { it.pedidoUuid }
     val ticketPorUuid = ticketsPedidos
         .filter { it.uuid.isNotBlank() }
         .associateBy { it.uuid }
-    fun ticketDe(pedido: Pedido): Ticket? =
-        ticketPorPedidoUuid[pedido.uuid]
-            ?: ticketPorUuid[pedido.ticketUuid]
+    // Canonico si hay duplicados del mismo pedido (23):
+    // cobrado, luego por cobrar, eliminado al final; un
+    // eliminado no tapa al ticket bueno.
+    fun ticketDe(pedido: Pedido): Ticket? {
+        val ligados = ticketsPedidos.filter {
+            it.pedidoUuid.isNotBlank() &&
+                it.pedidoUuid == pedido.uuid
+        }
+        return ligados.firstOrNull {
+            it.uuid == pedido.ticketUuid &&
+                it.estado != EstadoTicket.ELIMINADO
+        } ?: ligados.firstOrNull {
+            it.estado == EstadoTicket.COBRADO
+        } ?: ligados.firstOrNull {
+            it.estado == EstadoTicket.POR_COBRAR
+        } ?: ticketPorUuid[pedido.ticketUuid]
+            ?: ligados.firstOrNull()
+    }
     val usuarios by db.usuarioDao().todos()
         .collectAsState(initial = emptyList())
     val yoFresco = usuarios.firstOrNull { it.id == usuario.id }

@@ -236,11 +236,31 @@ interface TicketDao {
     @Query("SELECT * FROM Ticket WHERE pedidoUuid != ''")
     fun dePedidos(): Flow<List<Ticket>>
 
+    // Canonico de un pedido: cobrado, luego por cobrar y
+    // al final eliminado. Sin este orden, un duplicado
+    // eliminado podia tapar al ticket bueno y la
+    // reconciliacion creaba otro (tickets anidados).
     @Query(
         "SELECT * FROM Ticket WHERE pedidoUuid = :pedidoUuid " +
-            "AND pedidoUuid != '' LIMIT 1"
+            "AND pedidoUuid != '' ORDER BY " +
+            "CASE estado WHEN 'COBRADO' THEN 0 " +
+            "WHEN 'POR_COBRAR' THEN 1 " +
+            "WHEN 'ELIMINADO' THEN 2 ELSE 3 END, " +
+            "actualizadoEn DESC, id DESC LIMIT 1"
     )
     suspend fun porPedidoUuid(pedidoUuid: String): Ticket?
+
+    @Query(
+        "SELECT * FROM Ticket WHERE pedidoUuid = :pedidoUuid " +
+            "AND pedidoUuid != '' ORDER BY " +
+            "CASE estado WHEN 'COBRADO' THEN 0 " +
+            "WHEN 'POR_COBRAR' THEN 1 " +
+            "WHEN 'ELIMINADO' THEN 2 ELSE 3 END, " +
+            "actualizadoEn DESC, id DESC"
+    )
+    suspend fun todosPorPedidoUuid(
+        pedidoUuid: String
+    ): List<Ticket>
 
     // Recibos con movimiento en un rango (hoy): cobrados hoy o con
     // un pago/abono recibido hoy aunque sigan POR_COBRAR.

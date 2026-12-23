@@ -9,10 +9,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.Color
 
 /*
@@ -271,6 +274,17 @@ fun TemaGarza(contenido: @Composable () -> Unit) {
     // Formas homogeneas (compilacion 10): tarjetas, campos,
     // chips y dialogos comparten radios en toda la app y en
     // todos los temas, incluido alto contraste.
+    // Una tablet puede traer la fuente del sistema muy grande
+    // (escala 1.3 o mas): con alturas de mostrador fijas eso
+    // cortaba la parte baja de los numeros en Cobrar. Se
+    // respeta la escala hasta 1.15 y de ahi no crece mas;
+    // los campos ademas usan altura minima, no fija.
+    val densidad = LocalDensity.current
+    val densidadGarza = Density(
+        density = densidad.density,
+        fontScale = densidad.fontScale.coerceIn(0.85f, 1.15f)
+    )
+    CompositionLocalProvider(LocalDensity provides densidadGarza) {
     MaterialTheme(
         colorScheme = esquema,
         shapes = Shapes(
@@ -287,5 +301,6 @@ fun TemaGarza(contenido: @Composable () -> Unit) {
             contentColor = tema.encabezado,
             content = contenido
         )
+    }
     }
 }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -604,13 +605,15 @@ private fun NuevaTarea(
                 val t = interpretarTareaVoz(
                     dicho, empleados, plantillas, hoy
                 )
-                if (t.titulo.isNotBlank()) titulo = t.titulo
-                if (t.empleados.isNotEmpty()) {
-                    seleccionados =
-                        t.empleados.map { it.usuario }.toSet()
-                }
+                // Redictar reemplaza completo: nada del
+                // dictado anterior se suma ni se hereda.
+                titulo = t.titulo
+                seleccionados =
+                    t.empleados.map { it.usuario }.toSet()
                 momento = t.momento
                 fecha = t.fecha
+                if (t.hora.isNotBlank()) hora = t.hora
+                hasta = ""
                 dictado = "Escuché: \"" + t.transcripcion +
                     "\". Revisa y toca Crear y asignar."
                 error = if (t.titulo.isBlank())
@@ -659,7 +662,7 @@ private fun NuevaTarea(
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(AlturaCampoGarza)
+                .heightIn(min = AlturaCampoGarza)
         )
         OutlinedTextField(
             value = detalle,
@@ -668,7 +671,7 @@ private fun NuevaTarea(
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(AlturaCampoGarza)
+                .heightIn(min = AlturaCampoGarza)
         )
         Text(
             "2. ¿Quién lo hace? Toca su nombre:",
@@ -743,12 +746,25 @@ private fun NuevaTarea(
                 },
                 modifier = Modifier.height(56.dp)
             )
-            if (!esJefa) FilterChip(
-                selected = momento == MomentoTarea.HORA,
-                onClick = { momento = MomentoTarea.HORA },
-                label = { Text("A una hora", fontSize = 17.sp) },
-                modifier = Modifier.height(56.dp)
-            )
+            // Jefa: el box de hora solo aparece cuando
+            // dicta una hora, ya seleccionado y con la
+            // hora a la vista; sin dictarla sigue simple
+            // (todo el dia / al final del turno).
+            if (!esJefa || momento == MomentoTarea.HORA) {
+                FilterChip(
+                    selected = momento == MomentoTarea.HORA,
+                    onClick = { momento = MomentoTarea.HORA },
+                    label = {
+                        Text(
+                            if (esJefa) {
+                                "A una hora: " + horaAmPm(hora)
+                            } else "A una hora",
+                            fontSize = 17.sp
+                        )
+                    },
+                    modifier = Modifier.height(56.dp)
+                )
+            }
         }
         if (momento == MomentoTarea.HORA) {
         // Horas grandes de un toque (AM/PM); el campo de
@@ -758,10 +774,13 @@ private fun NuevaTarea(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf(
+            // La hora dictada siempre tiene su box
+            // seleccionado, aunque traiga minutos.
+            (listOf(
                 "07:00", "08:00", "09:00", "10:00", "11:00",
                 "12:00", "13:00", "14:00", "15:00", "16:00"
-            ).forEach { horaChip ->
+            ) + hora).distinct().sorted()
+                .forEach { horaChip ->
                 FilterChip(
                     selected = hora == horaChip,
                     onClick = { hora = horaChip },
@@ -783,19 +802,21 @@ private fun NuevaTarea(
                 singleLine = true,
                 modifier = Modifier
                     .weight(1f)
-                    .height(AlturaCampoGarza)
+                    .heightIn(min = AlturaCampoGarza)
             )
-            OutlinedTextField(
+            // Repetir cada hora es solo de Admin; a la
+            // Jefa no se le complica la pantalla.
+            if (!esJefa) OutlinedTextField(
                 value = hasta,
                 onValueChange = { hasta = it },
                 label = { Text("Repetir cada hora hasta") },
                 singleLine = true,
                 modifier = Modifier
                     .weight(1f)
-                    .height(AlturaCampoGarza)
+                    .heightIn(min = AlturaCampoGarza)
             )
         }
-        Text(
+        if (!esJefa) Text(
             "Ejemplo recurrente: hora 09:00 y hasta 16:00 crea " +
                 "una tarea cada hora. Vacío = una sola.",
             fontSize = 14.sp,
@@ -1033,7 +1054,7 @@ private fun EncuestaPropia(
             },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
-                .height(AlturaCampoGarza)
+                .heightIn(min = AlturaCampoGarza)
         )
         if (extra.isNotBlank()) {
             PreguntaAptitud(

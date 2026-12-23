@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -119,7 +120,7 @@ fun BotonGrande(
     Button(
         onClick = onClick,
         enabled = habilitado,
-        modifier = modifier.height(AlturaBotonGarza),
+        modifier = modifier.heightIn(min = AlturaBotonGarza),
         shape = FormaGarza,
         colors = ButtonDefaults.buttonColors(
             containerColor = color,
@@ -131,7 +132,12 @@ fun BotonGrande(
             disabledContentColor = CafeClaro
         )
     ) {
-        Text(texto, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text(
+            texto,
+            fontSize = 17.sp,
+            lineHeight = 22.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 
@@ -149,7 +155,13 @@ fun TarjetaResumen(
         Column(modifier = Modifier.padding(12.dp)) {
             Text(titulo, fontSize = 13.sp, color = CafeClaro)
             Spacer(Modifier.height(2.dp))
-            Text(valor, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = CafeGarza)
+            Text(
+                valor,
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+                fontWeight = FontWeight.Bold,
+                color = CafeGarza
+            )
         }
     }
 }
@@ -173,6 +185,7 @@ fun FilaMonto(
         Text(
             etiqueta,
             fontSize = 16.sp,
+            lineHeight = 21.sp,
             fontWeight = if (negrita) FontWeight.Bold else FontWeight.Normal,
             color = color,
             modifier = Modifier.weight(1f)
@@ -181,6 +194,7 @@ fun FilaMonto(
         Text(
             monto,
             fontSize = 16.sp,
+            lineHeight = 21.sp,
             fontWeight = if (negrita) FontWeight.Bold else FontWeight.Normal,
             color = color,
             maxLines = 1,
@@ -202,9 +216,14 @@ fun BotonSecundarioGarza(
     OutlinedButton(
         onClick = onClick,
         enabled = habilitado,
-        modifier = modifier.height(AlturaBotonGarza),
+        modifier = modifier.heightIn(min = AlturaBotonGarza),
         shape = FormaGarza
     ) {
-        Text(texto, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Text(
+            texto,
+            fontSize = 16.sp,
+            lineHeight = 21.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
