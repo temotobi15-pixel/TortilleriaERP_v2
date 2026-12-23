@@ -36,7 +36,7 @@ import java.text.Normalizer
 import java.time.LocalDate
 
 /*
- * Dictado por voz (compilacion 17): escucha CONTINUA con el
+ * Dictado por voz (compilacion 20): escucha CONTINUA con el
  * reconocimiento del propio Android (sin llave ni costo).
  * Las pausas NO cancelan ni cortan la idea: cada segmento
  * se guarda ANTES de reiniciar la escucha, el texto parcial
@@ -89,6 +89,24 @@ private fun unirVoz(base: String, nuevo: String): String {
     if (ca.size >= cb.size) {
         for (i in 0..ca.size - cb.size) {
             if (ca.subList(i, i + cb.size) == cb) return a
+        }
+    }
+    // El reconocedor a veces reemite la COLA ya dictada,
+    // mas completa: "...a las 11 a.m con numero 44" y luego
+    // "para el dia 24...con numero 443383 3074" otra vez.
+    // Si el nuevo empieza con una frase larga que ya esta
+    // al final de lo acumulado, esa cola se REEMPLAZA por
+    // la version nueva; no se pega dos o tres veces.
+    for (i in 0 until ca.size) {
+        var comun = 0
+        while (i + comun < ca.size && comun < cb.size &&
+            ca[i + comun] == cb[comun]
+        ) comun++
+        if (comun >= 8 &&
+            ca.size - (i + comun) <= 4 &&
+            cb.size - comun <= 6
+        ) {
+            return (pa.take(i) + pb).joinToString(" ")
         }
     }
     // Traslape final/inicio mas largo.
@@ -740,10 +758,15 @@ fun interpretarPedidoVoz(
     val marcadoresTelefono = listOf(
         listOf("numero", "de", "telefono"),
         listOf("numero", "telefono"),
+        listOf("con", "numero"),
         listOf("telefono"),
         listOf("celular"),
-        listOf("whatsapp")
+        listOf("whatsapp"),
+        listOf("numero")
     )
+    // Todas las repeticiones se apartan; el valor es el
+    // primer numero completo de 10 digitos que aparezca.
+    val candidatosTelefono = mutableListOf<String>()
     val digitosPalabra = mapOf(
         "cero" to "0", "uno" to "1", "una" to "1",
         "dos" to "2", "tres" to "3", "cuatro" to "4",
@@ -767,7 +790,7 @@ fun interpretarPedidoVoz(
         "noventa" to "90"
     )
     var iTelefono = 0
-    while (iTelefono < tokens.size && telefono.isBlank()) {
+    while (iTelefono < tokens.size) {
         val marcador = marcadoresTelefono.firstOrNull { seq ->
             iTelefono + seq.size <= tokens.size &&
                 tokens.subList(iTelefono, iTelefono + seq.size) ==
@@ -844,7 +867,7 @@ fun interpretarPedidoVoz(
                     crudo.drop(2).take(10)
                 else -> crudo
             }
-            telefono = when {
+            val candidato = when {
                 sinRepetir.length == 10 -> sinRepetir
                 sinRepetir.length == 12 &&
                     sinRepetir.startsWith("52") ->
@@ -852,15 +875,20 @@ fun interpretarPedidoVoz(
                 sinRepetir.length in 7..9 -> sinRepetir
                 else -> ""
             }
-            if (telefono.isBlank()) {
-                // Marcador sin numero valido: seguir buscando
-                // otro marcador mas adelante, sin desapartar.
-                iTelefono = k
-                continue
+            if (candidato.isNotBlank()) {
+                candidatosTelefono.add(candidato)
             }
+            // Seguir despues de esta cola: si el reconocedor
+            // la repite, tambien queda apartada.
+            iTelefono = k
+            continue
         }
         iTelefono++
     }
+
+    telefono = candidatosTelefono.firstOrNull {
+        it.length == 10
+    } ?: candidatosTelefono.firstOrNull().orEmpty()
 
     // ---- Abono: "deja $100", "abona cien pesos",
     // "100 de abono", "anticipo de 200".
@@ -873,15 +901,21 @@ fun interpretarPedidoVoz(
         "paga", "pagaron", "pagado"
     )
     var iAbono = 0
-    while (iAbono < tokens.size && abonoCentavos == 0L) {
+    while (iAbono < tokens.size) {
         if (tokens[iAbono] in marcadoresAbono) {
             var j = iAbono + 1
             if (tokens.getOrNull(j) == "de") j++
             if (tokens.getOrNull(j) == "$") j++
             val monto = numeroEnVoz(tokens, j)
             if (monto != null) {
-                abonoCentavos =
-                    kotlin.math.round(monto.first * 100).toLong()
+                // Repeticiones se apartan igual; el valor es
+                // el primero y nunca un monto absurdo.
+                if (abonoCentavos == 0L &&
+                    monto.first in 0.0..50000.0
+                ) {
+                    abonoCentavos = kotlin.math
+                        .round(monto.first * 100).toLong()
+                }
                 var fin = j + monto.second
                 if (tokens.getOrNull(fin) == "pesos" ||
                     tokens.getOrNull(fin) == "peso"
@@ -920,12 +954,16 @@ fun interpretarPedidoVoz(
     var fecha = hoy
     var fechaDicha = false
     fun fijarFecha(f: LocalDate, desde: Int, fin: Int) {
-        fecha = f.toString()
-        fechaDicha = true
+        // La cola repetida se aparta TODAS las veces; el
+        // valor se queda con la primera fecha dicha.
+        if (!fechaDicha) {
+            fecha = f.toString()
+            fechaDicha = true
+        }
         apartar(desde, fin)
     }
     var iFecha = 0
-    while (iFecha < tokens.size && !fechaDicha) {
+    while (iFecha < tokens.size) {
         val t = tokens[iFecha]
         when {
             apartados[iFecha] -> iFecha++
@@ -939,20 +977,32 @@ fun interpretarPedidoVoz(
                 val diaNum3 =
                     numeroEnVoz(tokens, iFecha + 1)!!
                 try {
+                    var finDia = iFecha + 1 + diaNum3.second
+                    // "el dia 24 de diciembre": el mes dicho
+                    // manda y tambien queda apartado.
+                    val mesDia = if (
+                        tokens.getOrNull(finDia) == "de"
+                    ) {
+                        mesesVoz[tokens.getOrNull(finDia + 1)]
+                    } else null
+                    if (mesDia != null) finDia += 2
                     var f = LocalDate.of(
-                        hoyFecha.year, hoyFecha.monthValue,
+                        hoyFecha.year,
+                        mesDia ?: hoyFecha.monthValue,
                         diaNum3.first.toInt()
                     )
-                    if (f < hoyFecha) f = f.plusMonths(1)
-                    val desde = if (iFecha > 0 &&
-                        tokens[iFecha - 1] in
+                    if (f < hoyFecha) {
+                        f = if (mesDia != null) {
+                            f.plusYears(1)
+                        } else f.plusMonths(1)
+                    }
+                    var desde = iFecha
+                    while (desde > 0 &&
+                        tokens[desde - 1] in
                         setOf("el", "para") &&
-                        !apartados[iFecha - 1]
-                    ) iFecha - 1 else iFecha
-                    fijarFecha(
-                        f, desde,
-                        iFecha + 1 + diaNum3.second
-                    )
+                        !apartados[desde - 1]
+                    ) desde--
+                    fijarFecha(f, desde, finDia)
                 } catch (e: Exception) {
                     iFecha++
                 }
@@ -1096,7 +1146,9 @@ fun interpretarPedidoVoz(
     // ---- Hora: "a las 10 a.m", "a las cuatro y media de
     // la tarde", "4 pm", "mediodia".
     var hora = "12:00"
+    var horaDicha = false
     fun fijarHora(h0: Int, min: Int, sufijo: String) {
+        if (horaDicha) return
         var h = h0
         if ((sufijo.startsWith("pm") || sufijo.startsWith("p.m") || sufijo == "tarde" ||
                 sufijo == "noche") && h in 1..11
@@ -1109,24 +1161,25 @@ fun interpretarPedidoVoz(
         }
     }
     var iHora = 0
-    var horaDicha = false
-    while (iHora < tokens.size && !horaDicha) {
+    while (iHora < tokens.size) {
         val t = tokens[iHora]
         if (apartados[iHora]) {
             iHora++
             continue
         }
         if (t == "mediodia") {
-            hora = "12:00"
+            if (!horaDicha) hora = "12:00"
             apartar(iHora, iHora + 1)
             horaDicha = true
-            break
+            iHora++
+            continue
         }
         if (t == "medianoche") {
-            hora = "00:00"
+            if (!horaDicha) hora = "00:00"
             apartar(iHora, iHora + 1)
             horaDicha = true
-            break
+            iHora++
+            continue
         }
         val trasLas = (t == "a" &&
             (tokens.getOrNull(iHora + 1) == "las" ||
@@ -1155,7 +1208,8 @@ fun interpretarPedidoVoz(
                     fijarHora(hh, mm, sufijo)
                     apartar(iHora, j)
                     horaDicha = true
-                    break
+                    iHora = j
+                    continue
                 }
             }
             if (tokens.getOrNull(j) == "y" &&
@@ -1205,7 +1259,8 @@ fun interpretarPedidoVoz(
                 fijarHora(numHora.first.toInt(), min, sufijo)
                 apartar(iHora, j)
                 horaDicha = true
-                break
+                iHora = j
+                continue
             }
         }
         iHora++
@@ -1242,7 +1297,8 @@ fun interpretarPedidoVoz(
                 "el", "la", "llevar", "recoger", "hoy",
                 "manana", "que", "las", "atole", "tamal",
                 "tamales", "pozole", "corundas", "sopes",
-                "tortillas", "masa", "hoja", "hojas"
+                "tortillas", "masa", "hoja", "hojas",
+                "numero", "dia", "telefono", "celular"
             ) || siguiente.isBlank() ||
             apartados.getOrElse(inicioNombre) { true }
         ) continue
@@ -1270,6 +1326,7 @@ fun interpretarPedidoVoz(
             setOf("de", "la", "los", "las")
         ) partes.removeAt(partes.lastIndex)
         if (partes.isNotEmpty()) {
+            if (cliente.isBlank()) {
             cliente = partes.mapIndexed { orden, idx ->
                 val original = if (
                     originales.size == tokens.size
@@ -1285,8 +1342,8 @@ fun interpretarPedidoVoz(
                     base.replaceFirstChar { it.uppercase() }
                 }
             }.joinToString(" ")
+            }
             apartar(i, partes.last() + 1)
-            break
         }
     }
 
@@ -1330,6 +1387,18 @@ fun interpretarPedidoVoz(
             conAlias.add("dulc")
             conAlias.add("masa")
         }
+        // "Masa normal" es la masa sencilla, la de
+        // tortillas; no la preparada salada ni otra cosa.
+        if ("masa" in conjunto && "normal" in conjunto &&
+            conjunto.none {
+                it in coloresMasa || it == "dulc" ||
+                    it == "sal" || it == "salada" ||
+                    it == "corunda" || it == "atol" ||
+                    it == "preparada"
+            }
+        ) {
+            conAlias.add("tortilla")
+        }
         val distintivas = setOf(
             "dulc", "salada", "sal", "atol", "harina",
             "maiz", "chico", "chica", "grand", "normal",
@@ -1343,9 +1412,19 @@ fun interpretarPedidoVoz(
             if (nombre.isEmpty()) return@forEach
             val completo = (nombre + variante).toSet()
             val coincideNombre = nombre.count { it in conAlias }
-            // Sin ninguna palabra del nombre en el segmento
-            // no se inventa el producto.
-            if (coincideNombre == 0) return@forEach
+            // Sin palabra SUSTANTIVA del nombre no se
+            // inventa el producto: "con" y "normal" solos
+            // no son Cebolla con rabo Normal.
+            val genericasNombre = setOf(
+                "con", "sin", "normal", "preparada",
+                "para", "de", "la", "el"
+            )
+            val coincideSustantivo = nombre
+                .filter { it !in genericasNombre }
+                .count { it in conAlias }
+            if (coincideNombre == 0 ||
+                coincideSustantivo == 0
+            ) return@forEach
             var puntos = coincideNombre * 6
             puntos += variante.count { it in conAlias } * 8
             // Frase completa del nombre, en orden.
@@ -1376,6 +1455,20 @@ fun interpretarPedidoVoz(
                     )
                 ) puntos -= 10
             }
+            // Si dijeron masa, el producto es de masa:
+            // "masa normal" no se vuelve tortillas aunque
+            // el alias apunte a masa para tortillas.
+            if ("masa" in conjunto && "masa" !in completo) {
+                puntos -= 24
+            }
+            // "Masa normal" sin decir preparada es la masa
+            // sencilla, no la preparada salada Normal.
+            if ("masa" in conjunto && "normal" in conjunto &&
+                "preparada" in completo &&
+                "preparada" !in conjunto
+            ) {
+                puntos -= 16
+            }
             if (normalizarVoz(p.variante)
                     .split(" ").contains("normal")
             ) puntos += 5
@@ -1405,9 +1498,16 @@ fun interpretarPedidoVoz(
         }
         if (idx >= 0) {
             val ant = lineas[idx]
-            lineas[idx] = ant.copy(
-                cantidad = ant.cantidad + cantidad
-            )
+            val limite = if (unidad == Unidad.PIEZA) {
+                2000.0
+            } else 200.0
+            // Una suma absurda no entra: se queda lo ya
+            // dictado bien, nunca miles de kilos.
+            if (ant.cantidad + cantidad <= limite) {
+                lineas[idx] = ant.copy(
+                    cantidad = ant.cantidad + cantidad
+                )
+            }
         } else {
             lineas.add(LineaVozPedido(producto, cantidad, unidad))
         }
@@ -1437,9 +1537,19 @@ fun interpretarPedidoVoz(
         while (desde < finSegmento &&
             tokens[desde] in setOf("de", "del")
         ) desde++
+        // Metadata nunca es producto, aunque una cola
+        // repetida se escape de lo apartado.
+        val metadataSegmento = setOf(
+            "con", "numero", "telefono", "celular",
+            "whatsapp", "para", "el", "la", "los", "las",
+            "de", "del", "dia", "am", "pm", "a.m", "p.m",
+            "a", "nombre", "cliente", "hoy", "manana",
+            "recoge", "recoger", "mostrador"
+        ) + mesesVoz.keys
         val segmento = (desde until finSegmento)
             .filter { !apartados[it] }
             .map { tokens[it] }
+            .filter { it !in metadataSegmento }
             .dropLastWhile { it == "y" || it == "e" }
         var producto = buscarProducto(segmento)
         // Orden al reves: "masa de dulce kilo y medio".
@@ -1454,7 +1564,15 @@ fun interpretarPedidoVoz(
         if (productoAlReves) {
             producto = buscarProducto(antes)
         }
-        if (producto != null) {
+        // Cantidad absurda (digitos de telefono vueltos
+        // cantidad) se bloquea: no se anota ni se recorta
+        // a un numero inventado.
+        val limiteCantidad = if (
+            cant.unidad == Unidad.PIEZA
+        ) 2000.0 else 200.0
+        if (producto != null &&
+            cant.cantidad <= limiteCantidad
+        ) {
             agregarLinea(producto, cant.cantidad, cant.unidad)
             // Color de la masa de dulce -> nota del pedido.
             // Solo el color dicho en ESTE segmento.
