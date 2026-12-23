@@ -613,7 +613,11 @@ private fun NuevaTarea(
                 fecha = t.fecha
                 dictado = "Escuché: \"" + t.transcripcion +
                     "\". Revisa y toca Crear y asignar."
-                error = null
+                error = if (t.titulo.isBlank())
+                    "Escuché: \"" + t.transcripcion +
+                        "\". No reconocí la tarea; " +
+                        "escríbela a mano."
+                else null
                 alcance.launch {
                     registrarEventoMuse(
                         db, TipoEventoMuse.VOZ_TAREA,

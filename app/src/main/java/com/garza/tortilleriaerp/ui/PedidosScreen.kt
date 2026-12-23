@@ -1592,8 +1592,10 @@ private fun DialogoPedido(
                                     "abono " +
                                     "antes de guardar."
                                 error = if (v.lineas.isEmpty())
-                                    "No reconocí productos en " +
-                                        "el dictado; agrégalos " +
+                                    "Escuché: \"" +
+                                        v.transcripcion +
+                                        "\". No reconocí " +
+                                        "productos; agrégalos " +
                                         "a mano."
                                 else null
                                 alcance.launch {

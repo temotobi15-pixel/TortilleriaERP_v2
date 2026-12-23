@@ -36,14 +36,104 @@ import java.text.Normalizer
 import java.time.LocalDate
 
 /*
- * Dictado por voz (compilacion 16): escucha CONTINUA con el
+ * Dictado por voz (compilacion 17): escucha CONTINUA con el
  * reconocimiento del propio Android (sin llave ni costo).
- * Las pausas NO cancelan: cada segmento se acumula y la
- * escucha se reinicia sola hasta que la persona toca
- * Detener. Solo rellena el formulario; SIEMPRE se confirma
- * en pantalla antes de guardar. Sin permiso, reconocimiento
- * o internet, el camino manual sigue igual.
+ * Las pausas NO cancelan ni cortan la idea: cada segmento
+ * se guarda ANTES de reiniciar la escucha, el texto parcial
+ * nunca se borra aunque el resultado final venga vacio o
+ * mas corto que lo que ya se veia en pantalla, y solo se
+ * entrega al tocar Detener. Solo rellena el formulario;
+ * SIEMPRE se confirma en pantalla antes de guardar. Sin
+ * permiso, reconocimiento o internet, el camino manual
+ * sigue igual.
  */
+
+// Estado en un solo objeto estable: el listener se registra
+// una vez y siempre lee/escribe el mismo estado, sin
+// depender de la recomposicion en que nacio.
+private class EstadoVoz {
+    var escuchando by mutableStateOf(false)
+    var quiereEscuchar by mutableStateOf(false)
+    var entregado by mutableStateOf(true)
+    // Segmentos ya cerrados (pausa, error o resultado final).
+    var acumulado by mutableStateOf("")
+    // Mejor texto del segmento que se esta escuchando.
+    var parcial by mutableStateOf("")
+}
+
+private fun palabrasVoz(texto: String): List<String> =
+    texto.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+
+private fun clavePalabraVoz(palabra: String): String =
+    Normalizer.normalize(
+        palabra.lowercase(), Normalizer.Form.NFD
+    ).replace(Regex("\\p{Mn}+"), "")
+        .replace(Regex("[^a-z0-9]"), "")
+
+// Une dos pedazos sin duplicar el traslape: si el segundo
+// repite el final del primero, esa parte va una sola vez.
+private fun unirVoz(base: String, nuevo: String): String {
+    val a = base.trim()
+    val b = nuevo.trim()
+    if (a.isBlank()) return b
+    if (b.isBlank()) return a
+    val pa = palabrasVoz(a)
+    val pb = palabrasVoz(b)
+    val ca = pa.map { clavePalabraVoz(it) }
+    val cb = pb.map { clavePalabraVoz(it) }
+    // El nuevo ya trae todo lo anterior (acumulativo).
+    if (cb.size >= ca.size && cb.subList(0, ca.size) == ca) {
+        return b
+    }
+    // El nuevo ya esta completo dentro de lo acumulado.
+    if (ca.size >= cb.size) {
+        for (i in 0..ca.size - cb.size) {
+            if (ca.subList(i, i + cb.size) == cb) return a
+        }
+    }
+    // Traslape final/inicio mas largo.
+    var traslape = 0
+    val maximo = minOf(ca.size, cb.size)
+    for (k in maximo downTo 1) {
+        if (ca.subList(ca.size - k, ca.size) ==
+            cb.subList(0, k)
+        ) {
+            traslape = k
+            break
+        }
+    }
+    return (pa + pb.drop(traslape)).joinToString(" ")
+}
+
+// Dentro de UN segmento, parcial y final son versiones de
+// lo mismo: se queda la mas completa, nunca se pierde la
+// cola que solo el parcial alcanzo a mostrar. Si el final
+// es continuacion distinta, se une sin duplicar.
+private fun mejorSegmentoVoz(
+    parcial: String,
+    final: String
+): String {
+    val p = parcial.trim()
+    val f = final.trim()
+    if (p.isBlank()) return f
+    if (f.isBlank()) return p
+    val pp = palabrasVoz(p)
+    val pf = palabrasVoz(f)
+    val cp = pp.map { clavePalabraVoz(it) }
+    val cf = pf.map { clavePalabraVoz(it) }
+    var comun = 0
+    while (comun < minOf(cp.size, cf.size) &&
+        cp[comun] == cf[comun]
+    ) comun++
+    val menor = minOf(cp.size, cf.size)
+    return if (comun * 2 >= menor) {
+        // Misma frase, dos versiones: la mas larga manda.
+        if (pp.size >= pf.size) p else f
+    } else {
+        unirVoz(p, f)
+    }
+}
+
 @Composable
 fun BotonVozGarza(
     texto: String,
@@ -54,11 +144,7 @@ fun BotonVozGarza(
     val contexto = LocalContext.current
     val onTextoActual by rememberUpdatedState(onTexto)
     val onErrorActual by rememberUpdatedState(onError)
-    var escuchando by remember { mutableStateOf(false) }
-    var quiereEscuchar by remember { mutableStateOf(false) }
-    var entregado by remember { mutableStateOf(true) }
-    var acumulado by remember { mutableStateOf("") }
-    var parcial by remember { mutableStateOf("") }
+    val estado = remember { EstadoVoz() }
     val manejador = remember {
         Handler(Looper.getMainLooper())
     }
@@ -68,36 +154,44 @@ fun BotonVozGarza(
         } else null
     }
 
-    fun entregar() {
-        if (entregado) return
-        entregado = true
-        quiereEscuchar = false
-        escuchando = false
-        manejador.removeCallbacksAndMessages(null)
-        val extra = parcial.trim()
-        val total = when {
-            extra.isBlank() -> acumulado.trim()
-            acumulado.isBlank() -> extra
-            acumulado.trim().endsWith(extra) ->
-                acumulado.trim()
-            else -> acumulado.trim() + " " + extra
+    // Cierra el segmento actual guardando su mejor texto.
+    // Se llama en resultado final Y en error: una pausa que
+    // el sistema marca como error ya no pierde lo dictado.
+    fun cerrarSegmento(final: String) {
+        val segmento = mejorSegmentoVoz(estado.parcial, final)
+        if (segmento.isNotBlank()) {
+            estado.acumulado =
+                unirVoz(estado.acumulado, segmento)
         }
-        parcial = ""
+        estado.parcial = ""
+    }
+
+    fun entregar() {
+        if (estado.entregado) return
+        estado.entregado = true
+        estado.quiereEscuchar = false
+        estado.escuchando = false
+        manejador.removeCallbacksAndMessages(null)
+        val total = unirVoz(estado.acumulado, estado.parcial)
+        estado.acumulado = ""
+        estado.parcial = ""
         if (total.isBlank()) {
             onErrorActual(
-                "No se entendió el dictado. Inténtalo otra vez " +
+                "No se escuchó nada. Inténtalo otra vez " +
                     "o sigue a mano, como siempre."
             )
         } else {
+            // Aunque el parser no reconozca productos, la
+            // transcripcion llega y se muestra en pantalla.
             onTextoActual(total)
         }
     }
 
     fun arrancarSegmento() {
         val rec = reconocedor ?: run {
-            entregado = true
-            quiereEscuchar = false
-            escuchando = false
+            estado.entregado = true
+            estado.quiereEscuchar = false
+            estado.escuchando = false
             onErrorActual(
                 "Este aparato no tiene dictado por voz. " +
                     "Sigue a mano, como siempre."
@@ -116,30 +210,28 @@ fun BotonVozGarza(
                 putExtra(
                     RecognizerIntent.EXTRA_PARTIAL_RESULTS, true
                 )
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 putExtra(
                     RecognizerIntent
                         .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    10000
+                    7000
                 )
                 putExtra(
                     RecognizerIntent
                         .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    10000
-                )
-                putExtra(
-                    RecognizerIntent
-                        .EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
-                    60000
+                    7000
                 )
             }
             rec.startListening(intento)
         } catch (e: Exception) {
-            if (acumulado.isNotBlank()) {
+            if (estado.acumulado.isNotBlank() ||
+                estado.parcial.isNotBlank()
+            ) {
                 entregar()
             } else {
-                entregado = true
-                quiereEscuchar = false
-                escuchando = false
+                estado.entregado = true
+                estado.quiereEscuchar = false
+                estado.escuchando = false
                 onErrorActual(
                     "No se pudo abrir el dictado. " +
                         "Sigue a mano, como siempre."
@@ -148,83 +240,101 @@ fun BotonVozGarza(
         }
     }
 
-    fun programarReinicio() {
+    fun programarReinicio(esperaMs: Long = 500) {
         manejador.postDelayed({
-            if (quiereEscuchar && !entregado) {
+            if (estado.quiereEscuchar && !estado.entregado) {
                 arrancarSegmento()
             }
-        }, 350)
+        }, esperaMs)
     }
 
-    reconocedor?.setRecognitionListener(
-        object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onEvent(
-                eventType: Int,
-                params: Bundle?
-            ) {}
-            override fun onPartialResults(
-                partialResults: Bundle?
-            ) {
-                val dicho = partialResults
-                    ?.getStringArrayList(
-                        SpeechRecognizer.RESULTS_RECOGNITION
-                    )?.firstOrNull()?.trim().orEmpty()
-                if (dicho.isNotBlank()) parcial = dicho
-            }
-            override fun onResults(results: Bundle?) {
-                val dicho = results
-                    ?.getStringArrayList(
-                        SpeechRecognizer.RESULTS_RECOGNITION
-                    )?.firstOrNull()?.trim().orEmpty()
-                if (dicho.isNotBlank() &&
-                    !acumulado.trim().endsWith(dicho)
+    DisposableEffect(reconocedor) {
+        reconocedor?.setRecognitionListener(
+            object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(
+                    buffer: ByteArray?
+                ) {}
+                override fun onEndOfSpeech() {}
+                override fun onEvent(
+                    eventType: Int,
+                    params: Bundle?
+                ) {}
+                override fun onPartialResults(
+                    partialResults: Bundle?
                 ) {
-                    acumulado = if (acumulado.isBlank()) dicho
-                    else acumulado.trim() + " " + dicho
-                }
-                parcial = ""
-                if (quiereEscuchar) {
-                    // Pausa no cancela: sigue escuchando
-                    // hasta que toquen Detener.
-                    programarReinicio()
-                } else {
-                    entregar()
-                }
-            }
-            override fun onError(error: Int) {
-                val reintentable = error in setOf(
-                    SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                    SpeechRecognizer.ERROR_CLIENT
-                )
-                when {
-                    quiereEscuchar && reintentable ->
-                        programarReinicio()
-                    !quiereEscuchar -> entregar()
-                    acumulado.isNotBlank() -> entregar()
-                    else -> {
-                        entregado = true
-                        quiereEscuchar = false
-                        escuchando = false
-                        onErrorActual(
-                            "No se pudo dictar (revisa el " +
-                                "permiso de micrófono o el " +
-                                "internet). Sigue a mano, " +
-                                "como siempre."
+                    // La opcion mas larga, y nunca una mas
+                    // corta que la que ya se ve en pantalla.
+                    val dicho = partialResults
+                        ?.getStringArrayList(
+                            SpeechRecognizer.RESULTS_RECOGNITION
+                        )
+                        ?.maxByOrNull {
+                            palabrasVoz(it).size
+                        }?.trim().orEmpty()
+                    if (dicho.isNotBlank()) {
+                        estado.parcial = mejorSegmentoVoz(
+                            estado.parcial, dicho
                         )
                     }
                 }
+                override fun onResults(results: Bundle?) {
+                    val dicho = results
+                        ?.getStringArrayList(
+                            SpeechRecognizer.RESULTS_RECOGNITION
+                        )
+                        ?.maxByOrNull {
+                            palabrasVoz(it).size
+                        }?.trim().orEmpty()
+                    // Aunque venga vacio o corto, el parcial
+                    // guardado se conserva en cerrarSegmento.
+                    cerrarSegmento(dicho)
+                    if (estado.quiereEscuchar) {
+                        // Pausa no cancela: sigue escuchando
+                        // hasta que toquen Detener.
+                        programarReinicio()
+                    } else {
+                        entregar()
+                    }
+                }
+                override fun onError(error: Int) {
+                    val reintentable = error in setOf(
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                        SpeechRecognizer.ERROR_CLIENT
+                    )
+                    // Primero guardar lo dictado; despues
+                    // decidir. Asi la pausa no corta la idea.
+                    cerrarSegmento("")
+                    when {
+                        estado.quiereEscuchar && reintentable ->
+                            programarReinicio(
+                                if (error ==
+                                    SpeechRecognizer
+                                        .ERROR_RECOGNIZER_BUSY
+                                ) 900 else 500
+                            )
+                        !estado.quiereEscuchar -> entregar()
+                        estado.acumulado.isNotBlank() ->
+                            entregar()
+                        else -> {
+                            estado.entregado = true
+                            estado.quiereEscuchar = false
+                            estado.escuchando = false
+                            onErrorActual(
+                                "No se pudo dictar (revisa el " +
+                                    "permiso de micrófono o el " +
+                                    "internet). Sigue a mano, " +
+                                    "como siempre."
+                            )
+                        }
+                    }
+                }
             }
-        }
-    )
-
-    DisposableEffect(reconocedor) {
+        )
         onDispose {
             manejador.removeCallbacksAndMessages(null)
             try {
@@ -236,26 +346,29 @@ fun BotonVozGarza(
     }
 
     fun iniciar() {
-        acumulado = ""
-        parcial = ""
-        entregado = false
-        quiereEscuchar = true
-        escuchando = true
+        estado.acumulado = ""
+        estado.parcial = ""
+        estado.entregado = false
+        estado.quiereEscuchar = true
+        estado.escuchando = true
         arrancarSegmento()
     }
 
     fun detener() {
-        quiereEscuchar = false
+        estado.quiereEscuchar = false
         try {
             reconocedor?.stopListening()
         } catch (e: Exception) {
             entregar()
             return
         }
-        // Si el sistema no contesta, entregar lo acumulado.
+        // Si el sistema no contesta, entregar lo acumulado
+        // junto con el parcial que se ve en pantalla.
         manejador.postDelayed({
-            if (escuchando && !entregado) entregar()
-        }, 1800)
+            if (estado.escuchando && !estado.entregado) {
+                entregar()
+            }
+        }, 2000)
     }
 
     val permiso = rememberLauncherForActivityResult(
@@ -273,12 +386,12 @@ fun BotonVozGarza(
 
     Column(modifier = modifier) {
         BotonGrande(
-            texto = if (escuchando) {
+            texto = if (estado.escuchando) {
                 "⏹ Detener dictado"
             } else texto,
             onClick = {
                 when {
-                    escuchando -> detener()
+                    estado.escuchando -> detener()
                     reconocedor == null -> onErrorActual(
                         "Este aparato no tiene dictado por " +
                             "voz. Sigue a mano, como siempre."
@@ -295,11 +408,11 @@ fun BotonVozGarza(
             },
             modifier = Modifier.fillMaxWidth()
         )
-        if (escuchando) {
+        if (estado.escuchando) {
             Spacer(Modifier.height(6.dp))
-            val visible = listOf(acumulado, parcial)
-                .filter { it.isNotBlank() }
-                .joinToString(" ")
+            val visible = unirVoz(
+                estado.acumulado, estado.parcial
+            )
             Text(
                 "🎤 Escuchando… habla con pausas y toca " +
                     "Detener al terminar." +
@@ -341,6 +454,8 @@ private fun normalizarVoz(texto: String): String =
     Normalizer.normalize(texto.lowercase(), Normalizer.Form.NFD)
         .replace(Regex("\\p{Mn}+"), "")
         .replace(Regex("[^a-z0-9:./,$ ]"), " ")
+        .replace(Regex("([0-9])([a-z])"), "$1 $2")
+        .replace(Regex("([a-z])([0-9])"), "$1 $2")
         .replace(Regex(" +"), " ")
         .trim()
 
@@ -1137,11 +1252,21 @@ fun interpretarPedidoVoz(
             .filter { !apartados[it] }
             .map { tokens[it] }
             .dropLastWhile { it == "y" || it == "e" }
-        val producto = buscarProducto(segmento)
+        var producto = buscarProducto(segmento)
+        if (producto == null) {
+            // Orden al reves: "masa de dulce kilo y medio".
+            val antes = (maxOf(0, inicio - 4) until inicio)
+                .filter { !apartados[it] }
+                .map { tokens[it] }
+                .dropWhile { it == "y" || it == "e" }
+            producto = buscarProducto(antes)
+        }
         if (producto != null) {
             agregarLinea(producto, cant.cantidad, cant.unidad)
             // Color de la masa de dulce -> nota del pedido.
-            val color = segmento.firstNotNullOfOrNull { tok ->
+            val color = (segmento + tokens.subList(
+                maxOf(0, inicio - 4), inicio
+            )).firstNotNullOfOrNull { tok ->
                 when (tok) {
                     "rosa", "rosada", "rosado" -> "rosa"
                     "verde" -> "verde"
