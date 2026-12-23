@@ -466,7 +466,8 @@ data class TareaVoz(
     val empleados: List<Usuario>,
     val momento: String,
     val fecha: String,
-    val transcripcion: String
+    val transcripcion: String,
+    val hora: String = ""
 )
 
 private fun normalizarVoz(texto: String): String =
@@ -1631,7 +1632,13 @@ fun interpretarPedidoVoz(
     )
 }
 
-
+// Tarea dictada (compilacion 21): acomoda TODO en su box.
+// "Miriam hacer manana el almuerzo a las 9 de la manana" ->
+// tarea "Hacer almuerzo", asignada Myriam (Miriam es como
+// el reconocedor oye Myriam), fecha manana, hora 09:00.
+// La hora se aparta ANTES que la fecha: el "manana" de
+// "9 de la manana" es la manana del dia, no el dia
+// siguiente; el otro "manana" si es el dia siguiente.
 fun interpretarTareaVoz(
     dicho: String,
     empleados: List<Usuario>,
@@ -1640,54 +1647,536 @@ fun interpretarTareaVoz(
 ): TareaVoz {
     val texto = normalizarVoz(dicho)
     val tokens = texto.split(" ").filter { it.isNotBlank() }
-    val raices = tokens.map { raizVoz(it) }
+    // Tokens ya explicados (hora, fecha, momento, nombre):
+    // no vuelven al titulo de la tarea.
+    val apartados = BooleanArray(tokens.size)
+    fun apartar(desde: Int, hasta: Int) {
+        for (k in desde until hasta) {
+            if (k in tokens.indices) apartados[k] = true
+        }
+    }
+    fun en(k: Int): String = tokens.getOrNull(k).orEmpty()
 
-    val asignados = empleados.filter { emp ->
-        val nombre = normalizarVoz(emp.nombre)
-            .split(" ").firstOrNull().orEmpty()
-        nombre.isNotBlank() && nombre in tokens
+    // ---- Hora: "a las 9 de la manana", "a las nueve",
+    // "4 y media de la tarde", "9 am", "mediodia".
+    var hora = ""
+    fun fijarHora(h0: Int, min: Int, sufijo: String) {
+        if (hora.isNotBlank()) return
+        var h = h0
+        if ((sufijo.startsWith("pm") ||
+                sufijo.startsWith("p.m") ||
+                sufijo == "tarde" || sufijo == "noche") &&
+            h in 1..11
+        ) h += 12
+        if ((sufijo == "am" || sufijo.startsWith("a.m")) &&
+            h == 12
+        ) h = 0
+        if (h in 0..23 && min in 0..59) {
+            hora = String.format(
+                java.util.Locale.US, "%02d:%02d", h, min
+            )
+        }
+    }
+    var iHora = 0
+    while (iHora < tokens.size) {
+        val t = tokens[iHora]
+        if (apartados[iHora]) {
+            iHora++
+            continue
+        }
+        if (t == "mediodia" || t == "medianoche") {
+            if (hora.isBlank()) {
+                hora = if (t == "mediodia") "12:00" else "00:00"
+            }
+            apartar(iHora, iHora + 1)
+            iHora++
+            continue
+        }
+        val trasLas = t == "a" &&
+            (en(iHora + 1) == "las" || en(iHora + 1) == "la")
+        val inicioNum = if (trasLas) iHora + 2 else iHora
+        val numHora = numeroEnVoz(tokens, inicioNum)
+        if (numHora != null && numHora.first in 1.0..23.0 &&
+            numHora.first % 1.0 == 0.0
+        ) {
+            var j = inicioNum + numHora.second
+            var min = 0
+            val tokenHora = en(inicioNum)
+            if (tokenHora.contains(":")) {
+                val partes = tokenHora.split(":")
+                val hh = partes.getOrNull(0)?.toIntOrNull()
+                val mm = partes.getOrNull(1)?.toIntOrNull()
+                if (hh != null && mm != null) {
+                    var sufijo = ""
+                    if (en(j) in setOf(
+                            "am", "pm", "a.m", "p.m",
+                            "a.m.", "p.m."
+                        )
+                    ) {
+                        sufijo = en(j)
+                        j++
+                    }
+                    fijarHora(hh, mm, sufijo)
+                    apartar(iHora, j)
+                    iHora = j
+                    continue
+                }
+            }
+            if (en(j) == "y" && en(j + 1) == "media") {
+                min = 30
+                j += 2
+            } else if (en(j) == "y" && en(j + 1) == "cuarto") {
+                min = 15
+                j += 2
+            } else if ((en(j) == "con" || en(j) == "y") &&
+                numeroEnVoz(tokens, j + 1) != null
+            ) {
+                val minNum = numeroEnVoz(tokens, j + 1)!!
+                if (minNum.first in 5.0..59.0 &&
+                    minNum.first % 1.0 == 0.0
+                ) {
+                    min = minNum.first.toInt()
+                    j += 1 + minNum.second
+                }
+            }
+            var sufijo = ""
+            when {
+                en(j) in setOf(
+                    "am", "pm", "a.m", "p.m", "a.m.", "p.m."
+                ) -> {
+                    sufijo = en(j)
+                    j++
+                }
+                (en(j) == "de" || en(j) == "en") &&
+                    en(j + 1) == "la" &&
+                    en(j + 2) in setOf(
+                        "manana", "tarde", "noche"
+                    ) -> {
+                    sufijo = en(j + 2)
+                    j += 3
+                }
+                (en(j) == "de" || en(j) == "en") &&
+                    en(j + 1) == "la" &&
+                    en(j + 2) == "madrugada" -> {
+                    sufijo = "am"
+                    j += 3
+                }
+            }
+            // Sin "a las" solo cuenta con am/pm o "de la
+            // manana/tarde": un numero suelto no es hora.
+            if (trasLas || sufijo.isNotEmpty()) {
+                fijarHora(numHora.first.toInt(), min, sufijo)
+                apartar(iHora, j)
+                iHora = j
+                continue
+            }
+        }
+        iHora++
     }
 
+    // ---- Fecha: hoy, manana, pasado manana, "el 24",
+    // "24 de diciembre", "el jueves". El "manana" de la
+    // hora ya quedo apartado arriba.
+    val hoyFecha = try {
+        LocalDate.parse(hoy)
+    } catch (e: Exception) {
+        LocalDate.now()
+    }
+    var fecha = hoy
+    var fechaDicha = false
+    fun fijarFecha(f: LocalDate, desde: Int, hasta: Int) {
+        if (!fechaDicha) {
+            fecha = f.toString()
+            fechaDicha = true
+        }
+        apartar(desde, hasta)
+    }
+    var iFecha = 0
+    while (iFecha < tokens.size) {
+        val t = tokens[iFecha]
+        when {
+            apartados[iFecha] -> iFecha++
+            t == "pasado" && en(iFecha + 1) == "manana" &&
+                !apartados[iFecha + 1] -> fijarFecha(
+                hoyFecha.plusDays(2), iFecha, iFecha + 2
+            )
+            t == "manana" -> fijarFecha(
+                hoyFecha.plusDays(1), iFecha, iFecha + 1
+            )
+            t == "hoy" -> fijarFecha(
+                hoyFecha, iFecha, iFecha + 1
+            )
+            else -> {
+                var consumio = false
+                // "el dia 24 (de diciembre)" / "dia 24"
+                if (t == "dia" &&
+                    numeroEnVoz(tokens, iFecha + 1) != null
+                ) {
+                    val diaNum = numeroEnVoz(tokens, iFecha + 1)!!
+                    if (diaNum.first in 1.0..31.0 &&
+                        diaNum.first % 1.0 == 0.0
+                    ) {
+                        var fin = iFecha + 1 + diaNum.second
+                        val mes = if (en(fin) == "de") {
+                            mesesVoz[en(fin + 1)]
+                        } else null
+                        if (mes != null) fin += 2
+                        try {
+                            var f = LocalDate.of(
+                                hoyFecha.year,
+                                mes ?: hoyFecha.monthValue,
+                                diaNum.first.toInt()
+                            )
+                            if (f < hoyFecha) {
+                                f = if (mes != null) {
+                                    f.plusYears(1)
+                                } else f.plusMonths(1)
+                            }
+                            var desde = iFecha
+                            while (desde > 0 &&
+                                en(desde - 1) in
+                                setOf("el", "para") &&
+                                !apartados[desde - 1]
+                            ) desde--
+                            fijarFecha(f, desde, fin)
+                            consumio = true
+                        } catch (e: Exception) {
+                            // Dia imposible: no se inventa.
+                        }
+                    }
+                }
+                // "24 de diciembre"
+                if (!consumio) {
+                    val diaNum = numeroEnVoz(tokens, iFecha)
+                    val trasDia = if (diaNum != null) {
+                        iFecha + diaNum.second
+                    } else -1
+                    val mes = if (trasDia >= 0 &&
+                        en(trasDia) == "de"
+                    ) mesesVoz[en(trasDia + 1)] else null
+                    if (diaNum != null && mes != null &&
+                        diaNum.first in 1.0..31.0 &&
+                        diaNum.first % 1.0 == 0.0
+                    ) {
+                        try {
+                            var f = LocalDate.of(
+                                hoyFecha.year, mes,
+                                diaNum.first.toInt()
+                            )
+                            if (f < hoyFecha) f = f.plusYears(1)
+                            val desde = if (iFecha > 0 &&
+                                en(iFecha - 1) == "el" &&
+                                !apartados[iFecha - 1]
+                            ) iFecha - 1 else iFecha
+                            fijarFecha(f, desde, trasDia + 2)
+                            consumio = true
+                        } catch (e: Exception) {
+                            // Dia imposible: no se inventa.
+                        }
+                    }
+                }
+                // "para el 24" / "el 24" sin mes
+                if (!consumio &&
+                    (t == "el" || t == "para") &&
+                    numeroEnVoz(tokens, iFecha + 1) != null
+                ) {
+                    val diaNum = numeroEnVoz(tokens, iFecha + 1)!!
+                    val despues = en(
+                        iFecha + 1 + diaNum.second
+                    )
+                    if (diaNum.first in 1.0..31.0 &&
+                        diaNum.first % 1.0 == 0.0 &&
+                        despues !in setOf(
+                            "am", "pm", "a.m", "p.m", "kg",
+                            "kilo", "kilos", "pesos"
+                        )
+                    ) {
+                        try {
+                            var f = LocalDate.of(
+                                hoyFecha.year,
+                                hoyFecha.monthValue,
+                                diaNum.first.toInt()
+                            )
+                            if (f < hoyFecha) {
+                                f = f.plusMonths(1)
+                            }
+                            fijarFecha(
+                                f, iFecha,
+                                iFecha + 1 + diaNum.second
+                            )
+                            consumio = true
+                        } catch (e: Exception) {
+                            // Dia imposible: no se inventa.
+                        }
+                    }
+                }
+                // "el jueves"
+                if (!consumio) {
+                    val diasSemana = mapOf(
+                        "lunes" to java.time.DayOfWeek.MONDAY,
+                        "martes" to java.time.DayOfWeek.TUESDAY,
+                        "miercoles" to
+                            java.time.DayOfWeek.WEDNESDAY,
+                        "jueves" to java.time.DayOfWeek.THURSDAY,
+                        "viernes" to java.time.DayOfWeek.FRIDAY,
+                        "sabado" to java.time.DayOfWeek.SATURDAY,
+                        "domingo" to java.time.DayOfWeek.SUNDAY
+                    )
+                    val diaSemana = diasSemana[t]
+                    if (diaSemana != null && iFecha > 0 &&
+                        en(iFecha - 1) in
+                        setOf("el", "este", "para") &&
+                        !apartados[iFecha - 1]
+                    ) {
+                        var f = hoyFecha
+                        while (f.dayOfWeek != diaSemana) {
+                            f = f.plusDays(1)
+                        }
+                        fijarFecha(f, iFecha - 1, iFecha + 1)
+                        consumio = true
+                    }
+                }
+                if (!consumio) iFecha++
+            }
+        }
+    }
+
+    // ---- Momento: hora dicha manda; si no, final del
+    // turno o durante todo el dia.
+    var esFinTurno = false
+    val frasesFin = listOf(
+        listOf("al", "final", "del", "turno"),
+        listOf("fin", "del", "turno"),
+        listOf("al", "terminar", "el", "turno"),
+        listOf("al", "final")
+    )
+    val frasesTodoDia = listOf(
+        listOf("durante", "todo", "el", "dia"),
+        listOf("todo", "el", "dia"),
+        listOf("durante", "el", "dia")
+    )
+    fun apartarFrases(frases: List<List<String>>): Boolean {
+        var hallo = false
+        for (frase in frases) {
+            var i = 0
+            while (i + frase.size <= tokens.size) {
+                val coincide = frase.indices.all { k ->
+                    tokens[i + k] == frase[k] &&
+                        !apartados[i + k]
+                }
+                if (coincide) {
+                    apartar(i, i + frase.size)
+                    hallo = true
+                    i += frase.size
+                } else i++
+            }
+        }
+        return hallo
+    }
+    if (apartarFrases(frasesFin)) esFinTurno = true
+    apartarFrases(frasesTodoDia)
     val momento = when {
-        texto.contains("final del turno") ||
-            texto.contains("fin del turno") ||
-            texto.contains("al final") -> MomentoTarea.FIN_TURNO
+        hora.isNotBlank() -> MomentoTarea.HORA
+        esFinTurno -> MomentoTarea.FIN_TURNO
         else -> MomentoTarea.TODO_DIA
     }
-    val fecha = if ("manana" in tokens) {
-        try {
-            LocalDate.parse(hoy).plusDays(1).toString()
-        } catch (e: Exception) {
-            hoy
-        }
-    } else hoy
 
-    // Plantilla conocida si sus palabras clave aparecen;
-    // si no, el dictado limpio de nombres y momento.
+    // ---- Quien: nombre, usuario y como el reconocedor
+    // oye al equipo (Miriam = Myriam, Vini = Viny...).
+    // El nombre exacto manda sobre cualquier alias.
+    val aliasPorNombre = mapOf(
+        "myriam" to listOf(
+            "miriam", "myrian", "mirian", "mariam"
+        ),
+        "marigu" to listOf(
+            "mari", "maria guadalupe", "guadalupe"
+        ),
+        "viny" to listOf("vini", "vinny", "biny"),
+        "osiris" to listOf("ociris", "osiri"),
+        "manuel" to listOf("manolo"),
+        "fabiola" to listOf("fabi"),
+        "cristobal" to listOf("cristo"),
+        "abraham" to listOf("abraan", "abran"),
+        "eliza" to listOf("elisa"),
+        "edilma" to listOf("edima", "edilna"),
+        "luz" to listOf("lucy", "luci"),
+        "mary" to listOf(
+            "maricruz", "marycruz", "maria cruz"
+        ),
+        "mary cruz" to listOf(
+            "maricruz", "marycruz", "maria cruz"
+        ),
+        "administrador" to listOf("admin")
+    )
+    fun buscarFrase(
+        frase: String,
+        reclamados: Set<Int>
+    ): List<Int> {
+        val partes = frase.split(" ")
+            .filter { it.isNotBlank() }
+        if (partes.isEmpty()) return emptyList()
+        var i = 0
+        while (i + partes.size <= tokens.size) {
+            val coincide = partes.indices.all { k ->
+                tokens[i + k] == partes[k] &&
+                    !apartados[i + k] &&
+                    (i + k) !in reclamados
+            }
+            if (coincide) {
+                return (i until i + partes.size).toList()
+            }
+            i++
+        }
+        return emptyList()
+    }
+    val indicesPorEmpleado = mutableMapOf<String, List<Int>>()
+    val reclamados = mutableSetOf<Int>()
+    // 1) Nombre o usuario exactos (cualquier parte del
+    // nombre: "Cruz" tambien es Mary Cruz).
+    for (emp in empleados) {
+        val candidatos = mutableListOf<String>()
+        val nombreNorm = normalizarVoz(emp.nombre)
+        if (nombreNorm.isNotBlank()) {
+            candidatos.add(nombreNorm)
+            candidatos.addAll(
+                nombreNorm.split(" ")
+                    .filter { it.length >= 3 }
+            )
+        }
+        val usuarioNorm = normalizarVoz(emp.usuario)
+        if (usuarioNorm.isNotBlank()) {
+            candidatos.add(usuarioNorm)
+        }
+        for (cand in candidatos.distinct()) {
+            val indices = buscarFrase(cand, reclamados)
+            if (indices.isNotEmpty()) {
+                indicesPorEmpleado[emp.usuario] = indices
+                reclamados.addAll(indices)
+                break
+            }
+        }
+    }
+    // 2) Alias del equipo para quien aun no aparecio.
+    for (emp in empleados) {
+        if (emp.usuario in indicesPorEmpleado) continue
+        val nombreNorm = normalizarVoz(emp.nombre)
+        val primero = nombreNorm.split(" ")
+            .firstOrNull().orEmpty()
+        val alias = (aliasPorNombre[nombreNorm].orEmpty() +
+            aliasPorNombre[primero].orEmpty() +
+            aliasPorNombre[normalizarVoz(emp.usuario)]
+                .orEmpty()).distinct()
+        for (cand in alias) {
+            val indices = buscarFrase(cand, reclamados)
+            if (indices.isNotEmpty()) {
+                indicesPorEmpleado[emp.usuario] = indices
+                reclamados.addAll(indices)
+                break
+            }
+        }
+    }
+    // 3) Una letra de diferencia (como oye el
+    // reconocedor), solo nombres largos y palabras que
+    // no son de la tarea.
+    fun distancia(a: String, b: String): Int {
+        if (kotlin.math.abs(a.length - b.length) > 1) {
+            return 2
+        }
+        var i = 0
+        var j = 0
+        var dif = 0
+        while (i < a.length && j < b.length) {
+            if (a[i] == b[j]) {
+                i++
+                j++
+            } else {
+                dif++
+                if (dif > 1) return dif
+                when {
+                    a.length > b.length -> i++
+                    b.length > a.length -> j++
+                    else -> {
+                        i++
+                        j++
+                    }
+                }
+            }
+        }
+        if (i < a.length || j < b.length) dif++
+        return dif
+    }
+    val noEsNombre = setOf(
+        "hacer", "lavar", "barrer", "limpiar", "llevar",
+        "picar", "despachar", "acomodar", "entregar",
+        "almuerzo", "comida", "cena", "masa", "tortilla",
+        "tortillas", "pozole", "mostrador", "pedido",
+        "pedidos", "cubeta", "cubetas", "trastes",
+        "cocina", "verdura", "manana", "tarde", "noche",
+        "turno", "final", "durante", "favor", "necesito",
+        "quiero", "tiene", "debe", "favor", "gracias"
+    )
+    for (emp in empleados) {
+        if (emp.usuario in indicesPorEmpleado) continue
+        val primero = normalizarVoz(emp.nombre)
+            .split(" ").firstOrNull().orEmpty()
+        if (primero.length < 5) continue
+        val indice = tokens.indices.firstOrNull { k ->
+            !apartados[k] && k !in reclamados &&
+                tokens[k].length >= 4 &&
+                tokens[k] !in noEsNombre &&
+                distancia(tokens[k], primero) <= 1
+        }
+        if (indice != null) {
+            indicesPorEmpleado[emp.usuario] = listOf(indice)
+            reclamados.add(indice)
+        }
+    }
+    val asignados = empleados.filter {
+        it.usuario in indicesPorEmpleado
+    }
+    reclamados.forEach { apartados[it] = true }
+
+    // ---- Titulo limpio: plantilla conocida si se dijo,
+    // si no el dictado sin nombre/fecha/hora/momento ni
+    // relleno ("Hacer almuerzo", no toda la frase).
+    val raicesLibres = tokens.indices
+        .filter { !apartados[it] }
+        .map { raizVoz(tokens[it]) }
     val plantilla = plantillas.maxByOrNull { p ->
         normalizarVoz(p).split(" ")
             .filter { it.length > 3 }
-            .count { raizVoz(it) in raices }
+            .count { raizVoz(it) in raicesLibres }
     }?.takeIf { p ->
-        normalizarVoz(p).split(" ")
+        val claves = normalizarVoz(p).split(" ")
             .filter { it.length > 3 }
-            .count { raizVoz(it) in raices } >= 2
+        claves.isNotEmpty() &&
+            claves.count { raizVoz(it) in raicesLibres } >=
+            minOf(2, claves.size)
     }
     val titulo = plantilla ?: run {
-        val quitar = asignados.map {
-            normalizarVoz(it.nombre).split(" ").firstOrNull()
-                .orEmpty()
-        }.toSet() + setOf(
-            "para", "que", "durante", "todo", "el", "dia",
-            "al", "final", "del", "turno", "hoy", "manana",
-            "por", "favor", "y"
+        val quitar = setOf(
+            "el", "la", "los", "las", "un", "una", "unos",
+            "unas", "que", "por", "favor", "necesito",
+            "quiero", "hay", "tiene", "tienen", "debe",
+            "deben", "toca", "le", "les", "se", "me",
+            "para", "y", "e", "o", "hoy", "manana"
         )
-        val limpio = tokens.filter { it !in quitar }
-            .joinToString(" ")
-            .trim()
+        val palabras = tokens.indices
+            .filter { !apartados[it] }
+            .map { tokens[it] }
+            .filter { it !in quitar }
+            .dropWhile { it == "a" || it == "de" }
+            .dropLastWhile {
+                it == "a" || it == "de" ||
+                    it == "del" || it == "al"
+            }
+        val limpio = palabras.joinToString(" ").trim()
         if (limpio.isBlank()) ""
         else limpio.replaceFirstChar { it.uppercase() }
     }
 
-    return TareaVoz(titulo, asignados, momento, fecha, dicho.trim())
+    return TareaVoz(
+        titulo, asignados, momento, fecha,
+        dicho.trim(), hora
+    )
 }
