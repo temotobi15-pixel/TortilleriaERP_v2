@@ -1,13 +1,33 @@
 package com.garza.tortilleriaerp.ui
 
-import android.app.Activity
-import android.content.ActivityNotFoundException
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.garza.tortilleriaerp.data.MomentoTarea
 import com.garza.tortilleriaerp.data.Producto
 import com.garza.tortilleriaerp.data.Unidad
@@ -16,11 +36,13 @@ import java.text.Normalizer
 import java.time.LocalDate
 
 /*
- * Dictado por voz (compilacion 15): usa el
+ * Dictado por voz (compilacion 16): escucha CONTINUA con el
  * reconocimiento del propio Android (sin llave ni costo).
- * Solo rellena el formulario; SIEMPRE se confirma en
- * pantalla antes de guardar. Si no hay reconocimiento,
- * permiso o internet, el camino manual sigue igual.
+ * Las pausas NO cancelan: cada segmento se acumula y la
+ * escucha se reinicia sola hasta que la persona toca
+ * Detener. Solo rellena el formulario; SIEMPRE se confirma
+ * en pantalla antes de guardar. Sin permiso, reconocimiento
+ * o internet, el camino manual sigue igual.
  */
 @Composable
 fun BotonVozGarza(
@@ -29,57 +51,266 @@ fun BotonVozGarza(
     onTexto: (String) -> Unit,
     onError: (String) -> Unit
 ) {
-    val lanzador = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { resultado ->
-        val dicho = if (resultado.resultCode == Activity.RESULT_OK) {
-            resultado.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-                ?.trim()
-                .orEmpty()
-        } else ""
-        if (dicho.isBlank()) {
-            onError(
+    val contexto = LocalContext.current
+    val onTextoActual by rememberUpdatedState(onTexto)
+    val onErrorActual by rememberUpdatedState(onError)
+    var escuchando by remember { mutableStateOf(false) }
+    var quiereEscuchar by remember { mutableStateOf(false) }
+    var entregado by remember { mutableStateOf(true) }
+    var acumulado by remember { mutableStateOf("") }
+    var parcial by remember { mutableStateOf("") }
+    val manejador = remember {
+        Handler(Looper.getMainLooper())
+    }
+    val reconocedor = remember(contexto) {
+        if (SpeechRecognizer.isRecognitionAvailable(contexto)) {
+            SpeechRecognizer.createSpeechRecognizer(contexto)
+        } else null
+    }
+
+    fun entregar() {
+        if (entregado) return
+        entregado = true
+        quiereEscuchar = false
+        escuchando = false
+        manejador.removeCallbacksAndMessages(null)
+        val extra = parcial.trim()
+        val total = when {
+            extra.isBlank() -> acumulado.trim()
+            acumulado.isBlank() -> extra
+            acumulado.trim().endsWith(extra) ->
+                acumulado.trim()
+            else -> acumulado.trim() + " " + extra
+        }
+        parcial = ""
+        if (total.isBlank()) {
+            onErrorActual(
                 "No se entendió el dictado. Inténtalo otra vez " +
                     "o sigue a mano, como siempre."
             )
         } else {
-            onTexto(dicho)
+            onTextoActual(total)
         }
     }
-    BotonGrande(
-        texto = texto,
-        onClick = {
-            try {
-                val intento = Intent(
-                    RecognizerIntent.ACTION_RECOGNIZE_SPEECH
-                ).apply {
-                    putExtra(
-                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                    )
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-MX")
-                    putExtra(
-                        RecognizerIntent.EXTRA_PROMPT,
-                        "Di el pedido o la tarea"
-                    )
-                }
-                lanzador.launch(intento)
-            } catch (e: ActivityNotFoundException) {
-                onError(
-                    "Este aparato no tiene dictado por voz. " +
-                        "Sigue a mano, como siempre."
+
+    fun arrancarSegmento() {
+        val rec = reconocedor ?: run {
+            entregado = true
+            quiereEscuchar = false
+            escuchando = false
+            onErrorActual(
+                "Este aparato no tiene dictado por voz. " +
+                    "Sigue a mano, como siempre."
+            )
+            return
+        }
+        try {
+            val intento = Intent(
+                RecognizerIntent.ACTION_RECOGNIZE_SPEECH
+            ).apply {
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
-            } catch (e: Exception) {
-                onError(
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-MX")
+                putExtra(
+                    RecognizerIntent.EXTRA_PARTIAL_RESULTS, true
+                )
+                putExtra(
+                    RecognizerIntent
+                        .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    10000
+                )
+                putExtra(
+                    RecognizerIntent
+                        .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    10000
+                )
+                putExtra(
+                    RecognizerIntent
+                        .EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                    60000
+                )
+            }
+            rec.startListening(intento)
+        } catch (e: Exception) {
+            if (acumulado.isNotBlank()) {
+                entregar()
+            } else {
+                entregado = true
+                quiereEscuchar = false
+                escuchando = false
+                onErrorActual(
                     "No se pudo abrir el dictado. " +
                         "Sigue a mano, como siempre."
                 )
             }
-        },
-        modifier = modifier
+        }
+    }
+
+    fun programarReinicio() {
+        manejador.postDelayed({
+            if (quiereEscuchar && !entregado) {
+                arrancarSegmento()
+            }
+        }, 350)
+    }
+
+    reconocedor?.setRecognitionListener(
+        object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onEvent(
+                eventType: Int,
+                params: Bundle?
+            ) {}
+            override fun onPartialResults(
+                partialResults: Bundle?
+            ) {
+                val dicho = partialResults
+                    ?.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION
+                    )?.firstOrNull()?.trim().orEmpty()
+                if (dicho.isNotBlank()) parcial = dicho
+            }
+            override fun onResults(results: Bundle?) {
+                val dicho = results
+                    ?.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION
+                    )?.firstOrNull()?.trim().orEmpty()
+                if (dicho.isNotBlank() &&
+                    !acumulado.trim().endsWith(dicho)
+                ) {
+                    acumulado = if (acumulado.isBlank()) dicho
+                    else acumulado.trim() + " " + dicho
+                }
+                parcial = ""
+                if (quiereEscuchar) {
+                    // Pausa no cancela: sigue escuchando
+                    // hasta que toquen Detener.
+                    programarReinicio()
+                } else {
+                    entregar()
+                }
+            }
+            override fun onError(error: Int) {
+                val reintentable = error in setOf(
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                    SpeechRecognizer.ERROR_CLIENT
+                )
+                when {
+                    quiereEscuchar && reintentable ->
+                        programarReinicio()
+                    !quiereEscuchar -> entregar()
+                    acumulado.isNotBlank() -> entregar()
+                    else -> {
+                        entregado = true
+                        quiereEscuchar = false
+                        escuchando = false
+                        onErrorActual(
+                            "No se pudo dictar (revisa el " +
+                                "permiso de micrófono o el " +
+                                "internet). Sigue a mano, " +
+                                "como siempre."
+                        )
+                    }
+                }
+            }
+        }
     )
+
+    DisposableEffect(reconocedor) {
+        onDispose {
+            manejador.removeCallbacksAndMessages(null)
+            try {
+                reconocedor?.destroy()
+            } catch (e: Exception) {
+                // Cerrar nunca debe tumbar la pantalla.
+            }
+        }
+    }
+
+    fun iniciar() {
+        acumulado = ""
+        parcial = ""
+        entregado = false
+        quiereEscuchar = true
+        escuchando = true
+        arrancarSegmento()
+    }
+
+    fun detener() {
+        quiereEscuchar = false
+        try {
+            reconocedor?.stopListening()
+        } catch (e: Exception) {
+            entregar()
+            return
+        }
+        // Si el sistema no contesta, entregar lo acumulado.
+        manejador.postDelayed({
+            if (escuchando && !entregado) entregar()
+        }, 1800)
+    }
+
+    val permiso = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { concedido ->
+        if (concedido) {
+            iniciar()
+        } else {
+            onErrorActual(
+                "Sin permiso de micrófono no hay dictado. " +
+                    "Sigue a mano, como siempre."
+            )
+        }
+    }
+
+    Column(modifier = modifier) {
+        BotonGrande(
+            texto = if (escuchando) {
+                "⏹ Detener dictado"
+            } else texto,
+            onClick = {
+                when {
+                    escuchando -> detener()
+                    reconocedor == null -> onErrorActual(
+                        "Este aparato no tiene dictado por " +
+                            "voz. Sigue a mano, como siempre."
+                    )
+                    ContextCompat.checkSelfPermission(
+                        contexto,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED ->
+                        iniciar()
+                    else -> permiso.launch(
+                        Manifest.permission.RECORD_AUDIO
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (escuchando) {
+            Spacer(Modifier.height(6.dp))
+            val visible = listOf(acumulado, parcial)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            Text(
+                "🎤 Escuchando… habla con pausas y toca " +
+                    "Detener al terminar." +
+                    if (visible.isNotBlank()) {
+                        "\n\"$visible\""
+                    } else "",
+                color = VerdeOscuro,
+                fontSize = 14.sp
+            )
+        }
+    }
 }
 
 data class LineaVozPedido(
@@ -94,7 +325,8 @@ data class PedidoVoz(
     val hora: String,
     val lineas: List<LineaVozPedido>,
     val transcripcion: String,
-    val abonoCentavos: Long = 0
+    val abonoCentavos: Long = 0,
+    val nota: String = ""
 )
 
 data class TareaVoz(
@@ -795,6 +1027,17 @@ fun interpretarPedidoVoz(
         if ("sal" in conjunto) conAlias.add("salada")
         if ("salada" in conjunto) conAlias.add("sal")
         if ("hoja" in conjunto) conAlias.add("hoja")
+        // Masa rosa/verde/amarilla ES masa de dulce.
+        val coloresMasa = setOf(
+            "rosa", "rosada", "rosado", "verde",
+            "amarilla", "amarillo"
+        )
+        if (conjunto.any { it in coloresMasa } &&
+            "masa" in conjunto
+        ) {
+            conAlias.add("dulc")
+            conAlias.add("masa")
+        }
         val distintivas = setOf(
             "dulc", "salada", "sal", "atol", "harina",
             "maiz", "chico", "chica", "grand", "normal",
@@ -880,6 +1123,7 @@ fun interpretarPedidoVoz(
         }
         iSeg++
     }
+    val notasColor = mutableListOf<String>()
     inicios.forEachIndexed { orden, (inicio, cant) ->
         val finSegmento = if (orden + 1 < inicios.size) {
             inicios[orden + 1].first
@@ -896,6 +1140,40 @@ fun interpretarPedidoVoz(
         val producto = buscarProducto(segmento)
         if (producto != null) {
             agregarLinea(producto, cant.cantidad, cant.unidad)
+            // Color de la masa de dulce -> nota del pedido.
+            val color = segmento.firstNotNullOfOrNull { tok ->
+                when (tok) {
+                    "rosa", "rosada", "rosado" -> "rosa"
+                    "verde" -> "verde"
+                    "amarilla", "amarillo" -> "amarilla"
+                    else -> null
+                }
+            }
+            val esMasaDulce = normalizarVoz(
+                producto.nombre + " " + producto.variante
+            ).contains("dulce")
+            if (color != null && esMasaDulce) {
+                val cantTxt = if (
+                    cant.cantidad % 1.0 == 0.0
+                ) {
+                    cant.cantidad.toInt().toString()
+                } else {
+                    cant.cantidad.toString()
+                        .trimEnd('0').trimEnd('.')
+                }
+                val unidadTxt = when (cant.unidad) {
+                    Unidad.KG -> "kg"
+                    Unidad.LITRO -> "litros"
+                    Unidad.PIEZA -> "piezas"
+                    else -> ""
+                }
+                notasColor.add(
+                    "Masa de dulce $color: $cantTxt" +
+                        if (unidadTxt.isNotBlank()) {
+                            " $unidadTxt"
+                        } else ""
+                )
+            }
         }
     }
     if (lineas.isEmpty()) {
@@ -910,7 +1188,8 @@ fun interpretarPedidoVoz(
 
     return PedidoVoz(
         cliente, fecha, hora, lineas, dicho.trim(),
-        abonoCentavos
+        abonoCentavos,
+        nota = notasColor.distinct().joinToString("; ")
     )
 }
 

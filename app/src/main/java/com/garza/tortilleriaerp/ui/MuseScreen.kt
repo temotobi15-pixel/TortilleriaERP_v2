@@ -320,19 +320,18 @@ fun MuseScreen(
             it.estado == EstadoPedido.LISTO) &&
             it.minutosParaRecogida() < 0
     }
+    // Una misma caja puede traer uuids de distintas
+    // epocas; para leerla se junta por nombre.
     val tiemposPorCaja = medidos
         .groupBy {
-            it.cajaUuid.ifBlank {
-                "nombre:" + it.origenTablet.ifBlank {
-                    "Caja sin nombre"
-                }
-            }
+            it.origenTablet.trim().lowercase()
+                .ifBlank { "caja sin nombre" }
         }
         .map { (_, ts) ->
             Triple(
                 ts.firstOrNull {
                     it.origenTablet.isNotBlank()
-                }?.origenTablet ?: "Caja sin nombre",
+                }?.origenTablet?.trim() ?: "Caja sin nombre",
                 ts.map { it.duracionVentaSeg }.average(),
                 ts.size
             )
@@ -387,6 +386,16 @@ fun MuseScreen(
                     "ubicación o costumbre."
             )
         }
+    }
+    if (totalSugerencias >= 10 &&
+        sugerenciasAceptadas * 2 >= totalSugerencias
+    ) {
+        mejorasMedidas.add(
+            "Las sugerencias están funcionando: " +
+                "$sugerenciasAceptadas aceptadas contra " +
+                "$sugerenciasDescartadas descartadas. " +
+                "Se quedan."
+        )
     }
     if (mejorasMedidas.isEmpty()) {
         mejorasMedidas.add(
@@ -503,7 +512,7 @@ fun MuseScreen(
                         (masAntiguo?.let {
                             " · el más antiguo: ${it.cliente}" +
                                 (diasAntiguo?.let { d ->
-                                    if (d > 0) " (hace $d días)" else " (hoy)"
+                                    if (d > 0) " (hace $d ${if (d == 1) "día" else "días"})" else " (hoy)"
                                 } ?: "")
                         } ?: ""),
                     modifier = Modifier.weight(1f)
@@ -692,9 +701,20 @@ fun MuseScreen(
                                     "los ${nombreDia(diaSemanaManana)}s " +
                                         "recientes"
                                 } else {
-                                    "los últimos " +
-                                        "$diasBaseRecomendacion días " +
-                                        "completos"
+                                    if (
+                                        diasBaseRecomendacion == 1
+                                    ) {
+                                        "un solo día completo " +
+                                            "(muestra corta: " +
+                                            "tómalo como pista, " +
+                                            "no como orden; los " +
+                                            "pedidos del día " +
+                                            "mandan)"
+                                    } else {
+                                        "los últimos " +
+                                            "$diasBaseRecomendacion " +
+                                            "días completos"
+                                    }
                                 }) +
                                 " más un colchón del 10%" +
                                 (if (recomendacionConTope) {
@@ -739,7 +759,11 @@ fun MuseScreen(
                 )
                 TarjetaMuse(
                     titulo = "🧭 Encuestas de aptitudes",
-                    valor = "${encuestas.size} respuesta(s)",
+                    valor = if (encuestas.size == 1) {
+                        "1 respuesta"
+                    } else {
+                        "${encuestas.size} respuestas"
+                    },
                     detalle = if (encuestas.isEmpty())
                         "cada empleado la responde en Actividades"
                     else "ya puedo cruzarlas al asignar tareas",
@@ -775,7 +799,12 @@ private fun TarjetaMuse(
             Spacer(Modifier.height(4.dp))
             Text(
                 valor,
-                fontSize = 24.sp,
+                fontSize = when {
+                    valor.length > 18 -> 17.sp
+                    valor.length > 11 -> 20.sp
+                    else -> 24.sp
+                },
+                lineHeight = 24.sp,
                 fontWeight = FontWeight.Bold,
                 color = CafeGarza
             )
@@ -833,8 +862,9 @@ private fun GraficaVentasPorHora(ventasPorHora: Map<Int, Long>) {
                                 Alignment.CenterHorizontally
                         ) {
                             Text(
-                                pesos(importe).removeSuffix(".00"),
+                                "$" + (importe / 100),
                                 fontSize = 11.sp,
+                                maxLines = 1,
                                 color = CafeClaro
                             )
                             Spacer(Modifier.height(4.dp))
@@ -855,9 +885,14 @@ private fun GraficaVentasPorHora(ventasPorHora: Map<Int, Long>) {
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                horaAmPm("$hora:00")
-                                    .replace(":00", ""),
+                                when {
+                                    hora == 0 -> "12a"
+                                    hora < 12 -> "${hora}a"
+                                    hora == 12 -> "12p"
+                                    else -> "${hora - 12}p"
+                                },
                                 fontSize = 12.sp,
+                                maxLines = 1,
                                 fontWeight = FontWeight.Bold,
                                 color = CafeGarza
                             )

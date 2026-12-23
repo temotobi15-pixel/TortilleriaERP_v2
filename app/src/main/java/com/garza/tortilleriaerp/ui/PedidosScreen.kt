@@ -1515,6 +1515,15 @@ private fun DialogoPedido(
                                 }
                                 fecha = v.fecha
                                 hora = v.hora
+                                if (v.nota.isNotBlank() &&
+                                    !nota.contains(v.nota)
+                                ) {
+                                    nota = if (nota.isBlank()) {
+                                        v.nota
+                                    } else {
+                                        nota.trim() + "; " + v.nota
+                                    }
+                                }
                                 if (v.abonoCentavos > 0) {
                                     abonoTexto = if (
                                         v.abonoCentavos % 100L == 0L
