@@ -449,31 +449,74 @@ suspend fun guardarTicket(
 }
 
 /*
- * Elimina un ticket guardado (POR_COBRAR) que ya no se necesita:
- * baja lógica (estado ELIMINADO) que viaja a todas las tablets
- * y desaparece de Tickets guardados y Administración. No se
- * borra el registro. Solo si sigue POR_COBRAR y sin abonos: con
- * dinero recibido no se elimina, se cobra o se devuelve.
- * Devuelve true si se eliminó.
+ * Elimina un ticket guardado (POR_COBRAR) que ya no se
+ * necesita: baja logica (estado ELIMINADO) que viaja a
+ * todas las tablets y desaparece de Tickets guardados y
+ * Administracion. No se borra el registro ni sus pagos:
+ * un abono ya recibido sigue en el corte.
+ *
+ * Con abono solo puede hacerlo Admin (compilacion 23:
+ * los tickets de pedido con abono no traian basurita y
+ * quedaban anidados sin poder quitarse). Si es el unico
+ * ticket vivo de su pedido, el pedido se cancela en la
+ * misma transaccion. Si queda otro ticket vivo del mismo
+ * pedido (duplicado), el pedido NO se cancela y su enlace
+ * se reapunta al ticket que queda.
+ * Devuelve true si se elimino.
  */
 suspend fun eliminarTicketGuardado(
-    db: AppDatabase, ticketId: Long
+    db: AppDatabase, ticketId: Long,
+    esAdmin: Boolean = false
 ): Boolean {
     val ahora = System.currentTimeMillis()
     val eliminado = db.withTransaction {
         val ticket = db.ticketDao().porId(ticketId)
             ?: return@withTransaction false
-        if (ticket.estado != EstadoTicket.POR_COBRAR ||
-            ticket.montoAbonadoCentavos > 0
-        ) return@withTransaction false
+        if (ticket.estado != EstadoTicket.POR_COBRAR) {
+            return@withTransaction false
+        }
+        if (ticket.montoAbonadoCentavos > 0 && !esAdmin) {
+            return@withTransaction false
+        }
         if (ticket.pedidoUuid.isNotBlank()) {
-            db.pedidoDao().porUuid(ticket.pedidoUuid)?.let { pedido ->
-                if (pedido.estado == EstadoPedido.PENDIENTE ||
+            val pedido = db.pedidoDao()
+                .porUuid(ticket.pedidoUuid)
+            if (pedido != null) {
+                val otrosVivos = db.ticketDao()
+                    .todosPorPedidoUuid(ticket.pedidoUuid)
+                    .filter {
+                        it.id != ticket.id &&
+                            (it.estado ==
+                                EstadoTicket.POR_COBRAR ||
+                                it.estado ==
+                                EstadoTicket.COBRADO)
+                    }
+                if (otrosVivos.isNotEmpty()) {
+                    // Duplicado: queda el ticket bueno y el
+                    // pedido sigue vivo, enlazado a ese.
+                    val canonico = otrosVivos.first()
+                    if (pedido.ticketUuid == ticket.uuid ||
+                        pedido.ticketUuid.isBlank()
+                    ) {
+                        db.pedidoDao().actualizar(
+                            pedido.copy(
+                                ticketUuid = canonico.uuid,
+                                actualizadoEn = ahora,
+                                pendienteSubir = true
+                            )
+                        )
+                    }
+                } else if (
+                    pedido.estado == EstadoPedido.PENDIENTE ||
                     pedido.estado == EstadoPedido.LISTO
                 ) {
+                    // Unico ticket vivo: cancelar pedido y
+                    // ticket juntos, nunca uno suelto.
                     db.pedidoDao().actualizar(
                         pedido.copy(
                             estado = EstadoPedido.CANCELADO,
+                            ticketUuid = pedido.ticketUuid
+                                .ifBlank { ticket.uuid },
                             actualizadoEn = ahora,
                             pendienteSubir = true
                         )
@@ -496,6 +539,7 @@ suspend fun eliminarTicketGuardado(
         registrarEventoMuse(db, TipoEventoMuse.TICKET_ELIMINADO)
         programarSubidaVentas(db)
         programarSubidaPedidos(db)
+        NotificacionesPedidos.reprogramar(db)
     }
     return eliminado
 }
@@ -754,10 +798,23 @@ suspend fun guardarPedidoConTicket(
     val pedidoId = db.withTransaction {
         val pedidoUuid = existente?.uuid?.takeIf { it.isNotBlank() }
             ?: UUID.randomUUID().toString()
-        val ticketPrevio = existente?.ticketUuid
+        // Ticket canonico: si el enlace apunta a un
+        // duplicado ya eliminado pero queda otro vivo del
+        // mismo pedido, se usa el vivo; nunca se crea un
+        // tercero anidado.
+        val ligados = db.ticketDao()
+            .todosPorPedidoUuid(pedidoUuid)
+        val ticketPrevio = ligados.firstOrNull {
+            it.uuid == existente?.ticketUuid &&
+                it.estado != EstadoTicket.ELIMINADO
+        } ?: ligados.firstOrNull {
+            it.estado == EstadoTicket.COBRADO
+        } ?: ligados.firstOrNull {
+            it.estado == EstadoTicket.POR_COBRAR
+        } ?: existente?.ticketUuid
             ?.takeIf { it.isNotBlank() }
             ?.let { db.ticketDao().porUuid(it) }
-            ?: db.ticketDao().porPedidoUuid(pedidoUuid)
+            ?: ligados.firstOrNull()
         val ticketCobrado = ticketPrevio != null &&
             ticketPrevio.estado == EstadoTicket.COBRADO
         val ticketUuid = if (ticketPrevio != null && !ticketCobrado &&
@@ -861,7 +918,9 @@ suspend fun guardarPedidoConTicket(
                 )
             }
         )
-        if (!ticketCobrado) {
+        if (!ticketCobrado &&
+            existente?.estado != EstadoPedido.CANCELADO
+        ) {
             val productos = db.productoDao().todosAhora()
             fun productoDe(linea: LineaPedidoEntrada): Long =
                 productos.firstOrNull { it.id == linea.productoId }?.id
@@ -1002,10 +1061,19 @@ suspend fun asegurarTicketsPedidosActivos(db: AppDatabase): Int {
                 val pedidoUuid = pedido.uuid.ifBlank {
                     UUID.randomUUID().toString()
                 }
-                var ticket = db.ticketDao()
-                    .porPedidoUuid(pedidoUuid)
-                    ?: pedido.ticketUuid.takeIf { it.isNotBlank() }
-                        ?.let { db.ticketDao().porUuid(it) }
+                val ligados = db.ticketDao()
+                    .todosPorPedidoUuid(pedidoUuid)
+                var ticket = ligados.firstOrNull {
+                    it.uuid == pedido.ticketUuid &&
+                        it.estado != EstadoTicket.ELIMINADO
+                } ?: ligados.firstOrNull {
+                    it.estado == EstadoTicket.COBRADO
+                } ?: ligados.firstOrNull {
+                    it.estado == EstadoTicket.POR_COBRAR
+                } ?: pedido.ticketUuid
+                    .takeIf { it.isNotBlank() }
+                    ?.let { db.ticketDao().porUuid(it) }
+                    ?: ligados.firstOrNull()
                 if (ticket != null &&
                     ticket.pedidoUuid.isNotBlank() &&
                     ticket.pedidoUuid != pedidoUuid
@@ -1051,8 +1119,23 @@ suspend fun asegurarTicketsPedidosActivos(db: AppDatabase): Int {
                     }
                     return@withTransaction false
                 }
-                // Sin ticket valido (nunca tuvo o fue borrado):
-                // crear el guardado desde las lineas del pedido.
+                // Ticket eliminado (compilacion 26): la baja
+                // manda SIEMPRE, aunque el pedido se haya
+                // tocado despues (reparto, enlace, bajada de
+                // otra tablet subia su actualizadoEn y la
+                // reconciliacion recreaba el ticket: el
+                // pedido de Ever #535 reaparecia al reabrir).
+                // Reabrir/editar de verdad ya revive o crea
+                // el ticket en cambiarEstadoPedido /
+                // guardarPedidoConTicket, no aqui. Si queda
+                // un duplicado vivo, arriba ya se eligio ese
+                // como canonico.
+                if (ticket != null &&
+                    ticket.estado == EstadoTicket.ELIMINADO
+                ) return@withTransaction false
+                // Sin ticket valido (nunca tuvo o el pedido
+                // se movio despues del borrado): crear el
+                // guardado desde las lineas del pedido.
                 val lineas = db.pedidoDao()
                     .lineasDePedido(pedido.id)
                 if (lineas.isEmpty()) {
@@ -1205,15 +1288,31 @@ suspend fun cambiarEstadoPedido(
 ): Boolean {
     val ahora = System.currentTimeMillis()
     val hecho = db.withTransaction {
-        val ticket = pedido.ticketUuid.takeIf { it.isNotBlank() }
+        val ligados = if (pedido.uuid.isBlank()) {
+            emptyList()
+        } else {
+            db.ticketDao().todosPorPedidoUuid(pedido.uuid)
+        }
+        val ticket = ligados.firstOrNull {
+            it.uuid == pedido.ticketUuid &&
+                it.estado != EstadoTicket.ELIMINADO
+        } ?: ligados.firstOrNull {
+            it.estado == EstadoTicket.COBRADO
+        } ?: ligados.firstOrNull {
+            it.estado == EstadoTicket.POR_COBRAR
+        } ?: pedido.ticketUuid.takeIf { it.isNotBlank() }
             ?.let { db.ticketDao().porUuid(it) }
-            ?: pedido.uuid.takeIf { it.isNotBlank() }
-                ?.let { db.ticketDao().porPedidoUuid(it) }
+            ?: ligados.firstOrNull()
         // Cancelar con abonos dejaria el dinero en el
         // limbo: se bloquea (la pantalla lo explica).
+        // Cuenta cualquier duplicado vivo con abono, no
+        // solo el canonico. Para quitarlo con abono, el
+        // Admin elimina el ticket en Ventas.
         if (estado == EstadoPedido.CANCELADO &&
-            ticket != null && ticket.montoAbonadoCentavos > 0 &&
-            ticket.estado != EstadoTicket.ELIMINADO
+            ligados.any {
+                it.estado == EstadoTicket.POR_COBRAR &&
+                    it.montoAbonadoCentavos > 0
+            }
         ) {
             return@withTransaction false
         }
@@ -1236,28 +1335,37 @@ suspend fun cambiarEstadoPedido(
                 pendienteSubir = true
             )
         )
-        if (ticket != null) {
-            when {
-                estado == EstadoPedido.CANCELADO &&
-                    ticket.estado == EstadoTicket.POR_COBRAR &&
-                    ticket.montoAbonadoCentavos == 0L ->
+        when {
+            estado == EstadoPedido.CANCELADO ->
+                // Todos los duplicados vivos sin abono se
+                // apagan con el pedido; ninguno queda
+                // cobrable suelto en Ventas.
+                ligados.filter {
+                    it.estado == EstadoTicket.POR_COBRAR &&
+                        it.montoAbonadoCentavos == 0L
+                }.forEach {
                     db.ticketDao().actualizar(
-                        ticket.copy(
+                        it.copy(
                             estado = EstadoTicket.ELIMINADO,
                             actualizadoEn = ahora,
                             pendienteSubir = true
                         )
                     )
-                estado == EstadoPedido.PENDIENTE &&
-                    ticket.estado == EstadoTicket.ELIMINADO ->
-                    db.ticketDao().actualizar(
-                        ticket.copy(
-                            estado = EstadoTicket.POR_COBRAR,
-                            actualizadoEn = ahora,
-                            pendienteSubir = true
-                        )
+                }
+            estado == EstadoPedido.PENDIENTE &&
+                ticket != null &&
+                ticket.estado == EstadoTicket.ELIMINADO &&
+                ligados.none {
+                    it.estado == EstadoTicket.POR_COBRAR ||
+                        it.estado == EstadoTicket.COBRADO
+                } ->
+                db.ticketDao().actualizar(
+                    ticket.copy(
+                        estado = EstadoTicket.POR_COBRAR,
+                        actualizadoEn = ahora,
+                        pendienteSubir = true
                     )
-            }
+                )
         }
         true
     }

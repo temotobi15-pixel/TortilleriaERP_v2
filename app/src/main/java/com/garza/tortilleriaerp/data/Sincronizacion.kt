@@ -1236,7 +1236,62 @@ private suspend fun subirVentas(
     }
 
     // ----- Tickets -----
-    val tickets = db.ticketDao().pendientesSubir()
+    // Tumba en la nube (26): si este POR_COBRAR pendiente
+    // ya fue ELIMINADO en la nube con marca mas nueva (lo
+    // borraron en otra tablet), no re-subirlo: eso
+    // resucitaba el ticket borrado en todas. Se aplica la
+    // baja aqui mismo. Si la baja de la nube es mas vieja
+    // que lo local (se revivio de verdad despues), lo
+    // local manda y sube normal.
+    var tickets = db.ticketDao().pendientesSubir()
+    try {
+        val porCobrarUuid = tickets.filter {
+            it.estado == EstadoTicket.POR_COBRAR &&
+                it.uuid.isNotBlank()
+        }.map { it.uuid }
+        val tumbas = mutableMapOf<String, Long>()
+        for (lote in porCobrarUuid.chunked(50)) {
+            val lista = lote.joinToString(",")
+            val respuesta = JSONArray(
+                peticion(
+                    "$url/rest/v1/ticket" +
+                        "?select=uuid,estado,actualizado_en" +
+                        "&uuid=in.($lista)",
+                    llave, "GET", null
+                )
+            )
+            for (i in 0 until respuesta.length()) {
+                val o = respuesta.getJSONObject(i)
+                if (o.optString("estado") ==
+                    EstadoTicket.ELIMINADO
+                ) {
+                    tumbas[o.optString("uuid")] = fechaMillis(
+                        o.optString("actualizado_en")
+                    )
+                }
+            }
+        }
+        if (tumbas.isNotEmpty()) {
+            tickets = tickets.filter { t ->
+                val tumba = tumbas[t.uuid]
+                if (tumba != null &&
+                    tumba >= t.actualizadoEn
+                ) {
+                    db.ticketDao().actualizar(
+                        t.copy(
+                            estado = EstadoTicket.ELIMINADO,
+                            actualizadoEn = tumba,
+                            pendienteSubir = false
+                        )
+                    )
+                    false
+                } else true
+            }
+        }
+    } catch (e: Exception) {
+        // Sin poder preguntar, se sube como antes; la
+        // tumba local de la bajada igual protege.
+    }
     if (tickets.isNotEmpty()) {
         val cuerpo = JSONArray()
         val sellados = tickets.map { t ->
@@ -1279,8 +1334,10 @@ private suspend fun subirVentas(
             })
             Triple(t, uuid, origen) to actualizado
         }
+        val subidosOk = mutableSetOf<Long>()
         try {
             subirLote(url, llave, "ticket", cuerpo)
+            subidosOk.addAll(tickets.map { it.id })
         } catch (e: Exception) {
             // Si el SQL de fin de día aún no se corre, las
             // columnas recibido/cambio no existen: reintentar
@@ -1293,15 +1350,41 @@ private suspend fun subirVentas(
                 cuerpo.getJSONObject(i).remove("pedido_uuid")
                 cuerpo.getJSONObject(i).remove("caja_uuid")
             }
-            subirLote(url, llave, "ticket", cuerpo)
+            try {
+                subirLote(url, llave, "ticket", cuerpo)
+                subidosOk.addAll(tickets.map { it.id })
+            } catch (e2: Exception) {
+                // Aislado por ticket (26): un ticket raro en
+                // el lote ya no bloquea a los demas; en
+                // especial la baja ELIMINADO sube aunque
+                // otro ticket falle (antes quedaba pendiente
+                // y la nube vieja lo resucitaba al bajar).
+                for (i in 0 until cuerpo.length()) {
+                    try {
+                        subirLote(
+                            url, llave, "ticket",
+                            JSONArray().put(
+                                cuerpo.getJSONObject(i)
+                            )
+                        )
+                        subidosOk.add(tickets[i].id)
+                    } catch (e3: Exception) {
+                        // Ese queda pendiente; los demas si.
+                    }
+                }
+                if (subidosOk.isEmpty()) throw e2
+            }
         }
         sellados.forEach { (datos, actualizado) ->
             val (t, uuid, origen) = datos
-            db.ticketDao().marcarSubido(
-                t.id, uuid, origen, actualizado, t.actualizadoEn
-            )
+            if (t.id in subidosOk) {
+                db.ticketDao().marcarSubido(
+                    t.id, uuid, origen, actualizado,
+                    t.actualizadoEn
+                )
+            }
         }
-        subidos += tickets.size
+        subidos += subidosOk.size
     }
 
     // ----- Líneas de ticket -----
@@ -1746,9 +1829,35 @@ private suspend fun bajarTicketsCompartidos(
         val actualizadoRemoto =
             fechaMillis(o.optString("actualizado_en"))
         // Lo local sin subir y más nuevo manda: no pisarlo.
+        // >= (26): con igual marca la copia de la nube
+        // pisaba la baja local y el ticket reaparecia.
         if (existente != null && existente.pendienteSubir &&
-            existente.actualizadoEn > actualizadoRemoto
+            existente.actualizadoEn >= actualizadoRemoto
         ) continue
+        // Tumba (26): un ELIMINADO local nunca lo revive un
+        // POR_COBRAR de la nube (otra tablet re-subio su
+        // copia vieja despues de la baja). La baja se
+        // re-sella mas nueva y pendiente para volver a
+        // ganar en la nube. Si en la nube se COBRO, eso si
+        // manda: el dinero ya entro en otra caja.
+        val estadoRemoto = o.optString(
+            "estado", EstadoTicket.POR_COBRAR
+        )
+        if (existente != null &&
+            existente.estado == EstadoTicket.ELIMINADO &&
+            estadoRemoto == EstadoTicket.POR_COBRAR
+        ) {
+            db.ticketDao().actualizar(
+                existente.copy(
+                    actualizadoEn = maxOf(
+                        System.currentTimeMillis(),
+                        actualizadoRemoto + 1
+                    ),
+                    pendienteSubir = true
+                )
+            )
+            continue
+        }
         val ahora = System.currentTimeMillis()
         val creadoRemoto =
             fechaMillis(o.optString("fecha_hora_creacion"))
@@ -1969,7 +2078,63 @@ private suspend fun subirPedidos(
     // con indicador visible. Antes subian en lote: un solo
     // error dejaba TODOS los pedidos nuevos sin llegar a la
     // nube, y la TV nunca los veia.
-    for (pedidoCrudo in db.pedidoDao().pendientesSubir()) {
+    // Tumba en la nube (26): un activo pendiente aqui que
+    // ya fue CANCELADO en la nube con marca mas nueva no
+    // se re-sube (resucitaba el pedido y su ticket); se
+    // aplica la cancelacion local. Cancelado mas viejo
+    // que lo local = se reabrio de verdad: sube normal.
+    var pedidosPendientes = db.pedidoDao().pendientesSubir()
+    try {
+        val activosUuid = pedidosPendientes.filter {
+            (it.estado == EstadoPedido.PENDIENTE ||
+                it.estado == EstadoPedido.LISTO) &&
+                it.uuid.isNotBlank()
+        }.map { it.uuid }
+        val tumbasPedido = mutableMapOf<String, Long>()
+        for (lote in activosUuid.chunked(50)) {
+            val lista = lote.joinToString(",")
+            val respuesta = JSONArray(
+                peticion(
+                    "$url/rest/v1/pedido" +
+                        "?select=uuid,estado,actualizado_en" +
+                        "&uuid=in.($lista)",
+                    llave, "GET", null
+                )
+            )
+            for (i in 0 until respuesta.length()) {
+                val o = respuesta.getJSONObject(i)
+                if (o.optString("estado") ==
+                    EstadoPedido.CANCELADO
+                ) {
+                    tumbasPedido[o.optString("uuid")] =
+                        fechaMillis(
+                            o.optString("actualizado_en")
+                        )
+                }
+            }
+        }
+        if (tumbasPedido.isNotEmpty()) {
+            pedidosPendientes = pedidosPendientes.filter { ped ->
+                val tumba = tumbasPedido[ped.uuid]
+                if (tumba != null &&
+                    tumba >= ped.actualizadoEn
+                ) {
+                    db.pedidoDao().actualizar(
+                        ped.copy(
+                            estado = EstadoPedido.CANCELADO,
+                            actualizadoEn = tumba,
+                            pendienteSubir = false,
+                            errorSync = ""
+                        )
+                    )
+                    false
+                } else true
+            }
+        }
+    } catch (e: Exception) {
+        // Sin poder preguntar, se sube como antes.
+    }
+    for (pedidoCrudo in pedidosPendientes) {
         // Fecha canonica antes de subir. Si se puede corregir
         // sin adivinar se corrige aqui mismo y sube; si no
         // (ej. "2026-24-20": no se sabe el mes) este pedido
@@ -2282,8 +2447,40 @@ private suspend fun bajarPedidos(
         val existente = db.pedidoDao().porUuid(uuid)
         val actualizadoRemoto = fechaMillis(o.optString("actualizado_en"))
         if (existente != null && existente.pendienteSubir &&
-            existente.actualizadoEn > actualizadoRemoto
+            existente.actualizadoEn >= actualizadoRemoto
         ) continue
+        // Tumba (26): un CANCELADO local no lo revive un
+        // activo de la nube (copia vieja re-subida por otra
+        // tablet); se re-sella y vuelve a subir. Igual si
+        // el ticket ligado ya esta ELIMINADO aqui y la baja
+        // es mas nueva que el pedido remoto: el pedido
+        // baja cancelado y pendiente, no activo (si no, la
+        // reconciliacion le recreaba ticket cobrable).
+        val estadoRemotoPedido = o.optString(
+            "estado", EstadoPedido.PENDIENTE
+        )
+        val remotoActivo =
+            estadoRemotoPedido == EstadoPedido.PENDIENTE ||
+                estadoRemotoPedido == EstadoPedido.LISTO
+        if (remotoActivo && existente != null &&
+            existente.estado == EstadoPedido.CANCELADO
+        ) {
+            db.pedidoDao().actualizar(
+                existente.copy(
+                    actualizadoEn = maxOf(
+                        System.currentTimeMillis(),
+                        actualizadoRemoto + 1
+                    ),
+                    pendienteSubir = true
+                )
+            )
+            continue
+        }
+        val ticketLigado = db.ticketDao().porPedidoUuid(uuid)
+        val bajaManda = remotoActivo &&
+            ticketLigado != null &&
+            ticketLigado.estado == EstadoTicket.ELIMINADO &&
+            ticketLigado.actualizadoEn >= actualizadoRemoto
         val ahora = System.currentTimeMillis()
         val creadoRemoto = fechaMillis(o.optString("creado_en"))
         val pedido = Pedido(
@@ -2292,16 +2489,20 @@ private suspend fun bajarPedidos(
             telefono = o.optString("telefono"),
             fechaRecogida = o.optString("fecha_recogida"),
             horaRecogida = o.optString("hora_recogida"),
-            estado = o.optString("estado", EstadoPedido.PENDIENTE),
+            estado = if (bajaManda) EstadoPedido.CANCELADO
+                else o.optString("estado", EstadoPedido.PENDIENTE),
             totalCentavos = o.optLong("total_centavos"),
             nota = o.optString("nota"),
             creadoPorNombre = o.optString("creado_por_nombre"),
             creadoEn = if (creadoRemoto > 0) creadoRemoto
                 else existente?.creadoEn ?: ahora,
             uuid = uuid,
-            actualizadoEn = if (actualizadoRemoto > 0)
+            actualizadoEn = if (bajaManda) maxOf(
+                System.currentTimeMillis(),
+                actualizadoRemoto + 1
+            ) else if (actualizadoRemoto > 0)
                 actualizadoRemoto else ahora,
-            pendienteSubir = false,
+            pendienteSubir = bajaManda,
             origenTablet = o.optString("origen_tablet"),
             ticketUuid = o.optString("ticket_uuid")
                 .ifBlank { existente?.ticketUuid ?: "" },
