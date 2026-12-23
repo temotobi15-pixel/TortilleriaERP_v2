@@ -783,14 +783,14 @@ fun interpretarPedidoVoz(
         ) j++
         val digitos = StringBuilder()
         var k = j
-        while (k < tokens.size && digitos.length < 12) {
+        while (k < tokens.size && digitos.length < 24) {
             val t = tokens[k]
             val siguiente = tokens.getOrNull(k + 1)
             val trasSiguiente = tokens.getOrNull(k + 2)
             when {
                 t.isNotEmpty() && t.all { it.isDigit() } -> {
                     digitos.append(
-                        t.take(12 - digitos.length)
+                        t.take(24 - digitos.length)
                     )
                     k++
                 }
@@ -825,11 +825,31 @@ fun interpretarPedidoVoz(
             // como telefono no debe inventar productos.
             apartar(iTelefono, k)
             val crudo = digitos.toString()
+            // El reconocedor a veces repite el telefono
+            // pegado o traslapado: "44 4483 3074 44 83 30 74"
+            // son 18 digitos, pero el numero es el primero
+            // de 10 y lo demas es su cola repetida. Tambien
+            // "4444833074 4444833074" duplicado completo.
+            val sinRepetir = when {
+                crudo.length == 20 &&
+                    crudo.take(10) == crudo.drop(10) ->
+                    crudo.take(10)
+                crudo.length in 11..19 &&
+                    crudo.take(10).endsWith(crudo.drop(10)) ->
+                    crudo.take(10)
+                crudo.length in 13..22 &&
+                    crudo.startsWith("52") &&
+                    crudo.drop(2).take(10)
+                        .endsWith(crudo.drop(12)) ->
+                    crudo.drop(2).take(10)
+                else -> crudo
+            }
             telefono = when {
-                crudo.length == 10 -> crudo
-                crudo.length == 12 &&
-                    crudo.startsWith("52") -> crudo.drop(2)
-                crudo.length in 7..9 -> crudo
+                sinRepetir.length == 10 -> sinRepetir
+                sinRepetir.length == 12 &&
+                    sinRepetir.startsWith("52") ->
+                    sinRepetir.drop(2)
+                sinRepetir.length in 7..9 -> sinRepetir
                 else -> ""
             }
             if (telefono.isBlank()) {
@@ -848,7 +868,9 @@ fun interpretarPedidoVoz(
     val marcadoresAbono = setOf(
         "deja", "dejo", "dejaron", "abono", "abona",
         "abonan", "abonaron", "anticipo", "deposito",
-        "pago", "paga", "pagaron"
+        "deposita", "depositaron", "aporta", "aporto",
+        "aportaron", "pago",
+        "paga", "pagaron", "pagado"
     )
     var iAbono = 0
     while (iAbono < tokens.size && abonoCentavos == 0L) {
@@ -907,6 +929,34 @@ fun interpretarPedidoVoz(
         val t = tokens[iFecha]
         when {
             apartados[iFecha] -> iFecha++
+            t == "dia" &&
+                numeroEnVoz(tokens, iFecha + 1) != null &&
+                (numeroEnVoz(tokens, iFecha + 1)?.first
+                    ?: 0.0) in 1.0..31.0 &&
+                (numeroEnVoz(tokens, iFecha + 1)?.first
+                    ?: 0.0) % 1.0 == 0.0 -> {
+                // "el dia 24" / "para el dia 24" sin mes.
+                val diaNum3 =
+                    numeroEnVoz(tokens, iFecha + 1)!!
+                try {
+                    var f = LocalDate.of(
+                        hoyFecha.year, hoyFecha.monthValue,
+                        diaNum3.first.toInt()
+                    )
+                    if (f < hoyFecha) f = f.plusMonths(1)
+                    val desde = if (iFecha > 0 &&
+                        tokens[iFecha - 1] in
+                        setOf("el", "para") &&
+                        !apartados[iFecha - 1]
+                    ) iFecha - 1 else iFecha
+                    fijarFecha(
+                        f, desde,
+                        iFecha + 1 + diaNum3.second
+                    )
+                } catch (e: Exception) {
+                    iFecha++
+                }
+            }
             t == "pasado" &&
                 tokens.getOrNull(iFecha + 1) == "manana" ->
                 fijarFecha(
@@ -1169,21 +1219,35 @@ fun interpretarPedidoVoz(
         "anticipo", "pago", "paga", "hoy", "manana",
         "para", "a", "el", "con", "telefono", "celular",
         "recoge", "recoger", "entrega", "entregar",
-        "llevar", "mostrador", "y", "e"
+        "llevar", "mostrador", "y", "e", "aporta",
+        "aporto", "dia", "numero", "nombre"
+    )
+    val marcadoresCliente = listOf(
+        listOf("a", "nombre", "de"),
+        listOf("nombre", "de"),
+        listOf("cliente", "es"),
+        listOf("para")
     )
     for (i in tokens.indices) {
-        if (tokens[i] != "para" || apartados[i]) continue
-        val siguiente = tokens.getOrNull(i + 1).orEmpty()
+        if (apartados[i]) continue
+        val marcadorCliente = marcadoresCliente
+            .firstOrNull { seq ->
+                i + seq.size <= tokens.size &&
+                    tokens.subList(i, i + seq.size) == seq
+            } ?: continue
+        val inicioNombre = i + marcadorCliente.size
+        val siguiente = tokens.getOrNull(inicioNombre)
+            .orEmpty()
         if (siguiente in setOf(
                 "el", "la", "llevar", "recoger", "hoy",
                 "manana", "que", "las", "atole", "tamal",
                 "tamales", "pozole", "corundas", "sopes",
                 "tortillas", "masa", "hoja", "hojas"
             ) || siguiente.isBlank() ||
-            apartados.getOrElse(i + 1) { true }
+            apartados.getOrElse(inicioNombre) { true }
         ) continue
         val partes = mutableListOf<Int>()
-        var j = i + 1
+        var j = inicioNombre
         while (j < tokens.size && partes.size < 4 &&
             !apartados[j] && tokens[j] !in cortesCliente &&
             numeroEnVoz(tokens, j) == null
@@ -1254,8 +1318,10 @@ fun interpretarPedidoVoz(
         if ("salada" in conjunto) conAlias.add("sal")
         if ("hoja" in conjunto) conAlias.add("hoja")
         // Masa rosa/verde/amarilla ES masa de dulce.
+        // OJO: conjunto trae RAICES (verde -> verd,
+        // rosada -> rosada, amarilla -> amarilla).
         val coloresMasa = setOf(
-            "rosa", "rosada", "rosado", "verde",
+            "rosa", "rosada", "rosado", "verd",
             "amarilla", "amarillo"
         )
         if (conjunto.any { it in coloresMasa } &&
@@ -1267,7 +1333,8 @@ fun interpretarPedidoVoz(
         val distintivas = setOf(
             "dulc", "salada", "sal", "atol", "harina",
             "maiz", "chico", "chica", "grand", "normal",
-            "pozolero", "pozolera", "preparada", "hoja"
+            "pozolero", "pozolera", "preparada", "hoja",
+            "color", "corunda"
         )
         var mejor: Producto? = null
         var mejorPuntos = 0
@@ -1294,13 +1361,24 @@ fun interpretarPedidoVoz(
             distintivas.forEach { d ->
                 if (d in conAlias && d in completo) puntos += 12
                 if (d in conAlias && d !in completo &&
-                    d in setOf("dulc", "salada", "atol", "hoja")
+                    d in setOf(
+                        "dulc", "salada", "atol", "hoja",
+                        "color", "corunda"
+                    )
                 ) puntos -= 14
+                // Variante no dicha no se inventa: tortillas
+                // a secas no son "de color", masa a secas no
+                // es de corundas ni de atole.
                 if (d in completo && d !in conAlias &&
-                    d in setOf("dulc", "atol", "hoja")
+                    d in setOf(
+                        "dulc", "atol", "hoja", "color",
+                        "corunda"
+                    )
                 ) puntos -= 10
             }
-            if (p.variante.equals("Normal", true)) puntos += 3
+            if (normalizarVoz(p.variante)
+                    .split(" ").contains("normal")
+            ) puntos += 5
             // Nombre con palabras no dichas (Hojas DE TAMAL
             // cuando solo dijeron "tamales") resta un poco.
             puntos -= (nombre.size - coincideNombre) * 2
