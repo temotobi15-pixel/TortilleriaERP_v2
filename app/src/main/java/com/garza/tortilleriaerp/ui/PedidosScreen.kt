@@ -113,7 +113,8 @@ fun PedidosScreen(
     db: AppDatabase,
     usuario: Usuario,
     onVolver: () -> Unit,
-    onImprimirAbono: ((folio: Long) -> Unit)? = null
+    onImprimirAbono: ((folio: Long) -> Unit)? = null,
+    onCompartirPedido: ((pedidoId: Long) -> Unit)? = null
 ) {
     val alcance = rememberCoroutineScope()
     val contexto = LocalContext.current
@@ -680,7 +681,12 @@ fun PedidosScreen(
                                         )
                                     }
                                 },
-                                onEditar = { editando = pedido }
+                                onEditar = { editando = pedido },
+                                onCompartir =
+                                    onCompartirPedido?.let {
+                                        compartir ->
+                                        { compartir(pedido.id) }
+                                    }
                             )
                         }
                     }
@@ -702,7 +708,11 @@ fun PedidosScreen(
                                 )
                             }
                         },
-                        onEditar = { editando = pedido }
+                        onEditar = { editando = pedido },
+                        onCompartir =
+                            onCompartirPedido?.let { compartir ->
+                                { compartir(pedido.id) }
+                            }
                     )
                 }
             }
@@ -936,7 +946,8 @@ private fun TarjetaPedido(
     hoy: String = hoyFechaDia(),
     onEstado: (String) -> Unit,
     onAsignar: (Usuario?) -> Unit = {},
-    onEditar: () -> Unit
+    onEditar: () -> Unit,
+    onCompartir: (() -> Unit)? = null
 ) {
     var mostrarSelector by remember { mutableStateOf(false) }
     val abonado = ticket?.montoAbonadoCentavos ?: 0
@@ -1194,6 +1205,14 @@ private fun TarjetaPedido(
                     color = VerdeOscuro,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
+                )
+            }
+            if (onCompartir != null) {
+                Spacer(Modifier.height(8.dp))
+                BotonSecundarioGarza(
+                    texto = "Compartir ticket",
+                    onClick = onCompartir,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
             when {

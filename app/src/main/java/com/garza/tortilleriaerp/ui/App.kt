@@ -1,5 +1,6 @@
 package com.garza.tortilleriaerp.ui
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +26,8 @@ import com.garza.tortilleriaerp.data.NotificacionesPedidos
 import com.garza.tortilleriaerp.data.iniciarVigilanciaRed
 import com.garza.tortilleriaerp.data.programarSincronizacionAutomatica
 import com.garza.tortilleriaerp.data.sembrarSiHaceFalta
+import com.garza.tortilleriaerp.util.compartirPedido
+import com.garza.tortilleriaerp.util.compartirTicket
 import com.garza.tortilleriaerp.util.hoyFechaDia
 import com.garza.tortilleriaerp.util.imprimirAbono
 import com.garza.tortilleriaerp.util.imprimirTicket
@@ -156,6 +159,15 @@ fun GarzaApp(db: AppDatabase) {
                 onTurno = { pantalla = Pantalla.TURNO },
                 onImprimir = { folio ->
                     alcance.launch { imprimirTicket(contexto, db, folio) }
+                },
+                onCompartir = { folio ->
+                    alcance.launch {
+                        compartirTicket(contexto, db, folio)?.let {
+                            Toast.makeText(
+                                contexto, it, Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                 }
             )
         }
@@ -174,6 +186,15 @@ fun GarzaApp(db: AppDatabase) {
                 },
                 onImprimir = { folio ->
                     alcance.launch { imprimirTicket(contexto, db, folio) }
+                },
+                onCompartir = { folio ->
+                    alcance.launch {
+                        compartirTicket(contexto, db, folio)?.let {
+                            Toast.makeText(
+                                contexto, it, Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                 }
             )
         }
@@ -189,6 +210,15 @@ fun GarzaApp(db: AppDatabase) {
                 diaCerrado = diaCerrado,
                 onImprimirAbono = { folio ->
                     alcance.launch { imprimirAbono(contexto, db, folio) }
+                },
+                onCompartir = { folio ->
+                    alcance.launch {
+                        compartirTicket(contexto, db, folio)?.let {
+                            Toast.makeText(
+                                contexto, it, Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                 }
             )
         }
@@ -271,6 +301,17 @@ fun GarzaApp(db: AppDatabase) {
                     alcance.launch {
                         imprimirAbono(contexto, db, folio)
                     }
+                },
+                onCompartirPedido = { pedidoId ->
+                    alcance.launch {
+                        compartirPedido(
+                            contexto, db, pedidoId
+                        )?.let {
+                            Toast.makeText(
+                                contexto, it, Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                 }
             )
         }
@@ -280,7 +321,18 @@ fun GarzaApp(db: AppDatabase) {
             MostradorScreen(
                 db = db,
                 usuario = usuario,
-                onVolver = { pantalla = Pantalla.INICIO }
+                onVolver = { pantalla = Pantalla.INICIO },
+                onCompartirPedido = { pedidoId ->
+                    alcance.launch {
+                        compartirPedido(
+                            contexto, db, pedidoId
+                        )?.let {
+                            Toast.makeText(
+                                contexto, it, Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
             )
         }
         pantalla == Pantalla.ACTIVIDADES &&

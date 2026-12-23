@@ -77,7 +77,8 @@ private enum class DiaMostrador { HOY, MANANA, PROXIMOS }
 fun MostradorScreen(
     db: AppDatabase,
     usuario: Usuario,
-    onVolver: () -> Unit
+    onVolver: () -> Unit,
+    onCompartirPedido: ((pedidoId: Long) -> Unit)? = null
 ) {
     val alcance = rememberCoroutineScope()
     val hoy = hoyFechaDia()
@@ -243,7 +244,11 @@ fun MostradorScreen(
                     mostrarResponsable = verTodos,
                     onEstado = { estado ->
                         cambiarEstado(pedido, estado)
-                    }
+                    },
+                    onCompartir =
+                        onCompartirPedido?.let { compartir ->
+                            { compartir(pedido.id) }
+                        }
                 )
             }
         }
@@ -279,7 +284,8 @@ private fun TarjetaMostrador(
     hoy: String,
     ahora: LocalDateTime,
     mostrarResponsable: Boolean,
-    onEstado: (String) -> Unit
+    onEstado: (String) -> Unit,
+    onCompartir: (() -> Unit)? = null
 ) {
     val abonado = ticket?.montoAbonadoCentavos ?: 0
     val saldo = ticket?.saldoCentavos() ?: pedido.totalCentavos
@@ -402,6 +408,14 @@ private fun TarjetaMostrador(
                 Text(
                     "Nota: ${pedido.nota}",
                     color = CafeClaro
+                )
+            }
+            if (onCompartir != null) {
+                Spacer(Modifier.height(8.dp))
+                BotonSecundarioGarza(
+                    texto = "Compartir ticket",
+                    onClick = onCompartir,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
             Spacer(Modifier.height(8.dp))

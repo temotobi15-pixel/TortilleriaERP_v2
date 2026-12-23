@@ -143,7 +143,8 @@ fun VentasScreen(
     onRecibos: () -> Unit,
     onCaja: () -> Unit,
     onTurno: () -> Unit,
-    onImprimir: ((folio: Long) -> Unit)? = null
+    onImprimir: ((folio: Long) -> Unit)? = null,
+    onCompartir: ((folio: Long) -> Unit)? = null
 ) {
     val alcance = rememberCoroutineScope()
     val estadoMenu = rememberDrawerState(DrawerValue.Closed)
@@ -231,6 +232,9 @@ fun VentasScreen(
     var mostrarGuardados by remember { mutableStateOf(false) }
     var guardando by remember { mutableStateOf(false) }
     var folioParaImprimir by remember { mutableStateOf<Long?>(null) }
+    var hayImpresoraGuardado by remember {
+        mutableStateOf(false)
+    }
 
     // Pestañas: base + categorías dadas de alta en Productos +
     // las que ya usan los productos (arreglo 7).
@@ -533,7 +537,11 @@ fun VentasScreen(
                 "Ticket guardado sin cobrar, folio $folio"
             val mac = db.configuracionDao()
                 .obtener()?.impresoraMac
-            if (onImprimir != null && !mac.isNullOrBlank()) {
+            hayImpresoraGuardado =
+                onImprimir != null && !mac.isNullOrBlank()
+            if (folio > 0 &&
+                (hayImpresoraGuardado || onCompartir != null)
+            ) {
                 folioParaImprimir = folio
             }
         }
@@ -1170,6 +1178,13 @@ fun VentasScreen(
                                         color = CafeClaro
                                     )
                                 }
+                                if (onCompartir != null) {
+                                    TextButton(onClick = {
+                                        onCompartir(ticket.id)
+                                    }) {
+                                        Text("Compartir")
+                                    }
+                                }
                                 if (ticket.montoAbonadoCentavos == 0L) {
                                     IconButton(onClick = {
                                         ticketAEliminar = ticket
@@ -1252,18 +1267,43 @@ fun VentasScreen(
         )
     }
 
-    // Tras Guardar sin cobrar también se pregunta si se imprime.
+    // Tras Guardar sin cobrar: imprimir y/o compartir el
+    // ticket como imagen (WhatsApp) para reenviarlo a mano.
     val folioImprimir = folioParaImprimir
     if (folioImprimir != null) {
         AlertDialog(
             onDismissRequest = { },
             title = { Text("Ticket #$folioImprimir guardado") },
-            text = { Text("¿Imprimir el ticket?") },
+            text = {
+                Column {
+                    Text(
+                        if (hayImpresoraGuardado)
+                            "¿Imprimir o compartir el ticket?"
+                        else "¿Compartir el ticket?"
+                    )
+                    if (hayImpresoraGuardado &&
+                        onCompartir != null
+                    ) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(onClick = {
+                            folioParaImprimir = null
+                            onImprimir?.invoke(folioImprimir)
+                        }) { Text("Sí, imprimir") }
+                    }
+                }
+            },
             confirmButton = {
-                TextButton(onClick = {
-                    folioParaImprimir = null
-                    onImprimir?.invoke(folioImprimir)
-                }) { Text("Sí, imprimir") }
+                if (onCompartir != null) {
+                    TextButton(onClick = {
+                        folioParaImprimir = null
+                        onCompartir(folioImprimir)
+                    }) { Text("Compartir") }
+                } else {
+                    TextButton(onClick = {
+                        folioParaImprimir = null
+                        onImprimir?.invoke(folioImprimir)
+                    }) { Text("Sí, imprimir") }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { folioParaImprimir = null }) {

@@ -84,7 +84,9 @@ fun RecibosScreen(
     // Con el día cerrado no se registran abonos (paso 5 lo pasa).
     diaCerrado: Boolean = false,
     // Recibo de abono impreso (paso 5). Siempre se pregunta antes.
-    onImprimirAbono: ((folio: Long) -> Unit)? = null
+    onImprimirAbono: ((folio: Long) -> Unit)? = null,
+    // Compartir ticket como imagen/texto (22).
+    onCompartir: ((folio: Long) -> Unit)? = null
 ) {
     var busqueda by remember { mutableStateOf("") }
     var seleccionado by remember { mutableStateOf<Ticket?>(null) }
@@ -105,7 +107,8 @@ fun RecibosScreen(
             onVolver = { seleccionado = null },
             onReimprimir = onReimprimir,
             diaCerrado = diaCerrado,
-            onImprimirAbono = onImprimirAbono
+            onImprimirAbono = onImprimirAbono,
+            onCompartir = onCompartir
         )
         return
     }
@@ -220,7 +223,8 @@ private fun DetalleRecibo(
     onVolver: () -> Unit,
     onReimprimir: ((folio: Long) -> Unit)? = null,
     diaCerrado: Boolean = false,
-    onImprimirAbono: ((folio: Long) -> Unit)? = null
+    onImprimirAbono: ((folio: Long) -> Unit)? = null,
+    onCompartir: ((folio: Long) -> Unit)? = null
 ) {
     val alcance = rememberCoroutineScope()
     var ticket by remember { mutableStateOf(ticketInicial) }
@@ -333,13 +337,27 @@ private fun DetalleRecibo(
                 ) + " • " + textoFormaPago(ticket.formaPago),
                 color = CafeClaro
             )
-            if (onReimprimir != null) {
+            if (onReimprimir != null || onCompartir != null) {
                 Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = { onReimprimir(ticket.id) }) {
-                    Text(
-                        if (esPorCobrar) "Imprimir cuenta"
-                        else "Reimprimir recibo"
-                    )
+                Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onReimprimir != null) {
+                        OutlinedButton(
+                            onClick = { onReimprimir(ticket.id) }
+                        ) {
+                            Text(
+                                if (esPorCobrar) "Imprimir cuenta"
+                                else "Reimprimir recibo"
+                            )
+                        }
+                    }
+                    if (onCompartir != null) {
+                        OutlinedButton(
+                            onClick = { onCompartir(ticket.id) }
+                        ) { Text("Compartir") }
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))

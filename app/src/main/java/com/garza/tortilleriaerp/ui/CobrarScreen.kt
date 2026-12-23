@@ -108,7 +108,8 @@ fun CobrarScreen(
     configuracion: Configuracion?,
     onVolver: () -> Unit,
     onCobrado: (folio: Long) -> Unit,
-    onImprimir: ((folio: Long) -> Unit)? = null
+    onImprimir: ((folio: Long) -> Unit)? = null,
+    onCompartir: ((folio: Long) -> Unit)? = null
 ) {
     val alcance = rememberCoroutineScope()
     var formaPago by remember { mutableStateOf(FormaPago.EFECTIVO) }
@@ -378,14 +379,31 @@ fun CobrarScreen(
             text = {
                 Text(
                     "Sin impresora configurada. Se elige en " +
-                        "Diseño del ticket."
+                        "Diseño del ticket. Puedes compartir " +
+                        "el ticket como imagen."
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    folioSinImpresora = null
-                    onCobrado(folioAviso)
-                }) { Text("Aceptar") }
+                if (onCompartir != null) {
+                    TextButton(onClick = {
+                        folioSinImpresora = null
+                        onCompartir(folioAviso)
+                        onCobrado(folioAviso)
+                    }) { Text("Compartir") }
+                } else {
+                    TextButton(onClick = {
+                        folioSinImpresora = null
+                        onCobrado(folioAviso)
+                    }) { Text("Aceptar") }
+                }
+            },
+            dismissButton = {
+                if (onCompartir != null) {
+                    TextButton(onClick = {
+                        folioSinImpresora = null
+                        onCobrado(folioAviso)
+                    }) { Text("Aceptar") }
+                }
             }
         )
     }
@@ -396,7 +414,19 @@ fun CobrarScreen(
         AlertDialog(
             onDismissRequest = { },
             title = { Text("Ticket #$folio cobrado") },
-            text = { Text("¿Imprimir ticket?") },
+            text = {
+                Column {
+                    Text("¿Imprimir o compartir el ticket?")
+                    if (onCompartir != null) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(onClick = {
+                            folioParaImprimir = null
+                            onCompartir(folio)
+                            onCobrado(folio)
+                        }) { Text("Compartir") }
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     folioParaImprimir = null

@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Solo la carpeta de caché donde se descarga el APK de la
-     actualización automática. Nada más se comparte. -->
 <paths>
-    <cache-path
-        name="actualizaciones"
-        path="actualizaciones/" />
+    <!-- APK descargado para actualizar (Actualizacion.kt). -->
+    <cache-path name="actualizaciones" path="actualizaciones/" />
+    <!-- Imagen PNG del ticket/pedido para compartir (22). -->
+    <cache-path name="tickets" path="tickets/" />
 </paths>
