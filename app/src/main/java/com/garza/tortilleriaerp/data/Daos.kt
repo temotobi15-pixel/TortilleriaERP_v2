@@ -306,7 +306,7 @@ interface TicketDao {
     // Sync fase 2a: pendientes de subir a Supabase.
     @Query(
         "SELECT * FROM Ticket WHERE pendienteSubir = 1 " +
-            "ORDER BY fechaHoraCreacion LIMIT 200"
+            "ORDER BY fechaHoraCreacion DESC LIMIT 500"
     )
     suspend fun pendientesSubir(): List<Ticket>
 
@@ -764,14 +764,17 @@ interface PedidoDao {
     suspend fun porId(id: Long): Pedido?
 
     @Query(
+        // Mas nuevo primero (28): un pendiente viejo atorado
+        // nunca debe tapar los pedidos de hoy detras del
+        // limite; los viejos suben en las siguientes vueltas.
         "SELECT * FROM Pedido WHERE pendienteSubir = 1 " +
-            "ORDER BY creadoEn LIMIT 200"
+            "ORDER BY creadoEn DESC LIMIT 500"
     )
     suspend fun pendientesSubir(): List<Pedido>
 
     @Query(
         "SELECT * FROM PedidoLinea WHERE pendienteSubir = 1 " +
-            "ORDER BY pedidoId, id LIMIT 500"
+            "ORDER BY pedidoId, id LIMIT 2000"
     )
     suspend fun lineasPendientesSubir(): List<PedidoLinea>
 
@@ -811,6 +814,12 @@ interface PedidoDao {
         "UPDATE Pedido SET errorSync = :error WHERE id = :id"
     )
     suspend fun marcarErrorSync(id: Long, error: String)
+
+    @Query(
+        "UPDATE PedidoLinea SET pendienteSubir = 1 " +
+            "WHERE id = :id"
+    )
+    suspend fun marcarLineaPendiente(id: Long)
 
     @Query(
         "UPDATE PedidoLinea SET pendienteSubir = 0, uuid = :uuid, " +

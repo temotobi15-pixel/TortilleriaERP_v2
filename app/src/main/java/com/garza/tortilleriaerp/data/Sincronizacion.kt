@@ -22,6 +22,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.util.UUID
 import com.garza.tortilleriaerp.util.normalizarFechaPedido
 
@@ -294,7 +295,18 @@ private fun lanzarTrabajoAutomatico(db: AppDatabase) {
                     subidaPendiente = false
                     break
                 }
-                r.ok -> delay(800)
+                r.ok && generacion != generacionAuto ->
+                    delay(800)
+                r.ok -> {
+                    // Quedan pendientes que esta vuelta no
+                    // pudo subir (p. ej. responsable sin SQL
+                    // de reparto): reintentar con espera
+                    // creciente, no cada 800 ms acaparando
+                    // el candado de sincronizacion (28).
+                    delay(esperaReintento)
+                    esperaReintento =
+                        (esperaReintento * 2).coerceAtMost(60_000L)
+                }
                 else -> {
                     if (!subidaPendiente && pendientes == 0) break
                     _estadoSync.value = _estadoSync.value.copy(
@@ -536,6 +548,19 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 // Pedidos/tickets recien bajados: avisos
                 // al momento si me asignaron algo proximo.
                 NotificacionesPedidos.reprogramar(db)
+                // Si esta vuelta (de pantalla, cada 45 s)
+                // dejo pendientes y no hay trabajo automatico
+                // corriendo, se programa el reintento en
+                // segundo plano: cerrar la pantalla ya no
+                // deja pedidos sin subir hasta volver a
+                // abrirla (28).
+                if ((pendientes > 0 ||
+                        pendientesPedidos > 0) &&
+                    trabajoAuto?.isActive != true
+                ) {
+                    subidaPendiente = true
+                    lanzarTrabajoAutomatico(db)
+                }
                 if (errorCatalogo == null && errorVentas == null &&
                     errorTickets == null && errorPedidos == null
                 ) {
@@ -2073,6 +2098,37 @@ private suspend fun subirPedidos(
     var subidos = 0
     var primerError: Exception? = null
 
+    // Auto-reparacion (28): un pedido activo que quedo con
+    // pendienteSubir=0 pero sin uuid o con error de subida
+    // nunca iba a reintentarse solo (nadie lo volvia a
+    // marcar) y en los demas aparatos no existia. Se vuelve
+    // a marcar pendiente aqui y sube en esta misma vuelta;
+    // igual sus lineas sin uuid. Lo ya subido bien (uuid y
+    // sin error) no se toca: no se re-sube nada de mas.
+    try {
+        for (activo in db.pedidoDao().activosAhora()) {
+            if (!activo.pendienteSubir &&
+                (activo.uuid.isBlank() ||
+                    activo.errorSync.isNotBlank())
+            ) {
+                db.pedidoDao().actualizar(
+                    activo.copy(pendienteSubir = true)
+                )
+                for (linea in db.pedidoDao()
+                    .lineasDePedido(activo.id)) {
+                    if (!linea.pendienteSubir &&
+                        linea.uuid.isBlank()
+                    ) {
+                        db.pedidoDao()
+                            .marcarLineaPendiente(linea.id)
+                    }
+                }
+            }
+        }
+    } catch (e: Exception) {
+        // La reparacion nunca atora la subida normal.
+    }
+
     // Un pedido a la vez: si uno falla (dato raro, red a
     // medias), los demas igual suben y ese queda pendiente
     // con indicador visible. Antes subian en lote: un solo
@@ -2960,5 +3016,15 @@ private fun fechaMillis(texto: String): Long =
     try {
         Instant.parse(texto).toEpochMilli()
     } catch (e: Exception) {
-        0L
+        // Supabase devuelve timestamptz como
+        // "2026-12-24T13:00:00+00:00", que Instant.parse NO
+        // acepta: devolvia 0 y toda comparacion de marcas
+        // (bajada, tumbas, lo local mas nuevo manda) quedaba
+        // ciega. OffsetDateTime si lo lee (28).
+        try {
+            OffsetDateTime.parse(texto).toInstant()
+                .toEpochMilli()
+        } catch (e2: Exception) {
+            0L
+        }
     }
