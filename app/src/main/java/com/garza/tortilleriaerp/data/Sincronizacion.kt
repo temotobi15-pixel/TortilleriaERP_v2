@@ -2374,8 +2374,40 @@ private suspend fun subirPedidos(
  */
 private suspend fun reconciliarPedidosConTickets(db: AppDatabase) {
     val ahora = System.currentTimeMillis()
-    // Activos de cualquier fecha: un pendiente viejo cuyo
-    // ticket se cobro tambien debe pasar a Entregado aqui.
+    val hoy = java.time.LocalDate.now().toString()
+    // Rescate (29): un pedido de hoy/manana pagado completo
+    // AL CAPTURARLO (cobro casi al mismo tiempo que su
+    // creacion, p. ej. Karla/Raquel el 24 dic) se marco
+    // ENTREGADO solo por ser de hoy y desaparecio de Hoy
+    // sin entregarse. Vuelve a PENDIENTE ("Pagado · falta
+    // entregar") y sube; entregarlo de verdad sigue siendo
+    // Marcar listo -> Entregar, o cobrar en Ventas.
+    for (pedido in db.pedidoDao().desdeFechaAhora(hoy)) {
+        if (pedido.estado != EstadoPedido.ENTREGADO) continue
+        val ticket = pedido.ticketUuid.takeIf { it.isNotBlank() }
+            ?.let { db.ticketDao().porUuid(it) }
+            ?: pedido.uuid.takeIf { it.isNotBlank() }
+                ?.let { db.ticketDao().porPedidoUuid(it) }
+            ?: continue
+        val cobro = ticket.fechaHoraCobro ?: continue
+        if (ticket.estado == EstadoTicket.COBRADO &&
+            pedido.creadoEn > 0 &&
+            cobro <= pedido.creadoEn + 5 * 60_000L
+        ) {
+            db.pedidoDao().actualizar(
+                pedido.copy(
+                    estado = EstadoPedido.PENDIENTE,
+                    ticketUuid = ticket.uuid,
+                    actualizadoEn = ahora,
+                    pendienteSubir = true
+                )
+            )
+        }
+    }
+    // Activos de cualquier fecha: solo un pedido LISTO cuyo
+    // ticket se cobro pasa a Entregado aqui. Pagado por
+    // adelantado y aun PENDIENTE NO es entregado, aunque
+    // la recogida sea hoy (29: desaparecia de la lista).
     for (pedido in db.pedidoDao().activosAhora()) {
         if (pedido.estado == EstadoPedido.ENTREGADO ||
             pedido.estado == EstadoPedido.CANCELADO
@@ -2386,9 +2418,7 @@ private suspend fun reconciliarPedidosConTickets(db: AppDatabase) {
                 ?.let { db.ticketDao().porPedidoUuid(it) }
             ?: continue
         if (ticket.estado == EstadoTicket.COBRADO &&
-            pedido.puedeEntregarseSolo(
-                java.time.LocalDate.now().toString()
-            )
+            pedido.estado == EstadoPedido.LISTO
         ) {
             db.pedidoDao().actualizar(
                 pedido.copy(

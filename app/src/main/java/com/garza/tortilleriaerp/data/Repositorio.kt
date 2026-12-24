@@ -649,13 +649,10 @@ suspend fun registrarAbono(
         )
         if (quedaCobrado && ticket.pedidoUuid.isNotBlank()) {
             db.pedidoDao().porUuid(ticket.pedidoUuid)?.let { pedido ->
-                // Liquidar por adelantado no entrega: solo
-                // Entregado si Listo o recogida hoy/vencida;
-                // si no, queda "Pagado · falta entregar".
-                if ((pedido.estado == EstadoPedido.PENDIENTE ||
-                    pedido.estado == EstadoPedido.LISTO) &&
-                    pedido.puedeEntregarseSolo(hoyFechaDia())
-                ) {
+                // Liquidar con abono NO entrega (29): solo
+                // si ya estaba Listo; si no, queda activo
+                // "Pagado · falta entregar" aunque recoja hoy.
+                if (pedido.estado == EstadoPedido.LISTO) {
                     db.pedidoDao().actualizar(
                         pedido.copy(
                             estado = EstadoPedido.ENTREGADO,
@@ -861,14 +858,12 @@ suspend fun guardarPedidoConTicket(
         }
         val abonoCierra = abonoCentavos > 0 && !hayPorPesar &&
             abonadoPrevio + abonoCentavos >= total && total > 0
-        val estadoPedido = when {
-            existente == null -> EstadoPedido.PENDIENTE
-            abonoCierra &&
-                existente.puedeEntregarseSolo(hoyFechaDia()) &&
-                existente.estado != EstadoPedido.CANCELADO ->
-                EstadoPedido.ENTREGADO
-            else -> existente?.estado ?: EstadoPedido.PENDIENTE
-        }
+        // Liquidar al capturar/editar NO entrega (29):
+        // queda activo "Pagado · falta entregar" aunque
+        // la recogida sea hoy. Entregado solo al cobrar
+        // en Ventas o con el boton ya pagado.
+        val estadoPedido = existente?.estado
+            ?: EstadoPedido.PENDIENTE
         val pedido = Pedido(
             id = existente?.id ?: 0,
             cliente = cliente,
