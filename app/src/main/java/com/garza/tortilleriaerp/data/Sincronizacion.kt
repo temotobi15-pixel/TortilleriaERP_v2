@@ -2134,11 +2134,17 @@ private suspend fun subirPedidos(
     // con indicador visible. Antes subian en lote: un solo
     // error dejaba TODOS los pedidos nuevos sin llegar a la
     // nube, y la TV nunca los veia.
-    // Tumba en la nube (26): un activo pendiente aqui que
-    // ya fue CANCELADO en la nube con marca mas nueva no
-    // se re-sube (resucitaba el pedido y su ticket); se
-    // aplica la cancelacion local. Cancelado mas viejo
-    // que lo local = se reabrio de verdad: sube normal.
+    // Estado en la nube manda sobre copias viejas (30):
+    // un aparato que toco el pedido (reparto, enlace de
+    // ticket, edicion) lo deja pendiente con marca nueva
+    // aunque su estado sea viejo; al subir pisaba el
+    // LISTO/CANCELADO de la nube y el pedido se
+    // desmarcaba o resucitaba. Antes de subir se pregunta
+    // el estado en la nube y nunca se regresa un estado:
+    // LISTO no vuelve a PENDIENTE (la app no tiene ese
+    // boton) y CANCELADO no resucita salvo reapertura
+    // real, que revive su ticket con marca posterior a
+    // la cancelacion.
     var pedidosPendientes = db.pedidoDao().pendientesSubir()
     try {
         val activosUuid = pedidosPendientes.filter {
@@ -2146,7 +2152,7 @@ private suspend fun subirPedidos(
                 it.estado == EstadoPedido.LISTO) &&
                 it.uuid.isNotBlank()
         }.map { it.uuid }
-        val tumbasPedido = mutableMapOf<String, Long>()
+        val nubePedido = mutableMapOf<String, Pair<String, Long>>()
         for (lote in activosUuid.chunked(50)) {
             val lista = lote.joinToString(",")
             val respuesta = JSONArray(
@@ -2159,32 +2165,71 @@ private suspend fun subirPedidos(
             )
             for (i in 0 until respuesta.length()) {
                 val o = respuesta.getJSONObject(i)
-                if (o.optString("estado") ==
-                    EstadoPedido.CANCELADO
-                ) {
-                    tumbasPedido[o.optString("uuid")] =
-                        fechaMillis(
-                            o.optString("actualizado_en")
-                        )
-                }
+                nubePedido[o.optString("uuid")] =
+                    o.optString("estado") to fechaMillis(
+                        o.optString("actualizado_en")
+                    )
             }
         }
-        if (tumbasPedido.isNotEmpty()) {
-            pedidosPendientes = pedidosPendientes.filter { ped ->
-                val tumba = tumbasPedido[ped.uuid]
-                if (tumba != null &&
-                    tumba >= ped.actualizadoEn
-                ) {
-                    db.pedidoDao().actualizar(
-                        ped.copy(
-                            estado = EstadoPedido.CANCELADO,
-                            actualizadoEn = tumba,
-                            pendienteSubir = false,
-                            errorSync = ""
+        if (nubePedido.isNotEmpty()) {
+            pedidosPendientes = pedidosPendientes.mapNotNull { ped ->
+                val nube = nubePedido[ped.uuid]
+                    ?: return@mapNotNull ped
+                val (estadoNube, marcaNube) = nube
+                when {
+                    estadoNube == EstadoPedido.LISTO &&
+                        ped.estado == EstadoPedido.PENDIENTE -> {
+                        // Se conserva cualquier edicion local
+                        // pendiente, pero sube como LISTO.
+                        val corregido = ped.copy(
+                            estado = EstadoPedido.LISTO,
+                            actualizadoEn = maxOf(
+                                ahora, marcaNube + 1,
+                                ped.actualizadoEn + 1
+                            ),
+                            pendienteSubir = true
                         )
-                    )
-                    false
-                } else true
+                        db.pedidoDao().actualizar(corregido)
+                        corregido
+                    }
+                    estadoNube == EstadoPedido.ENTREGADO &&
+                        marcaNube >= ped.actualizadoEn -> {
+                        db.pedidoDao().actualizar(
+                            ped.copy(
+                                estado = EstadoPedido.ENTREGADO,
+                                actualizadoEn = marcaNube,
+                                pendienteSubir = false,
+                                errorSync = ""
+                            )
+                        )
+                        null
+                    }
+                    estadoNube == EstadoPedido.CANCELADO -> {
+                        val reabierto = db.ticketDao()
+                            .todosPorPedidoUuid(ped.uuid)
+                            .any {
+                                it.estado !=
+                                    EstadoTicket.ELIMINADO &&
+                                    it.actualizadoEn > marcaNube
+                            }
+                        if (reabierto) ped else {
+                            db.pedidoDao().actualizar(
+                                ped.copy(
+                                    estado =
+                                        EstadoPedido.CANCELADO,
+                                    actualizadoEn = maxOf(
+                                        marcaNube,
+                                        ped.actualizadoEn
+                                    ),
+                                    pendienteSubir = false,
+                                    errorSync = ""
+                                )
+                            )
+                            null
+                        }
+                    }
+                    else -> ped
+                }
             }
         }
     } catch (e: Exception) {
@@ -2548,6 +2593,24 @@ private suspend fun bajarPedidos(
         val remotoActivo =
             estadoRemotoPedido == EstadoPedido.PENDIENTE ||
                 estadoRemotoPedido == EstadoPedido.LISTO
+        if (existente != null &&
+            existente.estado == EstadoPedido.LISTO &&
+            estadoRemotoPedido == EstadoPedido.PENDIENTE
+        ) {
+            // LISTO no se desmarca por una copia vieja
+            // re-subida con marca nueva (30): se re-sella
+            // y vuelve a ganar en la nube.
+            db.pedidoDao().actualizar(
+                existente.copy(
+                    actualizadoEn = maxOf(
+                        System.currentTimeMillis(),
+                        actualizadoRemoto + 1
+                    ),
+                    pendienteSubir = true
+                )
+            )
+            continue
+        }
         if (remotoActivo && existente != null &&
             existente.estado == EstadoPedido.CANCELADO
         ) {

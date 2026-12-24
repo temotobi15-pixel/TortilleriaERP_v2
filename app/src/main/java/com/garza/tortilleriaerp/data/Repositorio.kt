@@ -1281,21 +1281,30 @@ suspend fun asegurarTicketsPedidosActivos(db: AppDatabase): Int {
 suspend fun cambiarEstadoPedido(
     db: AppDatabase, pedido: Pedido, estado: String
 ): Boolean {
-    val ahora = System.currentTimeMillis()
     val hecho = db.withTransaction {
-        val ligados: List<Ticket> = if (pedido.uuid.isBlank()) {
+        // Fila fresca (30): la pantalla puede traer una
+        // copia vieja; copiarla entera revertia estado,
+        // asignado o enlace que otro aparato ya cambio.
+        // La marca nueva siempre supera a la anterior,
+        // aunque el reloj de otro aparato vaya adelantado.
+        val fresco = db.pedidoDao().porId(pedido.id) ?: pedido
+        val ahora = maxOf(
+            System.currentTimeMillis(),
+            fresco.actualizadoEn + 1
+        )
+        val ligados: List<Ticket> = if (fresco.uuid.isBlank()) {
             emptyList<Ticket>()
         } else {
-            db.ticketDao().todosPorPedidoUuid(pedido.uuid)
+            db.ticketDao().todosPorPedidoUuid(fresco.uuid)
         }
         val ticket = ligados.firstOrNull {
-            it.uuid == pedido.ticketUuid &&
+            it.uuid == fresco.ticketUuid &&
                 it.estado != EstadoTicket.ELIMINADO
         } ?: ligados.firstOrNull {
             it.estado == EstadoTicket.COBRADO
         } ?: ligados.firstOrNull {
             it.estado == EstadoTicket.POR_COBRAR
-        } ?: pedido.ticketUuid.takeIf { it.isNotBlank() }
+        } ?: fresco.ticketUuid.takeIf { it.isNotBlank() }
             ?.let { db.ticketDao().porUuid(it) }
             ?: ligados.firstOrNull()
         // Cancelar con abonos dejaria el dinero en el
@@ -1316,7 +1325,7 @@ suspend fun cambiarEstadoPedido(
         // cobro, no se brinca nada. Con saldo, Entregado
         // sigue siendo solo al cobrar en Ventas.
         if (estado == EstadoPedido.ENTREGADO) {
-            val lineas = db.pedidoDao().lineasDePedido(pedido.id)
+            val lineas = db.pedidoDao().lineasDePedido(fresco.id)
             val saldoCero = ticket != null &&
                 ticket.estado == EstadoTicket.COBRADO &&
                 ticket.saldoCentavos() == 0L &&
@@ -1324,7 +1333,7 @@ suspend fun cambiarEstadoPedido(
             if (!saldoCero) return@withTransaction false
         }
         db.pedidoDao().actualizar(
-            pedido.copy(
+            fresco.copy(
                 estado = estado,
                 actualizadoEn = ahora,
                 pendienteSubir = true
