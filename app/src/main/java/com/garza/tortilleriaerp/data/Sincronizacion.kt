@@ -156,6 +156,9 @@ private var trabajoAuto: Job? = null
 @Volatile private var generacionAuto = 0
 @Volatile private var subidaPendiente = false
 @Volatile private var vigilandoRed = false
+// Contexto de la app para las preferencias de Garzita
+// (lo aprendido vive en SharedPreferences, compilacion 35).
+@Volatile private var contextoApp: Context? = null
 
 /*
  * Llamar al guardar/crear/editar/desactivar producto o
@@ -220,6 +223,16 @@ fun programarSubidaPedidos(db: AppDatabase) {
  * y se reintenta solo. El login offline sigue funcionando
  * con la ultima copia sincronizada en Room.
  */
+/*
+ * Llamar al ensenarle algo a Garzita o al preguntarle un
+ * tema (35): lo aprendido es global entre aparatos, sube
+ * solo y sin red queda pendiente en preferencias.
+ */
+fun programarSubidaGarzita(db: AppDatabase) {
+    subidaPendiente = true
+    lanzarTrabajoAutomatico(db)
+}
+
 fun programarSubidaActividades(db: AppDatabase) {
     subidaPendiente = true
     _estadoSync.value = _estadoSync.value.copy(
@@ -332,6 +345,7 @@ private fun lanzarTrabajoAutomatico(db: AppDatabase) {
  * demás). Se registra una sola vez por proceso.
  */
 fun iniciarVigilanciaRed(contexto: Context, db: AppDatabase) {
+    contextoApp = contexto.applicationContext
     if (vigilandoRed) return
     vigilandoRed = true
     try {
@@ -517,6 +531,14 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                     sincronizarActividades(db, url, llave, config)
                 } catch (e: Exception) {
                     // Quedan pendientes; suben solos despues.
+                }
+                // Garzita global (35): frases/alias/temas
+                // aprendidos entre aparatos. Aparte y suave:
+                // sin supabase-compilacion35.sql queda local.
+                try {
+                    sincronizarGarzita(url, llave, config)
+                } catch (e: Exception) {
+                    // Queda pendiente; sube solo despues.
                 }
                 var pendientes = contarPendientesVentas(db)
                 var pendientesPedidos =
@@ -3074,6 +3096,290 @@ private suspend fun sincronizarActividades(
         }
     }
     return alDia
+}
+
+// ---------- Garzita global (compilacion 35) ----------
+
+/*
+ * Lo que Garzita aprende (frases, alias y temas mas
+ * preguntados) es GLOBAL: una sola Garzita para todos los
+ * aparatos, no una copia por tablet. Vive en
+ * SharedPreferences ("garzita") como cache local y se
+ * sincroniza con la tabla garzita_aprendido de Supabase
+ * (supabase-compilacion35.sql); sin correr el SQL o sin
+ * red, sigue respondiendo con lo local y lo pendiente
+ * sube solo despues.
+ *
+ * Identidad = clave normalizada (la pregunta, o
+ * "alias:<apodo>"). Si dos aparatos ensenan la misma
+ * clave, gana el cambio mas reciente (actualizado_en);
+ * empate exacto se resuelve igual en todos comparando la
+ * respuesta. "olvida: pregunta" viaja como activo=false
+ * (tumba): nunca resucita por una copia vieja.
+ * Los temas se cuentan por aparato
+ * (clave "tema:<dispositivo>:<tema>") y se suman al
+ * ordenar sugerencias: re-sincronizar nunca duplica.
+ */
+
+private const val SEP_GARZITA = "\u001F"
+
+private fun prefsGarzita(contexto: Context) =
+    contexto.getSharedPreferences("garzita", Context.MODE_PRIVATE)
+
+private fun dispositivoGarzita(contexto: Context): String {
+    val prefs = prefsGarzita(contexto)
+    var id = prefs.getString("dispositivo_id", "") ?: ""
+    if (id.isBlank()) {
+        id = UUID.randomUUID().toString()
+        prefs.edit().putString("dispositivo_id", id).apply()
+    }
+    return id
+}
+
+/* Ensenar (activo=true) u olvidar (activo=false) una
+ * frase/alias: queda local al instante y pendiente de
+ * subir; quien llama programa la sincronizacion. */
+fun garzitaGuardarFrase(
+    contexto: Context, clave: String, respuesta: String,
+    activo: Boolean = true
+) {
+    val prefs = prefsGarzita(contexto)
+    val frases = (prefs.getStringSet("frases", emptySet())
+        ?: emptySet()).toMutableSet()
+    frases.removeAll { it.substringBefore(SEP_GARZITA) == clave }
+    if (activo) frases.add(clave + SEP_GARZITA + respuesta)
+    val meta = (prefs.getStringSet("frases_meta", emptySet())
+        ?: emptySet()).toMutableSet()
+    meta.removeAll { it.substringBefore(SEP_GARZITA) == clave }
+    meta.add(
+        clave + SEP_GARZITA + System.currentTimeMillis() +
+            SEP_GARZITA + (if (activo) "1" else "0") +
+            SEP_GARZITA + "1"
+    )
+    prefs.edit()
+        .putStringSet("frases", frases)
+        .putStringSet("frases_meta", meta)
+        .apply()
+}
+
+/* Conteo global de un tema: lo de este aparato mas lo
+ * que bajaron los demas. */
+fun garzitaConteoTema(contexto: Context, tema: String): Int {
+    val prefs = prefsGarzita(contexto)
+    val propio = dispositivoGarzita(contexto)
+    var total = prefs.getInt("tema_" + tema, 0)
+    for (linea in prefs.getStringSet("temas_remotos", emptySet())
+        ?: emptySet()) {
+        val p = linea.split(SEP_GARZITA)
+        if (p.size == 3 && p[0] != propio && p[1] == tema) {
+            total += p[2].toIntOrNull() ?: 0
+        }
+    }
+    return total
+}
+
+private data class MetaGarzita(
+    val actualizadoEn: Long, val activo: Boolean,
+    val pendiente: Boolean
+)
+
+
+/* Guarda el resultado de la sync reaplicando lo que gano
+ * la nube sobre las preferencias FRESCAS: si alguien le
+ * enseno algo a Garzita mientras sincronizaba, no se
+ * pierde. subidas = claves que subieron con su marca. */
+private fun guardarGarzitaTrasSync(
+    contexto: Context,
+    cambiosRemotos: List<Triple<String, String, Boolean>>,
+    metaRemota: Map<String, MetaGarzita>,
+    subidas: Map<String, Long>,
+    temasRemotos: Set<String>
+) {
+    val prefs = prefsGarzita(contexto)
+    val frases = (prefs.getStringSet("frases", emptySet())
+        ?: emptySet()).toMutableSet()
+    val meta = mutableMapOf<String, MetaGarzita>()
+    for (linea in prefs.getStringSet("frases_meta", emptySet())
+        ?: emptySet()) {
+        val p = linea.split(SEP_GARZITA)
+        if (p.size == 4) {
+            meta[p[0]] = MetaGarzita(
+                p[1].toLongOrNull() ?: 0L, p[2] == "1", p[3] == "1"
+            )
+        }
+    }
+    for ((clave, respuesta, activo) in cambiosRemotos) {
+        val fresca = meta[clave]
+        val remota = metaRemota[clave] ?: continue
+        if (fresca != null &&
+            fresca.actualizadoEn > remota.actualizadoEn
+        ) continue
+        frases.removeAll { it.substringBefore(SEP_GARZITA) == clave }
+        if (activo) frases.add(clave + SEP_GARZITA + respuesta)
+        meta[clave] = remota
+    }
+    for ((clave, ts) in subidas) {
+        val m = meta[clave]
+        when {
+            m == null -> meta[clave] = MetaGarzita(ts, true, false)
+            m.actualizadoEn == ts ->
+                meta[clave] = m.copy(pendiente = false)
+            // Marca distinta: ensenaron otra cosa encima,
+            // queda pendiente para la siguiente vuelta.
+        }
+    }
+    prefs.edit()
+        .putStringSet("frases", frases)
+        .putStringSet(
+            "frases_meta",
+            meta.map { (clave, m) ->
+                clave + SEP_GARZITA + m.actualizadoEn +
+                    SEP_GARZITA + (if (m.activo) "1" else "0") +
+                    SEP_GARZITA + (if (m.pendiente) "1" else "0")
+            }.toSet()
+        )
+        .putStringSet("temas_remotos", temasRemotos)
+        .apply()
+}
+
+private fun sincronizarGarzita(
+    url: String, llave: String, config: Configuracion
+) {
+    val contexto = contextoApp ?: return
+    val prefs = prefsGarzita(contexto)
+    val dispositivo = dispositivoGarzita(contexto)
+    val origen = config.nombreCaja.trim().ifBlank {
+        if (config.esTabletAdmin) "Admin" else "Caja sin nombre"
+    }
+    // --- Bajar primero: lo mas reciente manda ---
+    val remotos = JSONArray(
+        peticion(
+            "$url/rest/v1/garzita_aprendido?select=*" +
+                "&order=actualizado_en.asc&limit=5000",
+            llave, "GET", null
+        )
+    )
+    val frases = (prefs.getStringSet("frases", emptySet())
+        ?: emptySet()).toMutableSet()
+    val meta = mutableMapOf<String, MetaGarzita>()
+    for (linea in prefs.getStringSet("frases_meta", emptySet())
+        ?: emptySet()) {
+        val p = linea.split(SEP_GARZITA)
+        if (p.size == 4) {
+            meta[p[0]] = MetaGarzita(
+                p[1].toLongOrNull() ?: 0L, p[2] == "1", p[3] == "1"
+            )
+        }
+    }
+    // Frases de la 34 sin meta: nacieron locales, marca 0.
+    // Si la nube ya tiene esa clave, la nube gana; si no,
+    // suben en esta vuelta con marca de ahora.
+    for (linea in frases) {
+        val clave = linea.substringBefore(SEP_GARZITA)
+        if (clave !in meta) {
+            meta[clave] = MetaGarzita(0L, true, true)
+        }
+    }
+    val temasRemotos = mutableSetOf<String>()
+    // Cambios que gano la nube, para reaplicarlos sobre la
+    // copia fresca al guardar (ensenar durante la sync no
+    // se pierde pisado por la foto vieja).
+    val cambiosRemotos = mutableListOf<Triple<String, String, Boolean>>()
+    val metaRemota = mutableMapOf<String, MetaGarzita>()
+    val remotoPorClave = mutableMapOf<String, JSONObject>()
+    for (i in 0 until remotos.length()) {
+        val o = remotos.getJSONObject(i)
+        val clave = o.optString("clave")
+        if (clave.isBlank()) continue
+        remotoPorClave[clave] = o
+        if (o.optString("tipo") == "tema") {
+            val disp = o.optString("dispositivo")
+            val tema = clave.substringAfterLast(":")
+            if (disp.isNotBlank() && disp != dispositivo) {
+                temasRemotos.add(
+                    disp + SEP_GARZITA + tema + SEP_GARZITA +
+                        o.optInt("conteo", 0)
+                )
+            }
+            continue
+        }
+        val tsRemoto = fechaMillis(o.optString("actualizado_en"))
+        val local = meta[clave]
+        val respuestaRemota = o.optString("respuesta")
+        val respuestaLocal = frases.firstOrNull {
+            it.substringBefore(SEP_GARZITA) == clave
+        }?.substringAfter(SEP_GARZITA, "") ?: ""
+        val ganaRemoto = local == null ||
+            tsRemoto > local.actualizadoEn ||
+            (tsRemoto == local.actualizadoEn &&
+                respuestaRemota >= respuestaLocal)
+        if (ganaRemoto) {
+            val activo = o.optBoolean("activo", true)
+            frases.removeAll {
+                it.substringBefore(SEP_GARZITA) == clave
+            }
+            if (activo) {
+                frases.add(clave + SEP_GARZITA + respuestaRemota)
+            }
+            meta[clave] = MetaGarzita(tsRemoto, activo, false)
+            cambiosRemotos.add(Triple(clave, respuestaRemota, activo))
+            metaRemota[clave] = MetaGarzita(tsRemoto, activo, false)
+        }
+    }
+    // --- Subir lo pendiente que gana + temas propios ---
+    val ahora = System.currentTimeMillis()
+    val cuerpo = JSONArray()
+    val subidas = mutableMapOf<String, Long>()
+    for ((clave, m) in meta) {
+        if (!m.pendiente) continue
+        val ts = if (m.actualizadoEn > 0) m.actualizadoEn else ahora
+        val respuesta = frases.firstOrNull {
+            it.substringBefore(SEP_GARZITA) == clave
+        }?.substringAfter(SEP_GARZITA, "") ?: ""
+        cuerpo.put(JSONObject().apply {
+            put("clave", clave)
+            put(
+                "tipo",
+                if (clave.startsWith("alias:")) "alias" else "frase"
+            )
+            put("respuesta", respuesta)
+            put("conteo", 0)
+            put("dispositivo", dispositivo)
+            put("origen_tablet", origen)
+            put("activo", m.activo)
+            put("actualizado_en", iso(ts))
+        })
+        subidas[clave] = ts
+    }
+    for (tema in listOf("precios", "pedidos", "porcobrar")) {
+        val conteo = prefs.getInt("tema_" + tema, 0)
+        if (conteo <= 0) continue
+        cuerpo.put(JSONObject().apply {
+            put("clave", "tema:$dispositivo:$tema")
+            put("tipo", "tema")
+            put("respuesta", "")
+            put("conteo", conteo)
+            put("dispositivo", dispositivo)
+            put("origen_tablet", origen)
+            put("activo", true)
+            put("actualizado_en", iso(ahora))
+        })
+    }
+    if (cuerpo.length() > 0) {
+        peticion(
+            "$url/rest/v1/garzita_aprendido?on_conflict=clave",
+            llave, "POST", cuerpo.toString(), upsert = true
+        )
+        guardarGarzitaTrasSync(
+            contexto, cambiosRemotos, metaRemota,
+            subidas, temasRemotos
+        )
+    } else {
+        guardarGarzitaTrasSync(
+            contexto, cambiosRemotos, metaRemota,
+            emptyMap(), temasRemotos
+        )
+    }
 }
 
 private suspend fun contarPendientesVentas(db: AppDatabase): Int =

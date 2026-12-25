@@ -40,6 +40,10 @@ import com.garza.tortilleriaerp.data.Producto
 import com.garza.tortilleriaerp.data.Ticket
 import com.garza.tortilleriaerp.data.Unidad
 import com.garza.tortilleriaerp.data.Usuario
+import com.garza.tortilleriaerp.data.garzitaConteoTema
+import com.garza.tortilleriaerp.data.garzitaGuardarFrase
+import com.garza.tortilleriaerp.data.programarSubidaGarzita
+import com.garza.tortilleriaerp.data.sincronizarCatalogo
 import com.garza.tortilleriaerp.util.horaAmPm
 import com.garza.tortilleriaerp.util.hoyFechaDia
 import com.garza.tortilleriaerp.util.pesos
@@ -49,13 +53,14 @@ import java.util.Calendar
 import java.util.Locale
 
 /*
- * Garzita (compilacion 34): chat simple y LOCAL, sin internet
- * y sin mandar datos fuera. Responde desde la BD de este
- * aparato: precios del catalogo, pedidos de hoy/manana y
- * tickets por cobrar.
+ * Garzita (34, global en 35): chat simple. Responde desde
+ * la BD de este aparato: precios del catalogo, pedidos de
+ * hoy/manana y tickets por cobrar.
  *
- * Aprende dos cosas, guardadas en este aparato
- * (SharedPreferences, sin tocar Room ni sincronizar):
+ * Aprende dos cosas, GLOBALES entre aparatos (cache en
+ * SharedPreferences + tabla garzita_aprendido en Supabase,
+ * ver Sincronizacion.kt; sin red responde con lo local y
+ * lo pendiente sube solo):
  * 1) Frases que le ensenan: "aprende: pregunta = respuesta".
  *    Luego reconoce la pregunta aunque cambien acentos o
  *    mayusculas. Tambien alias de producto:
@@ -110,6 +115,9 @@ fun GarzitaScreen(
     val porCobrar by db.ticketDao().porCobrar()
         .collectAsState(initial = emptyList())
 
+    // Al abrir, bajar lo que Garzita aprendio en otros
+    // aparatos (y subir lo pendiente de este).
+    LaunchedEffect(Unit) { sincronizarCatalogo(db) }
     val mensajes = remember {
         mutableStateListOf(
             MensajeGarzita(
@@ -141,13 +149,13 @@ fun GarzitaScreen(
     }
 
     fun guardarFrase(clave: String, respuesta: String) {
-        val actuales = (prefs.getStringSet("frases", emptySet())
-            ?: emptySet()).toMutableSet()
-        actuales.removeAll {
-            it.substringBefore("\u001F") == clave
-        }
-        actuales.add(clave + "\u001F" + respuesta)
-        prefs.edit().putStringSet("frases", actuales).apply()
+        garzitaGuardarFrase(contexto, clave, respuesta)
+        programarSubidaGarzita(db)
+    }
+
+    fun olvidarFrase(clave: String) {
+        garzitaGuardarFrase(contexto, clave, "", activo = false)
+        programarSubidaGarzita(db)
     }
 
     fun contarTema(tema: String) {
@@ -155,11 +163,35 @@ fun GarzitaScreen(
         prefs.edit()
             .putInt(clave, prefs.getInt(clave, 0) + 1)
             .apply()
+        programarSubidaGarzita(db)
     }
 
     fun responder(preguntaCruda: String): String {
         val pregunta = preguntaCruda.trim()
         val norm = normalizarGarzita(pregunta)
+
+        // Olvidar frase/alias en TODOS los aparatos.
+        if (norm.startsWith("olvida")) {
+            val resto = pregunta.substringAfter(":", "")
+                .trim()
+            if (resto.isBlank()) {
+                return "Olvidar asi: olvida: la pregunta " +
+                    "que me ensenaron"
+            }
+            val clave = normalizarGarzita(resto)
+            val existe = frasesAprendidas().keys.any {
+                it == clave || it == "alias:" + clave
+            }
+            olvidarFrase(clave)
+            olvidarFrase("alias:" + clave)
+            return if (existe) {
+                "Olvidado en todos los aparatos: \"" +
+                    resto + "\""
+            } else {
+                "No tenia aprendido \"" + resto +
+                    "\", pero queda olvidado igual."
+            }
+        }
 
         // Ensenar frase o alias.
         if (norm.startsWith("aprende")) {
@@ -177,11 +209,13 @@ fun GarzitaScreen(
                     )
                 guardarFrase(clave, partes[1].trim())
                 return if (esAlias) {
-                    "Aprendido: cuando digas \"" +
+                    "Aprendido para todos los aparatos: " +
+                        "cuando digas \"" +
                         partes[0].trim() + "\" buscare \"" +
                         partes[1].trim() + "\"."
                 } else {
-                    "Aprendido. Cuando me preguntes \"" +
+                    "Aprendido para todos los aparatos. " +
+                        "Cuando me preguntes \"" +
                         partes[0].trim() + "\" respondere: " +
                         partes[1].trim()
                 }
@@ -223,8 +257,9 @@ fun GarzitaScreen(
                 "• Pedidos: \"pedidos de hoy\", \"pedidos " +
                 "listos\", \"pedido de Karla\"\n" +
                 "• Por cobrar: \"cuanto hay por cobrar\"\n" +
-                "Y aprendo frases: aprende: pregunta = " +
-                "respuesta"
+                "Y aprendo frases para todos los " +
+                "aparatos: aprende: pregunta = respuesta; " +
+                "olvida: pregunta"
         }
 
         // Por cobrar.
@@ -365,7 +400,7 @@ fun GarzitaScreen(
             "pedidos" to "Pedidos de hoy",
             "porcobrar" to "¿Cuanto hay por cobrar?"
         ).sortedByDescending { (tema, _) ->
-            prefs.getInt("tema_" + tema, 0)
+            garzitaConteoTema(contexto, tema)
         }.map { it.second } + "Ayuda"
     }
 
