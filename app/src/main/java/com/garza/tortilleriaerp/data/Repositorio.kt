@@ -764,6 +764,220 @@ data class LineaPedidoEntrada(
  * pedido Entregado. Si el ticket ya se cobro, editar el
  * pedido no lo resucita.
  */
+
+// ---------- Duplicados de pedido (compilacion 32) ----------
+// Todos escriben y todos leen: el mismo pedido puede nacer
+// en dos aparatos con UUID distinto. Se compara por campos:
+// si mas de 3 coinciden (cliente fonetico, telefono, fecha,
+// hora, productos, nota) es el mismo pedido y se fusiona:
+// queda uno solo, con los datos que le faltaban al otro.
+
+private fun foneticaGarza(texto: String): String {
+    var t = java.text.Normalizer.normalize(
+        texto.lowercase(), java.text.Normalizer.Form.NFD
+    ).replace(Regex("\\p{Mn}+"), "")
+    t = t.replace(Regex("[^a-z0-9 ]"), " ")
+    t = t.replace("qu", "k").replace("ll", "y")
+        .replace("ch", "c").replace("h", "")
+        .replace("v", "b").replace("z", "s")
+        .replace(Regex("c([ei])"), "s$1")
+        .replace(Regex("g([ei])"), "j$1")
+        .replace("c", "k").replace("q", "k")
+    // Letras repetidas suenan una sola vez.
+    t = t.replace(Regex("(.)\\1+"), "$1")
+    return t.split(Regex("\\s+")).filter { it.isNotBlank() }
+        .joinToString(" ")
+}
+
+private fun distanciaGarza(a: String, b: String): Int {
+    if (a == b) return 0
+    if (a.isEmpty()) return b.length
+    if (b.isEmpty()) return a.length
+    var anterior = IntArray(b.length + 1) { it }
+    for (i in 1..a.length) {
+        val actual = IntArray(b.length + 1)
+        actual[0] = i
+        for (j in 1..b.length) {
+            actual[j] = minOf(
+                anterior[j] + 1,
+                actual[j - 1] + 1,
+                anterior[j - 1] +
+                    if (a[i - 1] == b[j - 1]) 0 else 1
+            )
+        }
+        anterior = actual
+    }
+    return anterior[b.length]
+}
+
+private fun nombreSuenaIgual(a: String, b: String): Boolean {
+    val fa = foneticaGarza(a)
+    val fb = foneticaGarza(b)
+    if (fa.isBlank() || fb.isBlank()) return false
+    if (fa == fb) return true
+    // Estrada/Entrada: una letra de diferencia en nombre
+    // largo suena casi igual; en nombre corto, no.
+    val largo = maxOf(fa.length, fb.length)
+    return largo >= 8 && distanciaGarza(fa, fb) <= 2
+}
+
+private fun firmaLineasGarza(
+    lineas: List<Triple<String, Double, String>>
+): Set<String> = lineas.map {
+    foneticaGarza(it.first) + "|" +
+        String.format(java.util.Locale.US, "%.3f", it.second) +
+        "|" + it.third
+}.toSet()
+
+private fun camposIgualesPedido(
+    clienteA: String, telefonoA: String,
+    fechaA: String, horaA: String, notaA: String,
+    lineasA: List<Triple<String, Double, String>>,
+    clienteB: String, telefonoB: String,
+    fechaB: String, horaB: String, notaB: String,
+    lineasB: List<Triple<String, Double, String>>
+): Int {
+    var puntos = 0
+    if (nombreSuenaIgual(clienteA, clienteB)) puntos++
+    val telA = telefonoA.filter { it.isDigit() }
+    val telB = telefonoB.filter { it.isDigit() }
+    if (telA.length >= 7 && telA == telB) puntos++
+    if (fechaA == fechaB) puntos++
+    if (horaA == horaB) puntos++
+    val firmaA = firmaLineasGarza(lineasA)
+    val firmaB = firmaLineasGarza(lineasB)
+    if (firmaA.isNotEmpty() && firmaA == firmaB) puntos++
+    if (notaA.isNotBlank() && notaB.isNotBlank() &&
+        foneticaGarza(notaA) == foneticaGarza(notaB)
+    ) puntos++
+    return puntos
+}
+
+private suspend fun ticketCanonicoDePedido(
+    db: AppDatabase, pedido: Pedido
+): Ticket? {
+    if (pedido.uuid.isBlank()) return null
+    val ligados = db.ticketDao().todosPorPedidoUuid(pedido.uuid)
+    return ligados.firstOrNull {
+        it.uuid == pedido.ticketUuid &&
+            it.estado != EstadoTicket.ELIMINADO
+    } ?: ligados.firstOrNull {
+        it.estado == EstadoTicket.COBRADO
+    } ?: ligados.firstOrNull {
+        it.estado == EstadoTicket.POR_COBRAR
+    }
+}
+
+// Fusiona duplicados que ya bajaron de otros aparatos.
+// Solo cuando no se pierde dinero ni productos: si los dos
+// traen abono/cobro, o el perdedor trae productos que el
+// ganador no, se dejan los dos para revision humana.
+suspend fun fusionarPedidosDuplicados(db: AppDatabase): Int {
+    var fusionados = 0
+    val activos = db.pedidoDao().activosAhora()
+    val cancelados = mutableSetOf<Long>()
+    for (i in activos.indices) {
+        val a = activos[i]
+        if (a.id in cancelados) continue
+        for (j in i + 1 until activos.size) {
+            val b = activos[j]
+            if (b.id in cancelados) continue
+            if (a.fechaRecogida != b.fechaRecogida) continue
+            val lineasA = db.pedidoDao().lineasDePedido(a.id)
+            val lineasB = db.pedidoDao().lineasDePedido(b.id)
+            val puntos = camposIgualesPedido(
+                a.cliente, a.telefono, a.fechaRecogida,
+                a.horaRecogida, a.nota,
+                lineasA.map {
+                    Triple(it.nombreProducto, it.cantidad, it.unidad)
+                },
+                b.cliente, b.telefono, b.fechaRecogida,
+                b.horaRecogida, b.nota,
+                lineasB.map {
+                    Triple(it.nombreProducto, it.cantidad, it.unidad)
+                }
+            )
+            if (puntos <= 3) continue
+            val ticketA = ticketCanonicoDePedido(db, a)
+            val ticketB = ticketCanonicoDePedido(db, b)
+            val dineroA = (ticketA?.montoAbonadoCentavos ?: 0) > 0 ||
+                ticketA?.estado == EstadoTicket.COBRADO
+            val dineroB = (ticketB?.montoAbonadoCentavos ?: 0) > 0 ||
+                ticketB?.estado == EstadoTicket.COBRADO
+            if (dineroA && dineroB) continue
+            fun rango(p: Pedido, t: Ticket?): Int =
+                (if (t?.estado == EstadoTicket.COBRADO) 4 else 0) +
+                (if ((t?.montoAbonadoCentavos ?: 0) > 0) 2 else 0) +
+                (if (p.estado == EstadoPedido.LISTO) 1 else 0)
+            val ganaA = rango(a, ticketA) > rango(b, ticketB) ||
+                (rango(a, ticketA) == rango(b, ticketB) &&
+                    a.creadoEn <= b.creadoEn)
+            val ganador = if (ganaA) a else b
+            val perdedor = if (ganaA) b else a
+            val lineasGanador =
+                if (ganaA) lineasA else lineasB
+            val lineasPerdedor =
+                if (ganaA) lineasB else lineasA
+            val firmaGanador = firmaLineasGarza(
+                lineasGanador.map {
+                    Triple(it.nombreProducto, it.cantidad, it.unidad)
+                }
+            )
+            val firmaPerdedor = firmaLineasGarza(
+                lineasPerdedor.map {
+                    Triple(it.nombreProducto, it.cantidad, it.unidad)
+                }
+            )
+            if (!firmaGanador.containsAll(firmaPerdedor)) continue
+            val ahora = System.currentTimeMillis()
+            // Anexar al ganador lo que le faltaba.
+            db.pedidoDao().actualizar(
+                ganador.copy(
+                    cliente = if (ganador.cliente.length >=
+                        perdedor.cliente.length
+                    ) ganador.cliente else perdedor.cliente,
+                    telefono = ganador.telefono.ifBlank {
+                        perdedor.telefono
+                    },
+                    nota = ganador.nota.ifBlank { perdedor.nota },
+                    estado = if (ganador.estado ==
+                        EstadoPedido.LISTO ||
+                        perdedor.estado == EstadoPedido.LISTO
+                    ) EstadoPedido.LISTO else ganador.estado,
+                    actualizadoEn = maxOf(
+                        ahora, ganador.actualizadoEn + 1
+                    ),
+                    pendienteSubir = true
+                )
+            )
+            val ticketPerdedor =
+                if (ganaA) ticketB else ticketA
+            if (ticketPerdedor != null &&
+                ticketPerdedor.estado == EstadoTicket.POR_COBRAR
+            ) {
+                // Cancela pedido + ticket del perdedor juntos.
+                eliminarTicketGuardado(
+                    db, ticketPerdedor.id, esAdmin = true
+                )
+            } else {
+                db.pedidoDao().actualizar(
+                    perdedor.copy(
+                        estado = EstadoPedido.CANCELADO,
+                        actualizadoEn = maxOf(
+                            ahora, perdedor.actualizadoEn + 1
+                        ),
+                        pendienteSubir = true
+                    )
+                )
+            }
+            cancelados += perdedor.id
+            fusionados++
+            if (perdedor.id == a.id) break
+        }
+    }
+    return fusionados
+}
+
 suspend fun guardarPedidoConTicket(
     db: AppDatabase,
     existente: Pedido?,
@@ -790,6 +1004,85 @@ suspend fun guardarPedidoConTicket(
     // esto cierra la puerta a cualquier otra via.
     val fechaCanonica = normalizarFechaPedido(fechaRecogida)
         ?: return -2L
+    // Alta duplicada en este aparato (32): si ya existe un
+    // pedido activo con mas de 3 campos iguales, no nace
+    // otro: se fusiona en el existente, anexando telefono,
+    // nota y productos que le falten. El abono repetido del
+    // mismo dinero no se suma dos veces.
+    if (existente == null) {
+        val candidatos = db.pedidoDao().activosAhora()
+            .filter { it.fechaRecogida == fechaCanonica }
+        for (candidato in candidatos) {
+            val lineasCandidato = db.pedidoDao()
+                .lineasDePedido(candidato.id)
+            val puntos = camposIgualesPedido(
+                cliente, telefono, fechaCanonica,
+                horaRecogida, nota,
+                lineas.map {
+                    Triple(it.nombre, it.cantidad, it.unidad)
+                },
+                candidato.cliente, candidato.telefono,
+                candidato.fechaRecogida,
+                candidato.horaRecogida, candidato.nota,
+                lineasCandidato.map {
+                    Triple(
+                        it.nombreProducto, it.cantidad, it.unidad
+                    )
+                }
+            )
+            if (puntos <= 3) continue
+            val union = lineasCandidato.map {
+                LineaPedidoEntrada(
+                    productoId = it.productoId,
+                    nombre = it.nombreProducto,
+                    cantidad = it.cantidad,
+                    unidad = it.unidad,
+                    precioCentavos = it.precioUnitarioCentavos,
+                    porPesar = it.porPesar,
+                    unidadVenta = it.unidadVenta,
+                    cantidadPedida = it.cantidadPedida,
+                    unidadPedida = it.unidadPedida
+                )
+            }.toMutableList()
+            for (nueva in lineas) {
+                val indice = union.indexOfFirst {
+                    foneticaGarza(it.nombre) ==
+                        foneticaGarza(nueva.nombre) &&
+                        it.unidad == nueva.unidad
+                }
+                if (indice < 0) {
+                    union += nueva
+                } else if (nueva.cantidad >
+                    union[indice].cantidad
+                ) {
+                    union[indice] = nueva
+                }
+            }
+            val ticketCandidato =
+                ticketCanonicoDePedido(db, candidato)
+            val abonadoPrevio =
+                ticketCandidato?.montoAbonadoCentavos ?: 0
+            val abonoFusion = when {
+                abonoCentavos <= 0 -> 0L
+                ticketCandidato?.estado ==
+                    EstadoTicket.COBRADO -> 0L
+                abonoCentavos > abonadoPrevio ->
+                    abonoCentavos - abonadoPrevio
+                else -> 0L
+            }
+            return guardarPedidoConTicket(
+                db, candidato,
+                if (cliente.length >= candidato.cliente.length)
+                    cliente else candidato.cliente,
+                telefono.ifBlank { candidato.telefono },
+                fechaCanonica, horaRecogida,
+                nota.ifBlank { candidato.nota },
+                union, usuario,
+                abonoCentavos = abonoFusion,
+                abonoFormaPago = abonoFormaPago
+            )
+        }
+    }
     val (cajaUuidActual, nombreCajaActual) = identidadCaja(db)
     val ahora = System.currentTimeMillis()
     val pedidoId = db.withTransaction {

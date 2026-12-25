@@ -732,18 +732,12 @@ fun PedidosScreen(
     }
 
     if (creando) {
-        DialogoPedido(
+        DialogoPedidoPasoAPaso(
             db = db,
-            titulo = "Nuevo pedido · recoger en mostrador",
             fechaInicial = when (vista) {
                 VistaPedidos.MANANA -> manana
                 else -> hoy
             },
-            inicial = null,
-            lineasIniciales = emptyList(),
-            pedidosExistentes = pedidos,
-            lineasExistentes = lineasPorPedido,
-            limiteKgHora = limiteKgHora,
             onCancelar = { creando = false },
             onGuardar = { cliente, telefono, fecha, hora, nota,
                     entradas, abono, formaAbono ->
@@ -2695,6 +2689,593 @@ private fun AvisoCapacidadPedido(
                 notaEstimadas,
             color = CafeClaro,
             fontSize = 14.sp
+        )
+    }
+}
+
+// Alta paso a paso (compilacion 32): una pregunta por
+// pantalla. Muchas preguntas al mismo tiempo abruman y en
+// papel se anota mas rapido; asi el alta compite con papel.
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun DialogoPedidoPasoAPaso(
+    db: AppDatabase,
+    fechaInicial: String,
+    onCancelar: () -> Unit,
+    onGuardar: (
+        cliente: String, telefono: String, fecha: String,
+        hora: String, nota: String,
+        lineas: List<LineaPedidoEntrada>,
+        abonoCentavos: Long, abonoFormaPago: String
+    ) -> Unit
+) {
+    val hoy = hoyFechaDia()
+    val manana = LocalDate.parse(hoy).plusDays(1).toString()
+    var paso by remember { mutableStateOf(0) }
+    var cliente by remember { mutableStateOf("") }
+    var telefono by remember { mutableStateOf("") }
+    var fecha by remember { mutableStateOf(fechaInicial) }
+    var hora by remember { mutableStateOf("12:00") }
+    var nota by remember { mutableStateOf("") }
+    var abonoTexto by remember { mutableStateOf("") }
+    var abonoForma by remember { mutableStateOf(FormaPago.EFECTIVO) }
+    var buscar by remember { mutableStateOf("") }
+    var cantidadTexto by remember { mutableStateOf("") }
+    var seleccionado by remember { mutableStateOf<Producto?>(null) }
+    var unidadElegida by remember { mutableStateOf(Unidad.KG) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var mostrarCalendario by remember { mutableStateOf(false) }
+    var mostrarReloj by remember { mutableStateOf(false) }
+    val borrador = remember {
+        mutableStateListOf<LineaPedidoEntrada>()
+    }
+    val productos by db.productoDao().activosTodos()
+        .collectAsState(initial = emptyList())
+    val conocidosCrudos by db.pedidoDao().clientesConocidos()
+        .collectAsState(initial = emptyList())
+    val sugerencias = if (cliente.isBlank()) emptyList()
+    else conocidosCrudos.map { it.nombre.trim() }
+        .filter {
+            it.isNotBlank() &&
+                it.contains(cliente.trim(), ignoreCase = true) &&
+                !it.equals(cliente.trim(), ignoreCase = true)
+        }.distinctBy { it.lowercase() }.take(4)
+    val resultados = if (buscar.isBlank()) emptyList()
+    else {
+        val termino = raizBusqueda(buscar)
+        productos.filter { producto ->
+            val texto = raizBusqueda(
+                producto.nombre + " " + producto.variante
+            )
+            termino.split(" ").filter { it.isNotBlank() }
+                .all { texto.contains(it) }
+        }.distinctBy {
+            raizBusqueda(it.nombre) + "|" +
+                raizBusqueda(it.variante) + "|" +
+                it.precioCentavos + "|" + it.unidad
+        }.take(6)
+    }
+    val tituloPaso = when (paso) {
+        0 -> "¿A nombre de quién?"
+        1 -> "¿Cuándo recoge?"
+        2 -> "¿Qué pedido?"
+        3 -> "¿Cuánto?"
+        4 -> "¿Agregar más productos?"
+        5 -> "¿Deja algún abono?"
+        6 -> "¿Número de contacto?"
+        7 -> "¿Alguna nota?"
+        else -> "Revisa y guarda"
+    }
+    AlertDialog(
+        onDismissRequest = onCancelar,
+        title = {
+            Text("Nuevo pedido · " + tituloPaso)
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                when (paso) {
+                    0 -> {
+                        OutlinedTextField(
+                            value = cliente,
+                            onValueChange = {
+                                cliente = it; error = null
+                            },
+                            label = { Text("A nombre de") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        sugerencias.forEach { nombre ->
+                            Spacer(Modifier.height(6.dp))
+                            FilterChip(
+                                selected = false,
+                                onClick = { cliente = nombre },
+                                label = { Text(nombre) }
+                            )
+                        }
+                    }
+                    1 -> {
+                        FlowRow(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = fecha == hoy,
+                                onClick = { fecha = hoy },
+                                label = { Text("Hoy") }
+                            )
+                            FilterChip(
+                                selected = fecha == manana,
+                                onClick = { fecha = manana },
+                                label = { Text("Mañana") }
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        CampoFecha(fecha) {
+                            mostrarCalendario = true
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        CampoHora(hora) { mostrarReloj = true }
+                    }
+                    2 -> {
+                        if (borrador.isNotEmpty()) {
+                            Text(
+                                "Ya lleva: " + borrador.joinToString {
+                                    formatoCantidad(
+                                        it.cantidad, it.unidad
+                                    ) + " " + it.nombre
+                                },
+                                color = CafeClaro, fontSize = 14.sp
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        OutlinedTextField(
+                            value = buscar,
+                            onValueChange = {
+                                buscar = it; error = null
+                            },
+                            label = { Text("Pedido") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        resultados.forEach { producto ->
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    seleccionado = producto
+                                    unidadElegida =
+                                        unidadVentaPedido(producto)
+                                    cantidadTexto = ""
+                                    error = null
+                                    paso = 3
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    nombrePedido(producto) + " · " +
+                                        pesos(producto.precioCentavos) +
+                                        sufijoUnidad(
+                                            unidadVentaPedido(producto)
+                                        )
+                                )
+                            }
+                        }
+                    }
+                    3 -> {
+                        val producto = seleccionado
+                        if (producto == null) {
+                            Text("Elige primero el producto.")
+                        } else {
+                            Text(
+                                nombrePedido(producto) + " · " +
+                                    pesos(producto.precioCentavos) +
+                                    sufijoUnidad(
+                                        unidadVentaPedido(producto)
+                                    ),
+                                fontWeight = FontWeight.Bold,
+                                color = CafeGarza, fontSize = 18.sp
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = cantidadTexto,
+                                onValueChange = {
+                                    cantidadTexto = it
+                                    error = null
+                                },
+                                label = { Text("Cantidad") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType =
+                                        KeyboardType.Decimal
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "Unidad",
+                                fontWeight = FontWeight.Bold,
+                                color = CafeGarza
+                            )
+                            FlowRow(
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    Unidad.KG to "kg",
+                                    Unidad.PIEZA to "piezas",
+                                    Unidad.LITRO to "litros"
+                                ).forEach { (unidad, etiqueta) ->
+                                    FilterChip(
+                                        selected =
+                                            unidadElegida == unidad,
+                                        onClick = {
+                                            unidadElegida = unidad
+                                        },
+                                        label = { Text(etiqueta) }
+                                    )
+                                }
+                            }
+                            if (unidadElegida !=
+                                unidadVentaPedido(producto)
+                            ) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "Se vende por " +
+                                        unidadVentaPedido(producto) +
+                                        ": se cobra al pesar.",
+                                    color = CafeClaro,
+                                    fontSize = 14.sp
+                                )
+                            }
+                        }
+                    }
+                    4 -> {
+                        borrador.forEach { linea ->
+                            Text(
+                                formatoCantidad(
+                                    linea.cantidad, linea.unidad
+                                ) + " " + linea.nombre +
+                                    if (linea.porPesar)
+                                        " · por pesar"
+                                    else " · " + pesos(
+                                        linea.subtotalCentavos
+                                    )
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Total: " + pesos(
+                                borrador.sumOf {
+                                    it.subtotalCentavos
+                                }
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = CafeGarza
+                        )
+                    }
+                    5 -> {
+                        OutlinedTextField(
+                            value = abonoTexto,
+                            onValueChange = {
+                                abonoTexto = it; error = null
+                            },
+                            label = {
+                                Text("Abono (vacío = sin abono)")
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                FormaPago.EFECTIVO to "Efectivo",
+                                FormaPago.TRANSFERENCIA to
+                                    "Transferencia",
+                                FormaPago.TARJETA to "Tarjeta"
+                            ).forEach { (forma, etiqueta) ->
+                                FilterChip(
+                                    selected = abonoForma == forma,
+                                    onClick = { abonoForma = forma },
+                                    label = { Text(etiqueta) }
+                                )
+                            }
+                        }
+                    }
+                    6 -> {
+                        OutlinedTextField(
+                            value = telefono,
+                            onValueChange = {
+                                telefono = it.filter { c ->
+                                    c.isDigit()
+                                }.take(10)
+                                error = null
+                            },
+                            label = {
+                                Text("Teléfono 10 dígitos")
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Phone
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "Puede quedar vacío.",
+                            color = CafeClaro, fontSize = 13.sp
+                        )
+                    }
+                    7 -> {
+                        OutlinedTextField(
+                            value = nota,
+                            onValueChange = { nota = it },
+                            label = { Text("Nota (opcional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    else -> {
+                        Text(
+                            "Toca un renglón para corregirlo.",
+                            color = CafeClaro, fontSize = 13.sp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        listOf(
+                            0 to ("Cliente: " + cliente),
+                            1 to ("Recoge: " +
+                                fechaLegible(fecha) + " " +
+                                horaAmPm(hora)),
+                            2 to ("Productos: " +
+                                borrador.joinToString {
+                                    formatoCantidad(
+                                        it.cantidad, it.unidad
+                                    ) + " " + it.nombre
+                                }),
+                            5 to ("Abono: " +
+                                if (abonoTexto.isBlank())
+                                    "sin abono"
+                                else "$" + abonoTexto),
+                            6 to ("Teléfono: " +
+                                telefono.ifBlank { "sin teléfono" }),
+                            7 to ("Nota: " +
+                                nota.ifBlank { "sin nota" })
+                        ).forEach { (destino, texto) ->
+                            OutlinedButton(
+                                onClick = { paso = destino },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(texto) }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        Text(
+                            "Total: " + pesos(
+                                borrador.sumOf {
+                                    it.subtotalCentavos
+                                }
+                            ) + if (borrador.any { it.porPesar })
+                                " + por pesar" else "",
+                            fontWeight = FontWeight.Bold,
+                            color = CafeGarza, fontSize = 18.sp
+                        )
+                    }
+                }
+                if (error != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(error!!, color = RojoError)
+                }
+            }
+        },
+        confirmButton = {
+            when (paso) {
+                4 -> Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp)
+                ) {
+                    BotonSecundarioGarza(
+                        texto = "Sí, otro",
+                        onClick = {
+                            buscar = ""; paso = 2
+                        }
+                    )
+                    BotonGrande(
+                        texto = "No, seguir",
+                        onClick = { paso = 5 }
+                    )
+                }
+                8 -> BotonGrande(
+                    texto = "Guardar pedido",
+                    onClick = {
+                        val abono = if (abonoTexto.isBlank()) 0L
+                        else textoAPesosCentavos(abonoTexto)
+                        when {
+                            cliente.isBlank() -> {
+                                error = "Pon el nombre del cliente"
+                                paso = 0
+                            }
+                            borrador.isEmpty() -> {
+                                error = "Agrega un producto"
+                                paso = 2
+                            }
+                            telefono.isNotEmpty() &&
+                                telefono.length != 10 -> {
+                                error = "El teléfono debe " +
+                                    "tener 10 dígitos"
+                                paso = 6
+                            }
+                            abono == null || abono < 0 ->
+                                error = "Revisa el abono"
+                            else -> onGuardar(
+                                cliente.trim(), telefono.trim(),
+                                fecha, hora, nota.trim(),
+                                borrador.toList(), abono,
+                                abonoForma
+                            )
+                        }
+                    }
+                )
+                else -> BotonGrande(
+                    texto = "Aceptar",
+                    onClick = {
+                        when (paso) {
+                            0 -> if (cliente.isBlank()) {
+                                error = "Pon el nombre del cliente"
+                            } else paso = 1
+                            1 -> paso = 2
+                            2 -> error =
+                                "Toca el producto de la lista"
+                            3 -> {
+                                val producto = seleccionado
+                                val cantidad = cantidadTexto.trim()
+                                    .replace(",", ".")
+                                    .toDoubleOrNull()
+                                if (producto == null) {
+                                    paso = 2
+                                } else if (cantidad == null ||
+                                    cantidad <= 0
+                                ) {
+                                    error = "Pon una cantidad " +
+                                        "mayor que 0"
+                                } else {
+                                    val porPesarLinea =
+                                        unidadElegida !=
+                                            unidadVentaPedido(
+                                                producto
+                                            )
+                                    borrador.add(
+                                        LineaPedidoEntrada(
+                                            productoId = producto.id,
+                                            nombre = nombrePedido(
+                                                producto
+                                            ),
+                                            cantidad = cantidad,
+                                            unidad = unidadElegida,
+                                            precioCentavos =
+                                                producto.precioCentavos,
+                                            porPesar = porPesarLinea,
+                                            unidadVenta =
+                                                unidadVentaPedido(
+                                                    producto
+                                                ),
+                                            cantidadPedida =
+                                                if (porPesarLinea)
+                                                    cantidad else 0.0,
+                                            unidadPedida =
+                                                if (porPesarLinea)
+                                                    unidadElegida
+                                                else ""
+                                        )
+                                    )
+                                    seleccionado = null
+                                    buscar = ""
+                                    cantidadTexto = ""
+                                    error = null
+                                    paso = 4
+                                }
+                            }
+                            5 -> {
+                                val abono =
+                                    if (abonoTexto.isBlank()) 0L
+                                    else textoAPesosCentavos(
+                                        abonoTexto
+                                    )
+                                if (abono == null || abono < 0) {
+                                    error = "Revisa el abono"
+                                } else paso = 6
+                            }
+                            6 -> if (telefono.isNotEmpty() &&
+                                telefono.length != 10
+                            ) {
+                                error = "El teléfono debe " +
+                                    "tener 10 dígitos"
+                            } else paso = 7
+                            7 -> paso = 8
+                            else -> paso = 8
+                        }
+                    }
+                )
+            }
+        },
+        dismissButton = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (paso > 0) {
+                    TextButton(onClick = {
+                        error = null
+                        paso = when (paso) {
+                            3 -> 2
+                            4 -> 2
+                            else -> paso - 1
+                        }
+                    }) { Text("Atrás") }
+                }
+                TextButton(onClick = onCancelar) {
+                    Text("Cancelar")
+                }
+            }
+        }
+    )
+    if (mostrarCalendario) {
+        val estadoFecha = rememberDatePickerState(
+            initialSelectedDateMillis = try {
+                LocalDate.parse(fecha)
+                    .atStartOfDay(ZoneOffset.UTC)
+                    .toInstant().toEpochMilli()
+            } catch (e: Exception) {
+                null
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = { mostrarCalendario = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    estadoFecha.selectedDateMillis?.let { millis ->
+                        fecha = Instant.ofEpochMilli(millis)
+                            .atZone(ZoneOffset.UTC)
+                            .toLocalDate().toString()
+                    }
+                    mostrarCalendario = false
+                }) { Text("Aceptar") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    mostrarCalendario = false
+                }) { Text("Cancelar") }
+            }
+        ) {
+            DatePicker(state = estadoFecha, showModeToggle = false)
+        }
+    }
+    if (mostrarReloj) {
+        val partes = hora.split(":")
+        val estadoHora = rememberTimePickerState(
+            initialHour = partes.getOrNull(0)?.toIntOrNull() ?: 12,
+            initialMinute = partes.getOrNull(1)?.toIntOrNull() ?: 0,
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { mostrarReloj = false },
+            title = { Text("Hora de recogida") },
+            text = { TimePicker(state = estadoHora) },
+            confirmButton = {
+                TextButton(onClick = {
+                    hora = String.format(
+                        "%02d:%02d", estadoHora.hour,
+                        estadoHora.minute
+                    )
+                    mostrarReloj = false
+                }) { Text("Aceptar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { mostrarReloj = false }) {
+                    Text("Cancelar")
+                }
+            }
         )
     }
 }

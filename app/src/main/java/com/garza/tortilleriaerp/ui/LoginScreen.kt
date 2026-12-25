@@ -1,6 +1,7 @@
 package com.garza.tortilleriaerp.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -11,10 +12,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +54,11 @@ fun LoginScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var entrando by remember { mutableStateOf(false) }
     var usuarioPorCambiar by remember { mutableStateOf<Usuario?>(null) }
+    // Compilacion 32: tocar el usuario registrado y teclear
+    // PIN en teclado numerico propio, sin desplegar teclado.
+    val usuariosRegistrados by db.usuarioDao().todos()
+        .collectAsState(initial = emptyList())
+    var mostrarLetras by remember { mutableStateOf(false) }
 
     fun intentarEntrar() {
         if (entrando) return
@@ -118,34 +127,84 @@ fun LoginScreen(
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    "Bienvenido",
+                    "¿Quién eres?",
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
                     color = CafeGarza
                 )
-                Spacer(Modifier.height(20.dp))
-                OutlinedTextField(
-                    value = usuarioTexto,
-                    onValueChange = { usuarioTexto = it },
-                    label = { Text("Usuario") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = contrasena,
-                    onValueChange = { contrasena = it },
-                    label = { Text("Contraseña") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Spacer(Modifier.height(14.dp))
+                val activos = usuariosRegistrados.filter { it.activo }
+                if (activos.isEmpty()) {
+                    Text(
+                        "Cargando usuarios…",
+                        color = CafeClaro, fontSize = 15.sp
+                    )
+                } else {
+                    activos.chunked(3).forEach { fila ->
+                        Row(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            fila.forEach { registrado ->
+                                FilterChip(
+                                    selected = usuarioTexto ==
+                                        registrado.usuario,
+                                    onClick = {
+                                        usuarioTexto =
+                                            registrado.usuario
+                                        contrasena = ""
+                                        error = null
+                                    },
+                                    label = {
+                                        Text(
+                                            registrado.nombre
+                                                .ifBlank {
+                                                    registrado.usuario
+                                                },
+                                            fontSize = 17.sp
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(3 - fila.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+                if (usuarioTexto.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "PIN de " + (activos.firstOrNull {
+                            it.usuario == usuarioTexto
+                        }?.nombre ?: usuarioTexto) + ": " +
+                            "●".repeat(contrasena.length),
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CafeGarza
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    TecladoNumericoGarza(
+                        onDigito = { digito ->
+                            if (contrasena.length < 12) {
+                                contrasena += digito
+                                error = null
+                            }
+                        },
+                        onBorrar = {
+                            contrasena = contrasena.dropLast(1)
+                        },
+                        onLimpiar = { contrasena = "" }
+                    )
+                }
                 if (error != null) {
                     Spacer(Modifier.height(10.dp))
                     Text(error!!, color = RojoError, fontSize = 15.sp)
                 }
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(16.dp))
                 BotonGrande(
                     texto = if (entrando) "Entrando..." else "Entrar",
                     onClick = { intentarEntrar() },
@@ -153,6 +212,26 @@ fun LoginScreen(
                     habilitado = !entrando &&
                         usuarioTexto.isNotBlank() && contrasena.isNotEmpty()
                 )
+                // Respaldo solo si la clave vieja trae letras:
+                // en cuanto se cambie a PIN, no se necesita.
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = { mostrarLetras = !mostrarLetras }) {
+                    Text("Mi clave tiene letras")
+                }
+                if (mostrarLetras) {
+                    OutlinedTextField(
+                        value = contrasena,
+                        onValueChange = { contrasena = it },
+                        label = { Text("Contraseña") },
+                        singleLine = true,
+                        visualTransformation =
+                            PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
     }
@@ -170,25 +249,36 @@ fun LoginScreen(
                 Column {
                     Text(
                         "Estás entrando con la contraseña temporal. " +
-                            "Pon una nueva para continuar."
+                            "Pon un PIN numérico nuevo y repítelo."
                     )
                     Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = nueva,
-                        onValueChange = { nueva = it },
-                        label = { Text("Contraseña nueva") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
+                    Text(
+                        if (repetir.isEmpty() && nueva.length < 4)
+                            "PIN nuevo: " + "●".repeat(nueva.length)
+                        else "Repite el PIN: " +
+                            "●".repeat(repetir.length),
+                        fontWeight = FontWeight.Bold,
+                        color = CafeGarza, fontSize = 18.sp
                     )
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = repetir,
-                        onValueChange = { repetir = it },
-                        label = { Text("Repetir contraseña") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
+                    TecladoNumericoGarza(
+                        onDigito = { digito ->
+                            if (nueva.length < 4) nueva += digito
+                            else if (repetir.length < 12) {
+                                repetir += digito
+                            }
+                            errorCambio = null
+                        },
+                        onBorrar = {
+                            if (repetir.isNotEmpty()) {
+                                repetir = repetir.dropLast(1)
+                            } else {
+                                nueva = nueva.dropLast(1)
+                            }
+                        },
+                        onLimpiar = {
+                            nueva = ""; repetir = ""
+                        }
                     )
                     if (errorCambio != null) {
                         Spacer(Modifier.height(8.dp))
@@ -200,9 +290,9 @@ fun LoginScreen(
                 TextButton(onClick = {
                     when {
                         nueva.length < 4 ->
-                            errorCambio = "La contraseña debe tener al menos 4 caracteres"
+                            errorCambio = "El PIN debe tener al menos 4 números"
                         nueva != repetir ->
-                            errorCambio = "Las contraseñas no coinciden"
+                            errorCambio = "Los PIN no coinciden"
                         else -> alcance.launch {
                             // Aparato nuevo: si ya hay Admin
                             // global en la nube, bajarlo antes
@@ -239,5 +329,44 @@ fun LoginScreen(
                 }) { Text("Guardar y entrar") }
             }
         )
+    }
+}
+
+@Composable
+private fun TecladoNumericoGarza(
+    onDigito: (String) -> Unit,
+    onBorrar: () -> Unit,
+    onLimpiar: () -> Unit
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        listOf(
+            listOf("1", "2", "3"),
+            listOf("4", "5", "6"),
+            listOf("7", "8", "9"),
+            listOf("C", "0", "⌫")
+        ).forEach { fila ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                fila.forEach { tecla ->
+                    OutlinedButton(
+                        onClick = {
+                            when (tecla) {
+                                "C" -> onLimpiar()
+                                "⌫" -> onBorrar()
+                                else -> onDigito(tecla)
+                            }
+                        },
+                        modifier = Modifier.weight(1f).height(56.dp)
+                    ) {
+                        Text(tecla, fontSize = 22.sp)
+                    }
+                }
+            }
+        }
     }
 }
