@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -315,6 +316,127 @@ fun MuseScreen(
     val dictadosPedido = conteoEvento(TipoEventoMuse.VOZ_PEDIDO)
     val dictadosTarea = conteoEvento(TipoEventoMuse.VOZ_TAREA)
     val dictadosVoz = dictadosPedido + dictadosTarea
+
+    // ---- Codigos de friccion, 7 dias (compilacion 32) ----
+    // Formato numerico denso para leer en una foto:
+    // F1 toques/flujo, F2 retrocesos wizard, T1 ms/paso,
+    // T2 ms respuesta al toque, I1 ms carga de imagen;
+    // S/P/C/E/V resumen los eventos de arriba. En T1/T2/I1
+    // valorCentavos = suma de ms y cantidad = muestras
+    // (ver convencion en Entidades.kt), promedio ponderado.
+    fun eventosDe(tipo: String) =
+        eventos7.filter { it.tipo == tipo }
+    fun muestrasDe(tipo: String): Int =
+        eventosDe(tipo).sumOf { it.cantidad }
+    fun promedioMsDe(
+        tipo: String,
+        detalleEmpieza: String? = null
+    ): Long? {
+        val lista = eventosDe(tipo).filter {
+            detalleEmpieza == null ||
+                it.detalle.startsWith(detalleEmpieza)
+        }
+        val muestras = lista.sumOf { it.cantidad }
+        if (muestras <= 0) return null
+        return lista.sumOf { it.valorCentavos } / muestras
+    }
+    fun textoMs(ms: Long?): String =
+        ms?.let { "${it}ms" } ?: "—"
+    fun textoDecimal(valor: Double?): String =
+        valor?.let {
+            String.format(Locale.US, "%.1f", it)
+        } ?: "—"
+    // F1: un evento por flujo terminado, cantidad=toques.
+    val flujosF1 = eventosDe(TipoEventoMuse.TOQUES_FLUJO)
+    val f1Promedio = if (flujosF1.isNotEmpty()) {
+        flujosF1.sumOf { it.cantidad }.toDouble() /
+            flujosF1.size
+    } else {
+        null
+    }
+    // Desglose denso por detalle (max 4, peor primero):
+    // "COBRAR=6100ms/40", "PEDIDO_2=9", "VENTA=6.2t/100".
+    fun desgloseMs(tipo: String): String =
+        eventosDe(tipo)
+            .groupBy { it.detalle.ifBlank { "?" } }
+            .map { (detalle, lista) ->
+                val muestras = lista.sumOf { it.cantidad }
+                val promedio = if (muestras > 0) {
+                    lista.sumOf { it.valorCentavos } / muestras
+                } else {
+                    0L
+                }
+                Triple(detalle, promedio, muestras)
+            }
+            .sortedByDescending { it.second }
+            .take(4)
+            .joinToString(" ") {
+                "${it.first}=${it.second}ms/${it.third}"
+            }
+    fun desgloseConteo(tipo: String): String =
+        eventosDe(tipo)
+            .groupBy { it.detalle.ifBlank { "?" } }
+            .mapValues { (_, lista) ->
+                lista.sumOf { it.cantidad }
+            }
+            .entries.sortedByDescending { it.value }
+            .take(4)
+            .joinToString(" ") { "${it.key}=${it.value}" }
+    fun desgloseF1(): String =
+        flujosF1.groupBy { it.detalle.ifBlank { "?" } }
+            .map { (detalle, lista) ->
+                Triple(
+                    detalle,
+                    lista.sumOf { it.cantidad }.toDouble() /
+                        lista.size,
+                    lista.size
+                )
+            }
+            .sortedByDescending { it.second }
+            .take(4)
+            .joinToString(" ") {
+                "${it.first}=${textoDecimal(it.second)}t" +
+                    "/${it.third}"
+            }
+    // I1: promedio solo de cargas OK; errores aparte.
+    val muestrasI1 = muestrasDe(TipoEventoMuse.CARGA_IMAGEN)
+    val erroresI1 = eventosDe(TipoEventoMuse.CARGA_IMAGEN)
+        .filter { it.detalle.startsWith("ERROR") }
+        .sumOf { it.cantidad }
+    val i1Promedio = promedioMsDe(
+        TipoEventoMuse.CARGA_IMAGEN, "OK"
+    ) ?: promedioMsDe(TipoEventoMuse.CARGA_IMAGEN)
+    val i1PctError = if (muestrasI1 > 0) {
+        erroresI1 * 100 / muestrasI1
+    } else {
+        0
+    }
+    val lineasCodigos = listOf(
+        "F1=${textoDecimal(f1Promedio)}t(n=${flujosF1.size})" +
+            " F2=" +
+            conteoEvento(TipoEventoMuse.RETROCESO_WIZARD),
+        "T1=" +
+            textoMs(promedioMsDe(TipoEventoMuse.TIEMPO_PASO)) +
+            "(n=${muestrasDe(TipoEventoMuse.TIEMPO_PASO)})" +
+            " T2=" +
+            textoMs(
+                promedioMsDe(TipoEventoMuse.RESPUESTA_TOQUE)
+            ) +
+            "(n=${muestrasDe(TipoEventoMuse.RESPUESTA_TOQUE)})",
+        "I1=${textoMs(i1Promedio)}(n=$muestrasI1)" +
+            " I1err=$erroresI1/$muestrasI1($i1PctError%)",
+        "S1=$sugerenciasAceptadas S2=$sugerenciasDescartadas" +
+            " P1=$pagosDivididos C1=$ticketsEliminados" +
+            " C2=$pedidosCancelados E1=$erroresSync" +
+            " V1=$dictadosVoz"
+    )
+    val desglosesCodigos = listOf(
+        "F1· " + desgloseF1(),
+        "F2· " +
+            desgloseConteo(TipoEventoMuse.RETROCESO_WIZARD),
+        "T1· " + desgloseMs(TipoEventoMuse.TIEMPO_PASO),
+        "T2· " + desgloseMs(TipoEventoMuse.RESPUESTA_TOQUE)
+    ).filter { it.length > 4 }
     val pedidosAtrasados = pedidosVisibles.filter {
         (it.estado == EstadoPedido.PENDIENTE ||
             it.estado == EstadoPedido.LISTO) &&
@@ -673,6 +795,64 @@ fun MuseScreen(
                             fontSize = 16.sp, color = CafeGarza
                         )
                     }
+                }
+            }
+
+            // Codigos densos (compilacion 32): una sola foto
+            // basta para leer la friccion de la semana.
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = SuperficieGarza
+                ),
+                elevation = CardDefaults.cardElevation(2.dp)
+            ) {
+                Column(Modifier.padding(18.dp)) {
+                    Text(
+                        "🧾 Códigos · 7 días",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VerdeOscuro
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    lineasCodigos.forEach { linea ->
+                        Text(
+                            linea,
+                            fontSize = 17.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = CafeGarza
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    if (desglosesCodigos.isNotEmpty()) {
+                        desglosesCodigos.forEach { linea ->
+                            Text(
+                                linea,
+                                fontSize = 14.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = CafeGarza
+                            )
+                        }
+                    } else {
+                        Text(
+                            "F1/F2/T1/T2/I1 aún sin datos: se " +
+                                "llenan en cuanto la app empiece " +
+                                "a medirlos.",
+                            fontSize = 14.sp, color = CafeClaro
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "F1 toques/flujo · F2 retrocesos wizard" +
+                            " · T1 ms/paso · T2 ms respuesta " +
+                            "toque · I1 ms carga imagen · " +
+                            "S1/S2 sugerencias sí/no · P1 pagos " +
+                            "divididos · C1/C2 cancelaciones " +
+                            "ticket/pedido · E1 errores sync · " +
+                            "V1 dictados voz · n muestras/flujos",
+                        fontSize = 12.sp, color = CafeClaro
+                    )
                 }
             }
 

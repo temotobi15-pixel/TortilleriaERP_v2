@@ -1116,7 +1116,14 @@ suspend fun guardarPedidoConTicket(
         } else {
             UUID.randomUUID().toString()
         }
-        val total = lineas.sumOf { it.subtotalCentavos }
+        // Descuento ocasional ya puesto en Ventas (ticket
+        // convertido a pedido con guardarBorradorComoPedido):
+        // editar el pedido no lo pierde ni infla el total.
+        // Pedido normal de Pedidos: descuento 0, igual que hoy.
+        val subtotalLineas = lineas.sumOf { it.subtotalCentavos }
+        val descuentoPrevio = (ticketPrevio?.descuentoCentavos ?: 0)
+            .coerceIn(0, subtotalLineas)
+        val total = subtotalLineas - descuentoPrevio
         val hayPorPesar = lineas.any { it.porPesar }
         val abonadoPrevio = ticketPrevio?.montoAbonadoCentavos ?: 0
         // Guardas de dinero: nunca dejar el ticket con
@@ -1239,8 +1246,7 @@ suspend fun guardarPedidoConTicket(
                     else -> abonoFormaPago
                 },
                 totalCentavos = total,
-                descuentoCentavos =
-                    ticketPrevio?.descuentoCentavos ?: 0,
+                descuentoCentavos = descuentoPrevio,
                 descuentoMotivo = ticketPrevio?.descuentoMotivo ?: "",
                 montoAbonadoCentavos = abonadoPrevio + abonoCentavos,
                 fechaHoraCobro = if (abonoCierra) ahora
@@ -1304,6 +1310,209 @@ suspend fun guardarPedidoConTicket(
                 )
             }
         }
+        id
+    }
+    if (pedidoId > 0) {
+        programarSubidaPedidos(db)
+        programarSubidaVentas(db)
+        NotificacionesPedidos.reprogramar(db)
+    }
+    return pedidoId
+}
+
+/*
+ * "Guardar como pedido" desde Ventas: el ticket en curso se
+ * vuelve pedido PENDIENTE para recoger (nombre + fecha/hora)
+ * con su ticket guardado POR_COBRAR enlazado en ambos
+ * sentidos, en una sola transaccion (mismo enlace que crea
+ * guardarPedidoConTicket, pero partiendo del borrador de
+ * Ventas: conserva descuento y lineas por pesar tal cual).
+ *
+ * Si el borrador viene de un ticket guardado SIN pedido, se
+ * enlaza ESE ticket (mismo folio, abonos y descuento): no
+ * nace un segundo ticket cobrable ni se pierde el abono.
+ * Devuelve el id del pedido, o:
+ *  -1 datos invalidos (sin nombre/lineas, hora mala, total
+ *     menor que lo ya abonado, ticket ya cobrado/eliminado)
+ *  -2 fecha invalida (no se adivina, igual que en Pedidos)
+ *  -3 ese ticket ya es de un pedido (editarlo en Pedidos)
+ *  -4 ya hay un pedido activo igual (cliente, fecha, hora
+ *     y productos: mas de 3 campos, criterio de la 32)
+ * En cualquier error no se guarda nada y el borrador sigue.
+ */
+suspend fun guardarBorradorComoPedido(
+    db: AppDatabase,
+    borrador: TicketBorrador,
+    cliente: String,
+    fechaRecogida: String,
+    horaRecogida: String,
+    usuario: Usuario
+): Long {
+    val nombre = cliente.trim()
+    if (nombre.isBlank() || borrador.lineas.isEmpty()) return -1L
+    val fechaCanonica = normalizarFechaPedido(fechaRecogida)
+        ?: return -2L
+    if (!Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
+            .matches(horaRecogida.trim())
+    ) return -1L
+    val hora = horaRecogida.trim()
+    val (cajaUuidActual, nombreCajaActual) = identidadCaja(db)
+    val ahora = System.currentTimeMillis()
+    val pedidoId = db.withTransaction {
+        val existente = borrador.ticketId?.let {
+            db.ticketDao().porId(it)
+        }
+        if (borrador.ticketId != null && existente == null) {
+            return@withTransaction -1L
+        }
+        if (existente != null) {
+            if (existente.pedidoUuid.isNotBlank()) {
+                return@withTransaction -3L
+            }
+            if (existente.estado != EstadoTicket.POR_COBRAR) {
+                return@withTransaction -1L
+            }
+            if (borrador.totalCentavos <
+                existente.montoAbonadoCentavos
+            ) return@withTransaction -1L
+        }
+        // Duplicado activo (32): mismo criterio que al crear
+        // en Pedidos. Aqui no se fusiona en silencio porque
+        // el borrador puede traer su propio ticket/abono: la
+        // pantalla avisa y el vendedor revisa el que ya hay.
+        val candidatos = db.pedidoDao().activosAhora()
+            .filter { it.fechaRecogida == fechaCanonica }
+        for (candidato in candidatos) {
+            val lineasCandidato = db.pedidoDao()
+                .lineasDePedido(candidato.id)
+            val puntos = camposIgualesPedido(
+                nombre, "", fechaCanonica, hora, "",
+                borrador.lineas.map {
+                    Triple(it.nombre, it.cantidad, it.unidad)
+                },
+                candidato.cliente, candidato.telefono,
+                candidato.fechaRecogida,
+                candidato.horaRecogida, candidato.nota,
+                lineasCandidato.map {
+                    Triple(
+                        it.nombreProducto, it.cantidad, it.unidad
+                    )
+                }
+            )
+            if (puntos > 3) return@withTransaction -4L
+        }
+        val pedidoUuid = UUID.randomUUID().toString()
+        val ticketUuid = existente?.uuid
+            ?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString()
+        val id = db.pedidoDao().insertar(
+            Pedido(
+                cliente = nombre,
+                telefono = "",
+                fechaRecogida = fechaCanonica,
+                horaRecogida = hora,
+                estado = EstadoPedido.PENDIENTE,
+                totalCentavos = borrador.totalCentavos,
+                nota = "",
+                creadoPorNombre = usuario.nombre,
+                creadoEn = ahora,
+                uuid = pedidoUuid,
+                actualizadoEn = ahora,
+                pendienteSubir = true,
+                origenTablet = "",
+                ticketUuid = ticketUuid,
+                asignadoUsuario = "",
+                asignadoNombre = "",
+                errorSync = ""
+            )
+        )
+        db.pedidoDao().insertarLineas(
+            borrador.lineas.map { linea ->
+                PedidoLinea(
+                    pedidoId = id,
+                    nombreProducto = linea.nombre,
+                    productoId = linea.productoId,
+                    cantidad = linea.cantidad,
+                    unidad = linea.unidad,
+                    precioUnitarioCentavos =
+                        linea.precioUnitarioCentavos,
+                    subtotalCentavos = linea.subtotalCentavos,
+                    porPesar = linea.porPesar,
+                    unidadVenta = linea.unidadVenta,
+                    cantidadPedida = linea.cantidadPedida,
+                    unidadPedida = linea.unidadPedida,
+                    uuid = UUID.randomUUID().toString(),
+                    actualizadoEn = ahora,
+                    pendienteSubir = true
+                )
+            }
+        )
+        val ticketId = if (existente != null) {
+            db.ticketDao().actualizar(
+                existente.copy(
+                    cliente = nombre,
+                    estado = EstadoTicket.POR_COBRAR,
+                    totalCentavos = borrador.totalCentavos,
+                    descuentoCentavos =
+                        borrador.descuentoAplicadoCentavos,
+                    descuentoMotivo =
+                        borrador.descuentoMotivo.trim(),
+                    // El abono ya recibido no se toca.
+                    uuid = ticketUuid,
+                    actualizadoEn = ahora,
+                    pendienteSubir = true,
+                    pedidoUuid = pedidoUuid
+                )
+            )
+            db.ticketDetalleDao().borrarDeTicket(existente.id)
+            existente.id
+        } else {
+            db.ticketDao().insertar(
+                Ticket(
+                    fechaHoraCreacion = ahora,
+                    fechaDia = hoyFechaDia(),
+                    cliente = nombre,
+                    creadoPorId = usuario.id,
+                    estado = EstadoTicket.POR_COBRAR,
+                    totalCentavos = borrador.totalCentavos,
+                    descuentoCentavos =
+                        borrador.descuentoAplicadoCentavos,
+                    descuentoMotivo =
+                        borrador.descuentoMotivo.trim(),
+                    montoAbonadoCentavos = 0,
+                    uuid = ticketUuid,
+                    actualizadoEn = ahora,
+                    pendienteSubir = true,
+                    origenTablet = nombreCajaActual,
+                    pedidoUuid = pedidoUuid,
+                    cajaUuid = cajaUuidActual
+                )
+            )
+        }
+        db.ticketDetalleDao().insertarTodas(
+            borrador.lineas.map { linea ->
+                TicketDetalle(
+                    ticketId = ticketId,
+                    productoId = linea.productoId,
+                    nombreProducto = linea.nombre,
+                    cantidad = linea.cantidad,
+                    unidad = linea.unidad,
+                    precioUnitarioCentavos =
+                        linea.precioUnitarioCentavos,
+                    subtotalCentavos = linea.subtotalCentavos,
+                    porPesar = linea.porPesar,
+                    unidadVenta = linea.unidadVenta,
+                    cantidadPedida = linea.cantidadPedida,
+                    unidadPedida = linea.unidadPedida,
+                    uuid = UUID.randomUUID().toString(),
+                    actualizadoEn = ahora,
+                    pendienteSubir = true,
+                    origenTablet = existente?.origenTablet
+                        ?.takeIf { it.isNotBlank() }
+                        ?: nombreCajaActual
+                )
+            }
+        )
         id
     }
     if (pedidoId > 0) {
@@ -1673,6 +1882,87 @@ suspend fun cambiarEstadoPedido(
                 valorCentavos = pedido.totalCentavos
             )
         }
+        programarSubidaPedidos(db)
+        programarSubidaVentas(db)
+        NotificacionesPedidos.reprogramar(db)
+    }
+    return hecho
+}
+
+/*
+ * Cierre Admin de un pedido que YA se entrego fuera del
+ * programa (se lo llevaron y se arreglo por fuera) aunque
+ * tenga abono y saldo: cambiarEstadoPedido lo bloquea por
+ * los dos lados (CANCELADO con abonos deja el dinero en el
+ * limbo y ENTREGADO a mano exige saldo $0), asi que quedaba
+ * activo para siempre. Solo Admin (esAdmin), solo pedido
+ * activo (Pendiente/Listo), en una transaccion:
+ *
+ * - Pedido -> ENTREGADO (rango maximo: no rebota en sync).
+ * - Su(s) ticket(s) POR_COBRAR ligados -> ELIMINADO (baja
+ *   logica, igual que eliminarTicketGuardado del Admin):
+ *   el saldo deja de contar por cobrar y ningun ticket
+ *   queda cobrable suelto en Ventas.
+ * - Los PagoTicket NO se tocan: el abono ya recibido sigue
+ *   en el corte de su caja/dia. No se registra ningun
+ *   cobro nuevo (no se inventa dinero que no entro aqui).
+ * - Un ticket ya COBRADO ligado se deja tal cual.
+ *
+ * La pantalla (Pedidos) debe pedir confirmacion al Admin
+ * avisando el saldo que se deja de cobrar antes de llamar.
+ * Devuelve true si se cerro.
+ */
+suspend fun cerrarPedidoEntregadoFueraAdmin(
+    db: AppDatabase, pedido: Pedido, esAdmin: Boolean
+): Boolean {
+    if (!esAdmin) return false
+    val hecho = db.withTransaction {
+        // Fila fresca, igual que cambiarEstadoPedido (30).
+        val fresco = db.pedidoDao().porId(pedido.id)
+            ?: return@withTransaction false
+        if (fresco.estado != EstadoPedido.PENDIENTE &&
+            fresco.estado != EstadoPedido.LISTO
+        ) return@withTransaction false
+        val ligados: List<Ticket> = if (fresco.uuid.isBlank()) {
+            emptyList<Ticket>()
+        } else {
+            db.ticketDao().todosPorPedidoUuid(fresco.uuid)
+        }
+        // Marca nueva siempre encima de la anterior, tambien
+        // de los tickets, para que el cierre gane en sync.
+        val ahora = maxOf(
+            System.currentTimeMillis(),
+            fresco.actualizadoEn + 1,
+            (ligados.maxOfOrNull { it.actualizadoEn } ?: 0L) + 1
+        )
+        db.pedidoDao().actualizar(
+            fresco.copy(
+                estado = EstadoPedido.ENTREGADO,
+                ticketUuid = fresco.ticketUuid.ifBlank {
+                    ligados.firstOrNull {
+                        it.uuid.isNotBlank()
+                    }?.uuid ?: ""
+                },
+                actualizadoEn = ahora,
+                pendienteSubir = true
+            )
+        )
+        ligados.filter {
+            it.estado == EstadoTicket.POR_COBRAR
+        }.forEach {
+            db.ticketDao().actualizar(
+                it.copy(
+                    estado = EstadoTicket.ELIMINADO,
+                    uuid = it.uuid.takeIf { u -> u.isNotBlank() }
+                        ?: UUID.randomUUID().toString(),
+                    actualizadoEn = ahora,
+                    pendienteSubir = true
+                )
+            )
+        }
+        true
+    }
+    if (hecho) {
         programarSubidaPedidos(db)
         programarSubidaVentas(db)
         NotificacionesPedidos.reprogramar(db)

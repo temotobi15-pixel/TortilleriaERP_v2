@@ -874,6 +874,27 @@ object TipoEventoMuse {
     const val ERROR_SYNC = "ERROR_SYNC"
     const val VOZ_PEDIDO = "VOZ_PEDIDO"
     const val VOZ_TAREA = "VOZ_TAREA"
+    // Friccion de uso (compilacion 32), sin migracion: tipo
+    // y detalle ya son texto libre. Convencion de campos:
+    // - TOQUES_FLUJO (F1): un evento por flujo terminado,
+    //   cantidad = toques que costo, detalle = flujo
+    //   ("VENTA", "COBRO", "PEDIDO"...).
+    // - RETROCESO_WIZARD (F2): cantidad = retrocesos,
+    //   detalle = paso al que regreso ("PEDIDO_2"...).
+    // - TIEMPO_PASO (T1), RESPUESTA_TOQUE (T2) y
+    //   CARGA_IMAGEN (I1): valorCentavos guarda la SUMA de
+    //   milisegundos (el nombre es historico) y cantidad
+    //   las muestras; vale un evento por medicion
+    //   (cantidad=1) o un lote acumulado en memoria.
+    //   detalle = paso/pantalla ("COBRAR", "VENTAS"...);
+    //   en CARGA_IMAGEN detalle empieza con "OK" o
+    //   "ERROR" (ej. "OK:URL", "ERROR:TIMEOUT").
+    // Nunca cliente ni texto libre del usuario en detalle.
+    const val TOQUES_FLUJO = "TOQUES_FLUJO"
+    const val RETROCESO_WIZARD = "RETROCESO_WIZARD"
+    const val TIEMPO_PASO = "TIEMPO_PASO"
+    const val RESPUESTA_TOQUE = "RESPUESTA_TOQUE"
+    const val CARGA_IMAGEN = "CARGA_IMAGEN"
 }
 
 @Entity(

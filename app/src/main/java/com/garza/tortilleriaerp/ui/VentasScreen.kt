@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -50,7 +52,10 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -87,13 +92,20 @@ import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.cargarBorrador
 import com.garza.tortilleriaerp.data.eliminarTicketGuardado
 import com.garza.tortilleriaerp.data.TipoEventoMuse
+import com.garza.tortilleriaerp.data.guardarBorradorComoPedido
 import com.garza.tortilleriaerp.data.guardarTicket
 import com.garza.tortilleriaerp.data.registrarEventoMuse
 import com.garza.tortilleriaerp.util.cantidadTexto
 import com.garza.tortilleriaerp.util.fechaHoraTexto
+import com.garza.tortilleriaerp.util.horaAmPm
+import com.garza.tortilleriaerp.util.hoyFechaDia
 import com.garza.tortilleriaerp.util.pesos
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.roundToLong
@@ -548,6 +560,96 @@ fun VentasScreen(
         }
     }
 
+    // Guardar como pedido: el ticket en curso se vuelve
+    // pedido para recoger (nombre + fecha/hora AM/PM, hoy
+    // por defecto) con su ticket POR_COBRAR enlazado. No
+    // toca Guardar sin cobrar: es un boton aparte y solo
+    // sale con productos en el ticket.
+    var mostrarGuardarPedido by remember { mutableStateOf(false) }
+    var clientePedidoTexto by remember { mutableStateOf("") }
+    var fechaPedidoTexto by remember { mutableStateOf("") }
+    // "HH:mm" 24h como se guarda; se muestra en AM/PM.
+    var horaPedidoTexto by remember { mutableStateOf("12:00") }
+    var errorGuardarPedido by remember {
+        mutableStateOf<String?>(null)
+    }
+    var mostrarCalendarioPedido by remember {
+        mutableStateOf(false)
+    }
+    var mostrarRelojPedido by remember { mutableStateOf(false) }
+
+    fun pedirGuardarComoPedido() {
+        if (borrador.lineas.isEmpty()) return
+        if (!validar() || guardando) return
+        // Nombre ya escrito se conserva; la estampa
+        // "#folio - fecha" y "Publico en general" no son
+        // nombre de pedido: el campo arranca vacio.
+        val clienteActual = borrador.cliente.trim()
+        clientePedidoTexto = if (
+            clienteActual.startsWith("#") ||
+            clienteActual.equals("Público en general", true)
+        ) "" else clienteActual
+        fechaPedidoTexto = hoyFechaDia()
+        val ahoraCal = Calendar.getInstance()
+        horaPedidoTexto = String.format(
+            Locale.US, "%02d:%02d",
+            ahoraCal.get(Calendar.HOUR_OF_DAY),
+            ahoraCal.get(Calendar.MINUTE)
+        )
+        errorGuardarPedido = null
+        mostrarGuardarPedido = true
+    }
+
+    fun guardarComoPedido() {
+        if (guardando) return
+        val nombre = clientePedidoTexto.trim()
+        if (nombre.isBlank()) {
+            errorGuardarPedido =
+                "Falta el nombre de quien recoge"
+            return
+        }
+        guardando = true
+        errorGuardarPedido = null
+        alcance.launch {
+            val pedidoId = guardarBorradorComoPedido(
+                db, borrador, nombre,
+                fechaPedidoTexto, horaPedidoTexto, usuario
+            )
+            guardando = false
+            if (pedidoId > 0) {
+                mostrarGuardarPedido = false
+                onBorradorChange(TicketBorrador())
+                val fechaMensaje = try {
+                    LocalDate.parse(fechaPedidoTexto).format(
+                        DateTimeFormatter.ofPattern(
+                            "EEE d MMM",
+                            Locale.forLanguageTag("es-419")
+                        )
+                    )
+                } catch (e: Exception) {
+                    fechaPedidoTexto
+                }
+                mensaje = "Pedido guardado para $nombre · " +
+                    fechaMensaje + " " +
+                    horaAmPm(horaPedidoTexto) +
+                    " (ticket por cobrar en Ventas)"
+            } else {
+                // No se guardo nada: el borrador sigue
+                // intacto y el flotante queda abierto.
+                errorGuardarPedido = when (pedidoId) {
+                    -3L -> "Este ticket ya es de un pedido: " +
+                        "editalo en Pedidos."
+                    -4L -> "Ya hay un pedido igual para " +
+                        "$nombre a esa hora: revisalo en " +
+                        "Pedidos antes de duplicarlo."
+                    -2L -> "Revisa la fecha de recogida."
+                    else -> "No se pudo guardar como pedido. " +
+                        "Revisa el total y los abonos."
+                }
+            }
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = estadoMenu,
         drawerContent = {
@@ -744,6 +846,9 @@ fun VentasScreen(
                             },
                             onCobrar = { cobrar() },
                             onGuardarOTickets = { pedirGuardar() },
+                            onGuardarComoPedido = {
+                                pedirGuardarComoPedido()
+                            },
                             sugerencia = sugerenciaVisible,
                             onSugerencia = {
                                 val sugerido = sugerenciaVisible
@@ -877,6 +982,9 @@ fun VentasScreen(
                             },
                             onCobrar = { cobrar() },
                             onGuardarOTickets = { pedirGuardar() },
+                            onGuardarComoPedido = {
+                                pedirGuardarComoPedido()
+                            },
                             sugerencia = sugerenciaVisible,
                             onSugerencia = {
                                 val sugerido = sugerenciaVisible
@@ -977,6 +1085,173 @@ fun VentasScreen(
             dismissButton = {
                 TextButton(onClick = {
                     mostrarGuardarCliente = false
+                }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    // Flotante de Guardar como pedido: nombre + fecha
+    // (hoy por defecto, calendario) + hora de recogida
+    // en AM/PM (reloj 12h, se guarda 24h como en Pedidos).
+    if (mostrarGuardarPedido) {
+        val fechaLegiblePedido = try {
+            LocalDate.parse(fechaPedidoTexto).format(
+                DateTimeFormatter.ofPattern(
+                    "EEE d MMM yyyy",
+                    Locale.forLanguageTag("es-419")
+                )
+            )
+        } catch (e: Exception) {
+            fechaPedidoTexto
+        }
+        AlertDialog(
+            onDismissRequest = {
+                if (!guardando) mostrarGuardarPedido = false
+            },
+            title = { Text("Guardar como pedido") },
+            text = {
+                Column {
+                    Text(
+                        "Se guarda como pedido para recoger " +
+                            "en mostrador y su ticket queda " +
+                            "por cobrar en Ventas.",
+                        color = CafeClaro,
+                        fontSize = 14.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = clientePedidoTexto,
+                        onValueChange = {
+                            clientePedidoTexto = it
+                            errorGuardarPedido = null
+                        },
+                        label = { Text("Nombre de quien recoge") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Box(Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = fechaLegiblePedido,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Fecha 📅") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Box(
+                            Modifier.matchParentSize().clickable {
+                                mostrarCalendarioPedido = true
+                            }
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Box(Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = horaAmPm(horaPedidoTexto),
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Hora de recogida 🕐") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Box(
+                            Modifier.matchParentSize().clickable {
+                                mostrarRelojPedido = true
+                            }
+                        )
+                    }
+                    if (errorGuardarPedido != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            errorGuardarPedido ?: "",
+                            color = RojoError,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                BotonGrande(
+                    texto = "Guardar pedido",
+                    onClick = { guardarComoPedido() },
+                    modifier = Modifier.width(220.dp),
+                    habilitado = !guardando
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { mostrarGuardarPedido = false },
+                    enabled = !guardando
+                ) { Text("Cancelar") }
+            }
+        )
+    }
+    if (mostrarCalendarioPedido) {
+        val estadoFechaPedido = rememberDatePickerState(
+            initialSelectedDateMillis = try {
+                LocalDate.parse(fechaPedidoTexto)
+                    .atStartOfDay(ZoneOffset.UTC)
+                    .toInstant().toEpochMilli()
+            } catch (e: Exception) {
+                null
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = {
+                mostrarCalendarioPedido = false
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    estadoFechaPedido.selectedDateMillis
+                        ?.let { millis ->
+                            fechaPedidoTexto =
+                                Instant.ofEpochMilli(millis)
+                                    .atZone(ZoneOffset.UTC)
+                                    .toLocalDate().toString()
+                        }
+                    mostrarCalendarioPedido = false
+                }) { Text("Aceptar") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    mostrarCalendarioPedido = false
+                }) { Text("Cancelar") }
+            }
+        ) {
+            DatePicker(
+                state = estadoFechaPedido,
+                showModeToggle = false
+            )
+        }
+    }
+    if (mostrarRelojPedido) {
+        val partesHoraPedido = horaPedidoTexto.split(":")
+        val estadoHoraPedido = rememberTimePickerState(
+            initialHour = partesHoraPedido.getOrNull(0)
+                ?.toIntOrNull() ?: 12,
+            initialMinute = partesHoraPedido.getOrNull(1)
+                ?.toIntOrNull() ?: 0,
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { mostrarRelojPedido = false },
+            title = { Text("Hora de recogida") },
+            text = { TimePicker(state = estadoHoraPedido) },
+            confirmButton = {
+                TextButton(onClick = {
+                    horaPedidoTexto = String.format(
+                        Locale.US, "%02d:%02d",
+                        estadoHoraPedido.hour,
+                        estadoHoraPedido.minute
+                    )
+                    mostrarRelojPedido = false
+                }) { Text("Aceptar") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    mostrarRelojPedido = false
                 }) { Text("Cancelar") }
             }
         )
@@ -2021,6 +2296,7 @@ private fun PanelTicket(
     onQuitarLinea: (Int) -> Unit,
     onCobrar: () -> Unit,
     onGuardarOTickets: () -> Unit,
+    onGuardarComoPedido: () -> Unit = {},
     onCancelar: () -> Unit,
     // Sugerencia "usualmente se vende con" (compilacion 9).
     sugerencia: Producto? = null,
@@ -2351,6 +2627,20 @@ private fun PanelTicket(
                         .height(50.dp)
                 ) {
                     Text("Cancelar", fontSize = 15.sp, color = RojoError)
+                }
+            }
+            // Guardar como pedido: fila propia, solo con
+            // productos, sin apretar Guardar sin cobrar.
+            if (borrador.lineas.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onGuardarComoPedido,
+                    enabled = !guardando,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                ) {
+                    Text("Guardar como pedido", fontSize = 15.sp)
                 }
             }
         }

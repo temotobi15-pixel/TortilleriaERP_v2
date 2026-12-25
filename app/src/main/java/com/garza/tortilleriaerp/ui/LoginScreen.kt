@@ -2,9 +2,12 @@ package com.garza.tortilleriaerp.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -114,25 +117,30 @@ fun LoginScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         EncabezadoGarza(titulo = "Iniciar sesión")
-        Box(
+        // Compilacion 33: dos columnas en tablet horizontal
+        // (usuarios | PIN), compactas y con scroll por
+        // columna: el teclado completo (fila del 0) y el
+        // boton Entrar caben sin desplazar; si hay muchos
+        // usuarios solo se desplaza la columna izquierda.
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 420.dp),
-                verticalArrangement = Arrangement.Center
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
             ) {
                 Text(
                     "¿Quién eres?",
-                    fontSize = 26.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     color = CafeGarza
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(6.dp))
                 val activos = usuariosRegistrados.filter { it.activo }
                 if (activos.isEmpty()) {
                     Text(
@@ -140,7 +148,7 @@ fun LoginScreen(
                         color = CafeClaro, fontSize = 15.sp
                     )
                 } else {
-                    activos.chunked(3).forEach { fila ->
+                    activos.chunked(2).forEach { fila ->
                         Row(
                             horizontalArrangement =
                                 Arrangement.spacedBy(8.dp),
@@ -162,31 +170,43 @@ fun LoginScreen(
                                                 .ifBlank {
                                                     registrado.usuario
                                                 },
-                                            fontSize = 17.sp
+                                            fontSize = 15.sp
                                         )
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
-                            repeat(3 - fila.size) {
+                            repeat(2 - fila.size) {
                                 Spacer(Modifier.weight(1f))
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(4.dp))
                     }
                 }
-                if (usuarioTexto.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                val activos = usuariosRegistrados.filter { it.activo }
+                if (usuarioTexto.isBlank()) {
+                    Text(
+                        "Toca tu nombre para poner tu PIN.",
+                        color = CafeClaro, fontSize = 16.sp
+                    )
+                } else {
                     Text(
                         "PIN de " + (activos.firstOrNull {
                             it.usuario == usuarioTexto
                         }?.nombre ?: usuarioTexto) + ": " +
                             "●".repeat(contrasena.length),
-                        fontSize = 20.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = CafeGarza
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(6.dp))
                     TecladoNumericoGarza(
                         onDigito = { digito ->
                             if (contrasena.length < 12) {
@@ -200,23 +220,33 @@ fun LoginScreen(
                         onLimpiar = { contrasena = "" }
                     )
                 }
-                if (error != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(error!!, color = RojoError, fontSize = 15.sp)
-                }
-                Spacer(Modifier.height(16.dp))
-                BotonGrande(
-                    texto = if (entrando) "Entrando..." else "Entrar",
-                    onClick = { intentarEntrar() },
-                    modifier = Modifier.fillMaxWidth(),
-                    habilitado = !entrando &&
-                        usuarioTexto.isNotBlank() && contrasena.isNotEmpty()
-                )
-                // Respaldo solo si la clave vieja trae letras:
-                // en cuanto se cambie a PIN, no se necesita.
                 Spacer(Modifier.height(8.dp))
-                TextButton(onClick = { mostrarLetras = !mostrarLetras }) {
-                    Text("Mi clave tiene letras")
+                Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    BotonGrande(
+                        texto = if (entrando) "Entrando..."
+                        else "Entrar",
+                        onClick = { intentarEntrar() },
+                        modifier = Modifier.weight(1f),
+                        habilitado = !entrando &&
+                            usuarioTexto.isNotBlank() &&
+                            contrasena.isNotEmpty()
+                    )
+                    TextButton(
+                        onClick = {
+                            mostrarLetras = !mostrarLetras
+                        }
+                    ) {
+                        Text("Mi clave tiene letras", maxLines = 1)
+                    }
+                }
+                if (error != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(error!!, color = RojoError, fontSize = 15.sp)
                 }
                 if (mostrarLetras) {
                     OutlinedTextField(
@@ -260,7 +290,7 @@ fun LoginScreen(
                         fontWeight = FontWeight.Bold,
                         color = CafeGarza, fontSize = 18.sp
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     TecladoNumericoGarza(
                         onDigito = { digito ->
                             if (nueva.length < 4) nueva += digito
@@ -339,7 +369,7 @@ private fun TecladoNumericoGarza(
     onLimpiar: () -> Unit
 ) {
     Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         listOf(
@@ -349,7 +379,7 @@ private fun TecladoNumericoGarza(
             listOf("C", "0", "⌫")
         ).forEach { fila ->
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 fila.forEach { tecla ->
@@ -361,9 +391,9 @@ private fun TecladoNumericoGarza(
                                 else -> onDigito(tecla)
                             }
                         },
-                        modifier = Modifier.weight(1f).height(56.dp)
+                        modifier = Modifier.weight(1f).height(40.dp)
                     ) {
-                        Text(tecla, fontSize = 22.sp)
+                        Text(tecla, fontSize = 18.sp)
                     }
                 }
             }

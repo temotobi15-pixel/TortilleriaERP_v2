@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -58,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.EstadoPedido
 import com.garza.tortilleriaerp.data.EstadoTicket
@@ -80,6 +84,7 @@ import com.garza.tortilleriaerp.data.Producto
 import com.garza.tortilleriaerp.data.Unidad
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.cambiarEstadoPedido
+import com.garza.tortilleriaerp.data.cerrarPedidoEntregadoFueraAdmin
 import com.garza.tortilleriaerp.data.guardarPedidoConTicket
 import com.garza.tortilleriaerp.data.sincronizarCatalogo
 import com.garza.tortilleriaerp.util.horaAmPm
@@ -300,6 +305,15 @@ fun PedidosScreen(
                         "entrega al cobrar en Ventas."
                 else -> "No se pudo cambiar el estado."
             }
+        }
+    }
+
+    fun cerrarFuera(pedido: Pedido) {
+        alcance.launch {
+            val hecho = cerrarPedidoEntregadoFueraAdmin(
+                db, pedido, usuario.rol == Rol.ADMIN)
+            mensaje = if (hecho) "Pedido de ${pedido.cliente} cerrado: ya entregado fuera."
+                else "No se pudo cerrar el pedido."
         }
     }
 
@@ -694,6 +708,8 @@ fun PedidosScreen(
                                     }
                                 },
                                 onEditar = { editando = pedido },
+                                onCerrarFuera = if (usuario.rol == Rol.ADMIN)
+                                    ({ cerrarFuera(pedido) }) else null,
                                 onCompartir =
                                     onCompartirPedido?.let {
                                         compartir ->
@@ -721,6 +737,8 @@ fun PedidosScreen(
                             }
                         },
                         onEditar = { editando = pedido },
+                        onCerrarFuera = if (usuario.rol == Rol.ADMIN)
+                            ({ cerrarFuera(pedido) }) else null,
                         onCompartir =
                             onCompartirPedido?.let { compartir ->
                                 { compartir(pedido.id) }
@@ -953,9 +971,11 @@ private fun TarjetaPedido(
     onEstado: (String) -> Unit,
     onAsignar: (Usuario?) -> Unit = {},
     onEditar: () -> Unit,
+    onCerrarFuera: (() -> Unit)? = null,
     onCompartir: (() -> Unit)? = null
 ) {
     var mostrarSelector by remember { mutableStateOf(false) }
+    var confirmarCerrarFuera by remember { mutableStateOf(false) }
     val abonado = ticket?.montoAbonadoCentavos ?: 0
     val saldo = ticket?.saldoCentavos() ?: pedido.totalCentavos
     val hayPorPesar = lineas.any { it.porPesar }
@@ -1219,6 +1239,34 @@ private fun TarjetaPedido(
                     texto = "Compartir ticket",
                     onClick = onCompartir,
                     modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (onCerrarFuera != null &&
+                (pedido.estado == EstadoPedido.PENDIENTE ||
+                    pedido.estado == EstadoPedido.LISTO)) {
+                Spacer(Modifier.height(8.dp))
+                BotonSecundarioGarza(
+                    texto = "Cerrar: ya entregado fuera (Admin)",
+                    onClick = { confirmarCerrarFuera = true },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (confirmarCerrarFuera) {
+                AlertDialog(
+                    onDismissRequest = { confirmarCerrarFuera = false },
+                    title = { Text("¿Cerrar pedido de ${pedido.cliente}?") },
+                    text = { Text("Ya se entregó fuera de la app. El abono queda en el corte; el saldo de ${pesos(saldo)} deja de cobrarse aquí.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirmarCerrarFuera = false
+                            onCerrarFuera?.invoke()
+                        }) { Text("Sí, cerrar") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmarCerrarFuera = false }) {
+                            Text("No")
+                        }
+                    }
                 )
             }
             when {
@@ -2712,6 +2760,32 @@ private fun DialogoPedidoPasoAPaso(
     val hoy = hoyFechaDia()
     val manana = LocalDate.parse(hoy).plusDays(1).toString()
     var paso by remember { mutableStateOf(0) }
+    // Telemetria Muse (33): tiempo por paso y retrocesos.
+    val alcanceTel = rememberCoroutineScope()
+    var pasoPrevioTel by remember { mutableStateOf(0) }
+    var inicioPasoTel by remember {
+        mutableStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(paso) {
+        val ahoraTel = System.currentTimeMillis()
+        if (paso != pasoPrevioTel) {
+            val msTel = ahoraTel - inicioPasoTel
+            val previoTel = pasoPrevioTel
+            alcanceTel.launch {
+                registrarEventoMuse(
+                    db, TipoEventoMuse.TIEMPO_PASO,
+                    detalle = "PEDIDO_$previoTel",
+                    valorCentavos = msTel, cantidad = 1
+                )
+                if (paso < previoTel) registrarEventoMuse(
+                    db, TipoEventoMuse.RETROCESO_WIZARD,
+                    detalle = "PEDIDO_$paso", cantidad = 1
+                )
+            }
+            pasoPrevioTel = paso
+            inicioPasoTel = ahoraTel
+        }
+    }
     var cliente by remember { mutableStateOf("") }
     var telefono by remember { mutableStateOf("") }
     var fecha by remember { mutableStateOf(fechaInicial) }
@@ -2726,6 +2800,7 @@ private fun DialogoPedidoPasoAPaso(
     var error by remember { mutableStateOf<String?>(null) }
     var mostrarCalendario by remember { mutableStateOf(false) }
     var mostrarReloj by remember { mutableStateOf(false) }
+    var confirmarCancelar by remember { mutableStateOf(false) }
     val borrador = remember {
         mutableStateListOf<LineaPedidoEntrada>()
     }
@@ -2766,14 +2841,36 @@ private fun DialogoPedidoPasoAPaso(
         7 -> "¿Alguna nota?"
         else -> "Revisa y guarda"
     }
+    // Compilacion 33: tocar fuera (o atras) NO cierra el
+    // alta; solo Cancelar sale, y si ya hay datos capturados
+    // pide confirmacion para no perderlos por un toque.
+    val hayDatos = cliente.isNotBlank() ||
+        telefono.isNotBlank() || nota.isNotBlank() ||
+        abonoTexto.isNotBlank() || buscar.isNotBlank() ||
+        cantidadTexto.isNotBlank() || borrador.isNotEmpty() ||
+        seleccionado != null || fecha != fechaInicial ||
+        hora != "12:00" || abonoForma != FormaPago.EFECTIVO
+    // Alto del contenido segun la pantalla: en tablet
+    // horizontal el resumen final se desplaza por dentro y
+    // los botones (Guardar/Cancelar) quedan siempre visibles
+    // fuera del scroll, nunca cortados.
+    val altoContenido = (LocalConfiguration.current
+        .screenHeightDp - 190).coerceIn(160, 420).dp
     AlertDialog(
-        onDismissRequest = onCancelar,
+        onDismissRequest = { },
+        properties = DialogProperties(
+            dismissOnClickOutside = false,
+            dismissOnBackPress = false
+        ),
         title = {
             Text("Nuevo pedido · " + tituloPaso)
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = altoContenido)
+                    .verticalScroll(rememberScrollState())
             ) {
                 when (paso) {
                     0 -> {
@@ -3025,7 +3122,7 @@ private fun DialogoPedidoPasoAPaso(
                             "Toca un renglón para corregirlo.",
                             color = CafeClaro, fontSize = 13.sp
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(4.dp))
                         listOf(
                             0 to ("Cliente: " + cliente),
                             1 to ("Recoge: " +
@@ -3050,7 +3147,7 @@ private fun DialogoPedidoPasoAPaso(
                                 onClick = { paso = destino },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text(texto) }
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(4.dp))
                         }
                         Text(
                             "Total: " + pesos(
@@ -3214,12 +3311,37 @@ private fun DialogoPedidoPasoAPaso(
                         }
                     }) { Text("Atrás") }
                 }
-                TextButton(onClick = onCancelar) {
+                TextButton(onClick = {
+                    if (hayDatos) confirmarCancelar = true
+                    else onCancelar()
+                }) {
                     Text("Cancelar")
                 }
             }
         }
     )
+    if (confirmarCancelar) {
+        AlertDialog(
+            onDismissRequest = { confirmarCancelar = false },
+            title = { Text("¿Descartar este pedido?") },
+            text = {
+                Text(
+                    "Se perderá lo capturado hasta ahora."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmarCancelar = false
+                    onCancelar()
+                }) { Text("Sí, descartar") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    confirmarCancelar = false
+                }) { Text("Seguir capturando") }
+            }
+        )
+    }
     if (mostrarCalendario) {
         val estadoFecha = rememberDatePickerState(
             initialSelectedDateMillis = try {
