@@ -44,6 +44,7 @@ fun InicioScreen(
     onMostrador: () -> Unit = {},
     onActividades: () -> Unit = {},
     onRoles: () -> Unit = {},
+    onGarzita: () -> Unit = {},
     // Secciones permitidas a este rol (Admin: todas) y si
     // este aparato es celular (pantalla chica).
     permisos: Set<String> = Seccion.TODAS.toSet(),
@@ -65,7 +66,8 @@ fun InicioScreen(
         Seccion.SINCRONIZACION to
             ("Sincronización" to onSincronizacion),
         Seccion.APARIENCIA to ("Apariencia" to onApariencia),
-        Seccion.MUSE to ("Muse" to onMuse)
+        Seccion.MUSE to ("Muse" to onMuse),
+        Seccion.GARZITA to ("Garzita" to onGarzita)
     )
     // En celular, quien no es Admin solo levanta pedidos:
     // el mismo usuario, sin crear otro para el celular.
@@ -75,6 +77,7 @@ fun InicioScreen(
                 seccion == Seccion.PEDIDOS ||
                 seccion == Seccion.MOSTRADOR ||
                 seccion == Seccion.ACTIVIDADES ||
+                seccion == Seccion.GARZITA ||
                 (usuario.rol == Rol.JEFA &&
                     seccion == Seccion.ADMINISTRACION))
     }.map { it.second }

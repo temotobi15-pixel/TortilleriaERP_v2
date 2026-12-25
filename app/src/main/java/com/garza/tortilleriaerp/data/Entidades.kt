@@ -64,10 +64,11 @@ object Seccion {
     const val MUSE = "MUSE"
     const val ROLES = "ROLES"
     const val ACTIVIDADES = "ACTIVIDADES"
+    const val GARZITA = "GARZITA"
     val TODAS = listOf(
         VENTAS, PEDIDOS, MOSTRADOR, PRODUCTOS, ADMINISTRACION,
         DISENO_TICKET, SINCRONIZACION, USUARIOS, APARIENCIA,
-        MUSE, ROLES, ACTIVIDADES
+        MUSE, ROLES, ACTIVIDADES, GARZITA
     )
     fun etiqueta(seccion: String): String = when (seccion) {
         VENTAS -> "Ventas"
@@ -82,6 +83,7 @@ object Seccion {
         MUSE -> "Muse"
         ROLES -> "Roles y permisos"
         ACTIVIDADES -> "Actividades"
+        GARZITA -> "Garzita"
         else -> seccion
     }
     // Permiso inicial si Admin aun no guarda nada: igual que
@@ -93,6 +95,9 @@ object Seccion {
             // su rol (compilacion 12): cada quien ve su
             // checklist y su encuesta; Admin crea y ve todo.
             seccion == ACTIVIDADES -> true
+            // Garzita (compilacion 34): chat local de
+            // consulta, para todo empleado.
+            seccion == GARZITA -> true
             rol == Rol.ADMIN -> true
             rol == Rol.JEFA -> seccion == ADMINISTRACION
             rol == Rol.MOSTRADOR || rol == Rol.REPARTIDOR ->
