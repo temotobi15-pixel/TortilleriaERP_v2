@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.EstadoPedido
+import com.garza.tortilleriaerp.data.LineaPedidoEntrada
+import com.garza.tortilleriaerp.data.guardarPedidoConTicket
 import com.garza.tortilleriaerp.data.Pedido
 import com.garza.tortilleriaerp.data.Producto
 import com.garza.tortilleriaerp.data.Ticket
@@ -51,6 +54,7 @@ import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 /*
  * Garzita (34, global en 35): chat simple. Responde desde
@@ -72,6 +76,61 @@ import java.util.Locale
  */
 
 private data class MensajeGarzita(val texto: String, val mio: Boolean)
+
+// Prompt de Garzita (36): vive EN EL CODIGO, no se le
+// escribe en el chat. Son las reglas que sigue siempre.
+private const val PROMPT_GARZITA =
+    "Soy Garzita, asistente de Garza Molino y Tortilleria. " +
+        "Respondo corto, en espanol, sin inventar: precios, " +
+        "pedidos y por cobrar salen de la base de datos. " +
+        "Los pedidos solo se recogen en mostrador. Antes de " +
+        "guardar un pedido muestro el resumen y espero un si. " +
+        "Si no se algo, lo digo y pido que me ensenen. " +
+        "Aprendo frases, alias y comandos para todos los " +
+        "aparatos, y sugiero segun los patrones de Garza."
+
+// Borrador de pedido que Garzita arma por chat (36): se
+// completa por partes y solo se guarda tras confirmar.
+private data class BorradorGarzita(
+    val cliente: String = "",
+    val fecha: String = "",
+    val hora: String = "12:00",
+    val horaDicha: Boolean = false,
+    val lineas: List<LineaVozPedido> = emptyList(),
+    val abonoCentavos: Long = 0,
+    val nota: String = "",
+    val telefono: String = ""
+)
+
+private fun horaDichaEn(texto: String): Boolean {
+    val t = texto.lowercase(Locale.US)
+    return Regex("(a las|alas)\\s*\\d").containsMatchIn(t) ||
+        Regex("\\d{1,2}:\\d{2}").containsMatchIn(t) ||
+        Regex("\\d\\s*(am|pm)").containsMatchIn(t) ||
+        t.contains("mediodia") || t.contains("mediodía")
+}
+
+private fun nombreLineaGarzita(producto: Producto): String {
+    val variante = producto.variante.trim()
+    val nombre = producto.nombre.trim()
+    return when {
+        variante.isBlank() -> nombre
+        nombre.lowercase(Locale.US)
+            .contains(variante.lowercase(Locale.US)) -> nombre
+        else -> "$nombre $variante"
+    }
+}
+
+private fun unidadVentaGarzita(producto: Producto): String =
+    if (producto.nombre.trim().equals("Sope normal", true)) {
+        Unidad.PIEZA
+    } else {
+        producto.unidad
+    }
+
+private fun cantidadTexto(cantidad: Double): String =
+    if (cantidad % 1.0 == 0.0) cantidad.toInt().toString()
+    else cantidad.toString().trimEnd('0').trimEnd('.')
 
 private fun normalizarGarzita(texto: String): String {
     val sinAcentos = Normalizer.normalize(
@@ -124,13 +183,19 @@ fun GarzitaScreen(
                 "Hola, ${usuario.nombre}. Soy Garzita. " +
                     "Preguntame precios, pedidos de hoy " +
                     "o cuanto hay por cobrar. Tambien " +
-                    "puedes ensenarme: aprende: " +
-                    "pregunta = respuesta",
+                    "puedo crear un pedido: di \"nuevo " +
+                    "pedido para Karla, 2 kg de masa sal, " +
+                    "manana a las 11\". Y aprendo comandos: " +
+                    "aprende comando: karla = pedido de karla",
                 mio = false
             )
         )
     }
     var texto by remember { mutableStateOf("") }
+    var borrador by remember {
+        mutableStateOf<BorradorGarzita?>(null)
+    }
+    val alcance = rememberCoroutineScope()
     val estadoLista = rememberLazyListState()
     LaunchedEffect(mensajes.size) {
         if (mensajes.isNotEmpty()) {
@@ -166,9 +231,253 @@ fun GarzitaScreen(
         programarSubidaGarzita(db)
     }
 
-    fun responder(preguntaCruda: String): String {
+    fun resumenBorrador(b: BorradorGarzita): String {
+        val lineasTxt = b.lineas.joinToString("\n") { lv ->
+            val porPesar = lv.unidad != unidadVentaGarzita(lv.producto)
+            val subtotal = if (porPesar) {
+                "por pesar, se cobra al pesar"
+            } else {
+                pesos(
+                    Math.round(
+                        lv.cantidad * lv.producto.precioCentavos
+                    )
+                )
+            }
+            "• " + cantidadTexto(lv.cantidad) + " " +
+                unidadTexto(lv.unidad) + " " +
+                nombreLineaGarzita(lv.producto) + " — " + subtotal
+        }
+        val total = b.lineas.filter {
+            it.unidad == unidadVentaGarzita(it.producto)
+        }.sumOf {
+            Math.round(it.cantidad * it.producto.precioCentavos)
+        }
+        return "Pedido para " + b.cliente + ", recoge " +
+            b.fecha + " " + horaAmPm(b.hora) +
+            " en mostrador:\n" + lineasTxt +
+            "\nTotal conocido: " + pesos(total) +
+            if (b.abonoCentavos > 0) {
+                "\nAbono: " + pesos(b.abonoCentavos) +
+                    " en efectivo"
+            } else {
+                ""
+            } +
+            if (b.telefono.isNotBlank()) {
+                "\nTelefono: " + b.telefono
+            } else {
+                ""
+            } +
+            if (b.nota.isNotBlank()) {
+                "\nNota: " + b.nota
+            } else {
+                ""
+            } +
+            "\n¿Lo guardo? Di si o no."
+    }
+
+    fun faltanteBorrador(b: BorradorGarzita): String? = when {
+        b.cliente.isBlank() -> "¿A nombre de quien es el pedido?"
+        b.lineas.isEmpty() ->
+            "¿Que lleva? Ejemplo: 2 kg de masa sal"
+        !b.horaDicha ->
+            "¿A que hora recoge? Ejemplo: a las 11 am"
+        else -> null
+    }
+
+    fun textoConAlias(textoCrudo: String): String {
+        var resultado = normalizarGarzita(textoCrudo)
+        val alias = frasesAprendidas()
+            .filterKeys { it.startsWith("alias:") }
+            .entries.sortedByDescending { it.key.length }
+        for ((clave, destino) in alias) {
+            val apodo = clave.removePrefix("alias:")
+            if (apodo.isNotBlank() && resultado.contains(apodo)) {
+                resultado = resultado.replace(
+                    apodo, normalizarGarzita(destino)
+                )
+            }
+        }
+        return resultado
+    }
+
+    fun armarBorrador(
+        textoCrudo: String,
+        previo: BorradorGarzita?
+    ): BorradorGarzita {
+        val v = interpretarPedidoVoz(
+            textoConAlias(textoCrudo), productos, hoy
+        )
+        val nombrePlano = textoCrudo.trim()
+            .takeIf {
+                previo != null && previo.cliente.isBlank() &&
+                    it.isNotBlank() &&
+                    it.none { c -> c.isDigit() } &&
+                    it.split(" ").size <= 4
+            }
+        return BorradorGarzita(
+            cliente = v.cliente.ifBlank {
+                previo?.cliente?.ifBlank { nombrePlano ?: "" }
+                    ?: nombrePlano ?: ""
+            },
+            fecha = if (previo != null &&
+                !normalizarGarzita(textoCrudo).let {
+                    it.contains("manana") || it.contains("hoy")
+                }
+            ) {
+                previo.fecha
+            } else {
+                v.fecha
+            },
+            hora = if (horaDichaEn(textoCrudo)) v.hora
+                else previo?.hora ?: v.hora,
+            horaDicha = horaDichaEn(textoCrudo) ||
+                (previo?.horaDicha ?: false),
+            lineas = if (v.lineas.isNotEmpty()) {
+                (previo?.lineas ?: emptyList()) + v.lineas
+            } else {
+                previo?.lineas ?: emptyList()
+            },
+            abonoCentavos = if (v.abonoCentavos > 0) {
+                v.abonoCentavos
+            } else {
+                previo?.abonoCentavos ?: 0
+            },
+            nota = listOf(previo?.nota ?: "", v.nota)
+                .filter { it.isNotBlank() }.distinct()
+                .joinToString("; "),
+            telefono = v.telefono.ifBlank {
+                previo?.telefono ?: ""
+            }
+        )
+    }
+
+    fun avisoPatrones(): String {
+        val activosHoy = pedidos.filter {
+            it.fechaRecogida == hoy &&
+                (it.estado == EstadoPedido.PENDIENTE ||
+                    it.estado == EstadoPedido.LISTO)
+        }.sortedBy { it.horaRecogida }
+        val listos = activosHoy.filter {
+            it.estado == EstadoPedido.LISTO
+        }
+        val proximo = activosHoy.firstOrNull {
+            it.estado == EstadoPedido.PENDIENTE
+        }
+        val frecuente = pedidos
+            .filter { it.estado != EstadoPedido.CANCELADO }
+            .groupingBy { it.cliente }.eachCount()
+            .maxByOrNull { it.value }
+        val partes = mutableListOf<String>()
+        if (listos.isNotEmpty()) {
+            partes += listos.size.toString() +
+                " pedido(s) listo(s) sin entregar: " +
+                listos.joinToString(", ") { it.cliente }
+        }
+        if (proximo != null) {
+            partes += "proximo por preparar: " +
+                proximo.cliente + " " +
+                horaAmPm(proximo.horaRecogida)
+        }
+        if (frecuente != null && frecuente.value >= 2) {
+            partes += "cliente frecuente: " + frecuente.key +
+                " (" + frecuente.value + " pedidos)"
+        }
+        return if (partes.isEmpty()) {
+            "Sin patrones todavia: no hay pedidos activos hoy."
+        } else {
+            "Segun los patrones de Garza:\n• " +
+                partes.joinToString("\n• ")
+        }
+    }
+
+    fun responder(
+        preguntaCruda: String,
+        desdeComando: Boolean = false
+    ): String {
         val pregunta = preguntaCruda.trim()
         val norm = normalizarGarzita(pregunta)
+
+        // Borrador en curso: el mensaje completa lo que
+        // falta (nombre, productos u hora). Si/no se maneja
+        // en enviar(), porque guardar es asincrono.
+        borrador?.let { actual ->
+            if (faltanteBorrador(actual) != null &&
+                !norm.startsWith("aprende") &&
+                !norm.startsWith("olvida")
+            ) {
+                val nuevo = armarBorrador(pregunta, actual)
+                borrador = nuevo
+                return faltanteBorrador(nuevo)
+                    ?: resumenBorrador(nuevo)
+            }
+        }
+
+        if (norm.contains("tus reglas") ||
+            norm.contains("quien eres") ||
+            norm.contains("tu prompt")
+        ) {
+            return PROMPT_GARZITA
+        }
+        if (norm.contains("que me sugieres") ||
+            norm.contains("sugerencia") ||
+            norm == "patrones"
+        ) {
+            contarTema("patrones")
+            return avisoPatrones()
+        }
+        if (norm == "comandos" ||
+            norm.contains("que comandos")
+        ) {
+            val comandos = frasesAprendidas()
+                .filterKeys { it.startsWith("comando:") }
+            return if (comandos.isEmpty()) {
+                "Todavia no me ensenan comandos. Ejemplo: " +
+                    "aprende comando: karla = pedido de karla"
+            } else {
+                "Comandos que se:\n" + comandos.entries
+                    .joinToString("\n") { (clave, accion) ->
+                        "• " + clave.removePrefix("comando:") +
+                            " -> " + accion
+                    }
+            }
+        }
+
+        // Comandos ensenables (36): la accion SI se ejecuta
+        // como pregunta nueva, una sola vez (sin bucles).
+        if (!desdeComando &&
+            !norm.startsWith("aprende") &&
+            !norm.startsWith("olvida")
+        ) {
+            val comando = frasesAprendidas().entries
+                .filter { it.key.startsWith("comando:") }
+                .map {
+                    it.key.removePrefix("comando:") to it.value
+                }
+                .filter { (clave, _) ->
+                    clave.length >= 3 &&
+                        (norm == clave || norm.contains(clave))
+                }
+                .maxByOrNull { it.first.length }
+            if (comando != null) {
+                contarTema("comandos")
+                return responder(comando.second, true)
+            }
+        }
+
+        // Crear pedido directo por chat (36).
+        val esCrearPedido = listOf(
+            "nuevo pedido", "crear pedido", "crea un pedido",
+            "crea pedido", "haz un pedido", "anota un pedido",
+            "registra un pedido", "pedido para", "quiero pedir",
+            "aparta"
+        ).any { norm.contains(it) }
+        if (esCrearPedido) {
+            contarTema("crear-pedido")
+            val nuevo = armarBorrador(pregunta, null)
+            borrador = nuevo
+            return faltanteBorrador(nuevo)
+                ?: resumenBorrador(nuevo)
+        }
 
         // Olvidar frase/alias en TODOS los aparatos.
         if (norm.startsWith("olvida")) {
@@ -180,10 +489,12 @@ fun GarzitaScreen(
             }
             val clave = normalizarGarzita(resto)
             val existe = frasesAprendidas().keys.any {
-                it == clave || it == "alias:" + clave
+                it == clave || it == "alias:" + clave ||
+                    it == "comando:" + clave
             }
             olvidarFrase(clave)
             olvidarFrase("alias:" + clave)
+            olvidarFrase("comando:" + clave)
             return if (existe) {
                 "Olvidado en todos los aparatos: \"" +
                     resto + "\""
@@ -203,12 +514,24 @@ fun GarzitaScreen(
                 partes[1].isNotBlank()
             ) {
                 val esAlias = norm.startsWith("aprende alias")
-                val clave = (if (esAlias) "alias:" else "") +
-                    normalizarGarzita(
-                        partes[0].removePrefix("alias")
-                    )
+                val esComando =
+                    norm.startsWith("aprende comando")
+                val clave = (when {
+                    esAlias -> "alias:"
+                    esComando -> "comando:"
+                    else -> ""
+                }) + normalizarGarzita(
+                    partes[0].removePrefix("alias")
+                        .removePrefix("comando")
+                )
                 guardarFrase(clave, partes[1].trim())
-                return if (esAlias) {
+                return if (esComando) {
+                    "Comando aprendido para todos los " +
+                        "aparatos: cuando digas \"" +
+                        partes[0].trim()
+                            .removePrefix("comando").trim() +
+                        "\" hare: " + partes[1].trim()
+                } else if (esAlias) {
                     "Aprendido para todos los aparatos: " +
                         "cuando digas \"" +
                         partes[0].trim() + "\" buscare \"" +
@@ -221,8 +544,8 @@ fun GarzitaScreen(
                 }
             }
             return "Ensenarme asi: aprende: pregunta = " +
-                "respuesta. Ejemplo: aprende: a que hora " +
-                "abrimos = a las 6:30"
+                "respuesta; aprende alias: apodo = producto; " +
+                "aprende comando: karla = pedido de karla"
         }
 
         // Frases aprendidas: coincidencia exacta o contenida.
@@ -230,6 +553,7 @@ fun GarzitaScreen(
         aprendidas[norm]?.let { return it }
         for ((clave, respuesta) in aprendidas) {
             if (!clave.startsWith("alias:") &&
+                !clave.startsWith("comando:") &&
                 clave.length >= 4 &&
                 (norm.contains(clave) || clave.contains(norm))
             ) {
@@ -257,9 +581,14 @@ fun GarzitaScreen(
                 "• Pedidos: \"pedidos de hoy\", \"pedidos " +
                 "listos\", \"pedido de Karla\"\n" +
                 "• Por cobrar: \"cuanto hay por cobrar\"\n" +
-                "Y aprendo frases para todos los " +
-                "aparatos: aprende: pregunta = respuesta; " +
-                "olvida: pregunta"
+                "• Crear pedido: \"nuevo pedido para Karla, " +
+                "2 kg de masa sal, manana a las 11\" y te " +
+                "pido confirmar antes de guardar\n" +
+                "• Patrones: \"que me sugieres\"\n" +
+                "Y aprendo para todos los aparatos: " +
+                "aprende: pregunta = respuesta; aprende " +
+                "alias: apodo = producto; aprende comando: " +
+                "karla = pedido de karla; olvida: pregunta"
         }
 
         // Por cobrar.
@@ -387,15 +716,117 @@ fun GarzitaScreen(
         val limpia = pregunta.trim()
         if (limpia.isBlank()) return
         mensajes.add(MensajeGarzita(limpia, mio = true))
+        texto = ""
+        val norm = normalizarGarzita(limpia)
+        val actual = borrador
+        // Confirmacion del pedido armado por chat: solo
+        // con el resumen completo y un si explicito.
+        if (actual != null &&
+            faltanteBorrador(actual) == null &&
+            norm in listOf(
+                "si", "si guardar", "guardar", "confirmo",
+                "guardalo", "si guardalo"
+            )
+        ) {
+            borrador = null
+            mensajes.add(
+                MensajeGarzita("Guardando...", mio = false)
+            )
+            alcance.launch {
+                val id = try {
+                    guardarPedidoConTicket(
+                        db, null, actual.cliente,
+                        actual.telefono, actual.fecha,
+                        actual.hora, actual.nota,
+                        actual.lineas.map { lv ->
+                            val uv = unidadVentaGarzita(
+                                lv.producto
+                            )
+                            val porPesar = lv.unidad != uv
+                            LineaPedidoEntrada(
+                                productoId = lv.producto.id,
+                                nombre = nombreLineaGarzita(
+                                    lv.producto
+                                ),
+                                cantidad = lv.cantidad,
+                                unidad = lv.unidad,
+                                precioCentavos =
+                                    lv.producto.precioCentavos,
+                                porPesar = porPesar,
+                                unidadVenta = uv,
+                                cantidadPedida =
+                                    if (porPesar) lv.cantidad
+                                    else 0.0,
+                                unidadPedida =
+                                    if (porPesar) lv.unidad
+                                    else ""
+                            )
+                        },
+                        usuario,
+                        abonoCentavos = actual.abonoCentavos
+                    )
+                } catch (e: Exception) {
+                    -1L
+                }
+                mensajes.add(
+                    MensajeGarzita(
+                        if (id > 0) {
+                            "Pedido guardado para " +
+                                actual.cliente + ", recoge " +
+                                actual.fecha + " " +
+                                horaAmPm(actual.hora) +
+                                " en mostrador. Se sincroniza " +
+                                "solo a los demas aparatos. " +
+                                "Si ya existia uno igual, se " +
+                                "fusiono en ese, no se duplico."
+                        } else {
+                            "No pude guardar el pedido " +
+                                "(revisa fecha, hora o abono). " +
+                                "No se guardo nada."
+                        },
+                        mio = false
+                    )
+                )
+            }
+            return
+        }
+        if (actual != null && norm in listOf(
+                "no", "cancelar", "descartar", "olvidalo"
+            )
+        ) {
+            borrador = null
+            mensajes.add(
+                MensajeGarzita(
+                    "Pedido descartado, no guarde nada.",
+                    mio = false
+                )
+            )
+            return
+        }
         mensajes.add(
             MensajeGarzita(responder(limpia), mio = false)
         )
-        texto = ""
     }
 
     // Sugerencias ordenadas por lo que mas preguntan aqui.
-    val sugerencias = remember(mensajes.size) {
-        listOf(
+    val sugerencias = remember(mensajes.size, pedidos) {
+        val dinamicas = mutableListOf<String>()
+        val proximo = pedidos.filter {
+            it.fechaRecogida == hoy &&
+                it.estado == EstadoPedido.PENDIENTE
+        }.minByOrNull { it.horaRecogida }
+        if (proximo != null) {
+            dinamicas += "Pedido de " + proximo.cliente
+        }
+        if (pedidos.any {
+                it.fechaRecogida == hoy &&
+                    it.estado == EstadoPedido.LISTO
+            }
+        ) {
+            dinamicas += "Pedidos listos"
+        }
+        dinamicas += "¿Que me sugieres?"
+        dinamicas + listOf(
             "precios" to "Precio de tortillas",
             "pedidos" to "Pedidos de hoy",
             "porcobrar" to "¿Cuanto hay por cobrar?"
