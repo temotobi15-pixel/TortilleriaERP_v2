@@ -124,6 +124,8 @@ fun MuseScreen(
         if (mismosDias.isNotEmpty()) mismosDias.average() else null
 
     fun comparacion(actual: Long, referencia: Double?): String {
+        if (actual <= 0) return "hoy todavía sin ventas " +
+            "(festivo o sin abrir): no comparo"
         if (referencia == null || referencia <= 0) return "sin historial todavía"
         val pct = ((actual - referencia) / referencia * 100).roundToLong()
         return when {
@@ -235,7 +237,17 @@ fun MuseScreen(
     } else {
         medianaKg(diasCompletos.values)
     })?.times(1.10)
-    val kgRecomendados = kgSinTope?.coerceAtMost(120.0)
+    // Sin base suficiente no se muestra numero (37): con
+    // menos de 3 dias completos o una mediana bajo 30 kg
+    // (Garza hace 50-120), recomendar seria inventar.
+    val baseProduccionSuficiente =
+        diasBaseRecomendacion >= 3 &&
+            (kgSinTope ?: 0.0) >= 30.0
+    val kgRecomendados = if (baseProduccionSuficiente) {
+        kgSinTope?.coerceAtMost(120.0)
+    } else {
+        null
+    }
     val recomendacionConTope = kgSinTope != null && kgSinTope > 120.0
     val bolasRecomendadas = kgRecomendados?.let {
         kotlin.math.ceil(it / 5.0).toInt()
@@ -253,7 +265,11 @@ fun MuseScreen(
     }
     fun textoSeg(seg: Int): String =
         if (seg < 60) "$seg s" else "${seg / 60} min ${seg % 60} s"
-    val medidos = tickets.filter { it.duracionVentaSeg > 0 }
+    // Pausas/tickets abiertos (>5 min) no son venta lenta:
+    // fuera de promedios, tipicas y "mas lentas" (37).
+    val medidos = tickets.filter {
+        it.duracionVentaSeg in 1..300
+    }
     val tiemposPorCajero = medidos
         .groupBy { it.cobradoPorId ?: it.creadoPorId }
         .map { (id, ts) ->
@@ -467,10 +483,12 @@ fun MuseScreen(
                 "ahora: revisa el reparto y quién los tiene."
         )
     }
-    if (erroresSync >= 3) {
+    if (erroresSync >= 50) {
         mejorasMedidas.add(
-            "La sincronización falló $erroresSync veces en 7 " +
-                "días: vale revisar el internet del local."
+            "Hubo $erroresSync reintentos de sincronización " +
+                "en 7 días. Si hoy todo sube y baja solo, " +
+                "se resolvieron solos; si algo no aparece " +
+                "en otra caja, revisamos el internet."
         )
     }
     val totalSugerencias =
@@ -497,7 +515,7 @@ fun MuseScreen(
         val lenta = tiemposPorCaja.first()
         val rapida = tiemposPorCaja.last()
         if (lenta.second > rapida.second * 1.5 &&
-            lenta.third >= 5
+            lenta.third >= 20 && rapida.third >= 20
         ) {
             mejorasMedidas.add(
                 "La caja ${lenta.first} tarda en promedio " +
@@ -593,7 +611,11 @@ fun MuseScreen(
                     valor = promedioMismoDia?.let {
                         pesos(it.roundToLong())
                     } ?: "—",
-                    detalle = comparacion(ventasHoy, promedioMismoDia),
+                    detalle = if (mismosDias.size == 1) {
+                        "solo 1 día como hoy en el historial"
+                    } else {
+                        comparacion(ventasHoy, promedioMismoDia)
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -751,7 +773,9 @@ fun MuseScreen(
                         fontSize = 16.sp, color = CafeGarza
                     )
                     Text(
-                        "• Errores de sincronización: $erroresSync",
+                        "• Reintentos de sincronización: " +
+                            "$erroresSync (se resuelven solos " +
+                            "si vuelve la red)",
                         fontSize = 16.sp, color = CafeGarza
                     )
                     Text(
@@ -908,9 +932,12 @@ fun MuseScreen(
                                         "ni sobre demasiado"
                                 }) + "."
                         } else {
-                            "Todavía no tengo historial suficiente para " +
-                                "recomendarte producción; en unos días de " +
-                                "ventas registradas esto se afina solo."
+                            "Todavía no tengo base suficiente para " +
+                                "recomendarte kilos (solo " +
+                                "$diasBaseRecomendacion día(s) " +
+                                "completo(s) medidos); no te invento " +
+                                "un número. Los pedidos del día " +
+                                "mandan."
                         },
                         fontSize = 16.sp,
                         color = CafeGarza
@@ -944,9 +971,16 @@ fun MuseScreen(
                     } else {
                         "${encuestas.size} respuestas"
                     },
-                    detalle = if (encuestas.isEmpty())
-                        "cada empleado la responde en Actividades"
-                    else "ya puedo cruzarlas al asignar tareas",
+                    detalle = when {
+                        encuestas.isEmpty() ->
+                            "cada empleado la responde en " +
+                                "Actividades"
+                        encuestas.size < 3 ->
+                            "faltan respuestas para " +
+                                "cruzarlas al asignar"
+                        else ->
+                            "ya puedo cruzarlas al asignar tareas"
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }

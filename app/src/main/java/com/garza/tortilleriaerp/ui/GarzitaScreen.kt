@@ -285,7 +285,13 @@ fun GarzitaScreen(
     }
 
     fun textoConAlias(textoCrudo: String): String {
-        var resultado = normalizarGarzita(textoCrudo)
+        // Proteger fracciones (37): "1/2l" no debe volverse
+        // "1 2l" al normalizar; la diagonal se guarda en un
+        // marcador y se restaura para el interprete.
+        val protegido = textoCrudo.replace(
+            Regex("(\\d+)\\s*/\\s*(\\d+)"), "$1fraccion$2"
+        )
+        var resultado = normalizarGarzita(protegido)
         val alias = frasesAprendidas()
             .filterKeys { it.startsWith("alias:") }
             .entries.sortedByDescending { it.key.length }
@@ -297,15 +303,103 @@ fun GarzitaScreen(
                 )
             }
         }
-        return resultado
+        return resultado.replace(
+            Regex("(\\d+)fraccion(\\d+)"), "$1/$2"
+        )
+    }
+
+    // Nombre justo despues de "nuevo pedido" (37):
+    // "nuevo pedido Gabriel 2kg..." -> Gabriel, sin
+    // re-preguntar. Se corta al llegar la cantidad.
+    fun nombreTrasPedido(textoCrudo: String): String {
+        val norm = normalizarGarzita(textoCrudo)
+        val disparadores = listOf(
+            "nuevo pedido", "crear pedido", "crea un pedido",
+            "crea pedido", "haz un pedido", "anota un pedido",
+            "registra un pedido", "pedido para"
+        )
+        val tokens = norm.split(" ").filter { it.isNotBlank() }
+        for (disp in disparadores) {
+            val partes = disp.split(" ")
+            val idx = tokens.windowed(partes.size)
+                .indexOfFirst { it == partes }
+            if (idx < 0) continue
+            var j = idx + partes.size
+            if (tokens.getOrNull(j) == "para") j++
+            val noNombre = setOf(
+                "kg", "kilo", "kilos", "litro", "litros",
+                "medio", "media", "hoy", "manana", "de",
+                "tortilla", "tortillas", "masa", "frijol",
+                "papel", "bolsa", "hojas", "sopes", "sope"
+            )
+            val nombre = mutableListOf<String>()
+            while (j < tokens.size && nombre.size < 3) {
+                val t = tokens[j]
+                if (t.any { it.isDigit() } || t in noNombre) {
+                    break
+                }
+                nombre.add(t)
+                j++
+            }
+            // Solo si despues viene cantidad o se acabo:
+            // si sigue otra palabra rara, no inventar.
+            val siguiente = tokens.getOrNull(j)
+            if (nombre.isNotEmpty() &&
+                (siguiente == null ||
+                    siguiente.any { it.isDigit() } ||
+                    siguiente in setOf(
+                        "medio", "media", "un", "una", "dos",
+                        "tres", "cuatro", "cinco"
+                    ))
+            ) {
+                return nombre.joinToString(" ") {
+                    it.replaceFirstChar { c -> c.uppercase() }
+                }
+            }
+        }
+        return ""
+    }
+
+    // Reglas aprendidas por correccion (37): clave global
+    // "unidad:frijol:litro" -> "Frijol Cocido". Se aplica
+    // al armar: la unidad dicha elige la variante aprendida.
+    fun aplicarReglasUnidad(
+        lineas: List<LineaVozPedido>
+    ): List<LineaVozPedido> {
+        val reglas = frasesAprendidas()
+            .filterKeys { it.startsWith("unidad:") }
+        if (reglas.isEmpty()) return lineas
+        return lineas.map { lv ->
+            val baseProd = normalizarGarzita(lv.producto.nombre)
+                .split(" ").firstOrNull().orEmpty()
+            val destino = reglas[
+                "unidad:" + baseProd + ":" +
+                    lv.unidad.lowercase(Locale.US)
+            ] ?: return@map lv
+            val producto = productos.firstOrNull {
+                normalizarGarzita(
+                    it.nombre + " " + it.variante
+                ) == normalizarGarzita(destino)
+            } ?: return@map lv
+            lv.copy(producto = producto)
+        }
     }
 
     fun armarBorrador(
         textoCrudo: String,
         previo: BorradorGarzita?
     ): BorradorGarzita {
+        val normCrudo = normalizarGarzita(textoCrudo)
+        val notaPapel = when {
+            normCrudo.contains("en papel") -> "en papel"
+            normCrudo.contains("en bolsa") -> "en bolsa"
+            else -> ""
+        }
         val v = interpretarPedidoVoz(
-            textoConAlias(textoCrudo), productos, hoy
+            textoConAlias(textoCrudo)
+                .replace(" en papel", " ")
+                .replace(" en bolsa", " "),
+            productos, hoy
         )
         val nombrePlano = textoCrudo.trim()
             .takeIf {
@@ -316,8 +410,11 @@ fun GarzitaScreen(
             }
         return BorradorGarzita(
             cliente = v.cliente.ifBlank {
-                previo?.cliente?.ifBlank { nombrePlano ?: "" }
-                    ?: nombrePlano ?: ""
+                previo?.cliente?.ifBlank {
+                    nombreTrasPedido(textoCrudo)
+                        .ifBlank { nombrePlano ?: "" }
+                } ?: nombreTrasPedido(textoCrudo)
+                    .ifBlank { nombrePlano ?: "" }
             },
             fecha = if (previo != null &&
                 !normalizarGarzita(textoCrudo).let {
@@ -332,17 +429,19 @@ fun GarzitaScreen(
                 else previo?.hora ?: v.hora,
             horaDicha = horaDichaEn(textoCrudo) ||
                 (previo?.horaDicha ?: false),
-            lineas = if (v.lineas.isNotEmpty()) {
-                (previo?.lineas ?: emptyList()) + v.lineas
-            } else {
-                previo?.lineas ?: emptyList()
-            },
+            lineas = aplicarReglasUnidad(
+                if (v.lineas.isNotEmpty()) {
+                    (previo?.lineas ?: emptyList()) + v.lineas
+                } else {
+                    previo?.lineas ?: emptyList()
+                }
+            ),
             abonoCentavos = if (v.abonoCentavos > 0) {
                 v.abonoCentavos
             } else {
                 previo?.abonoCentavos ?: 0
             },
-            nota = listOf(previo?.nota ?: "", v.nota)
+            nota = listOf(previo?.nota ?: "", v.nota, notaPapel)
                 .filter { it.isNotBlank() }.distinct()
                 .joinToString("; "),
             telefono = v.telefono.ifBlank {
@@ -789,6 +888,93 @@ fun GarzitaScreen(
                 )
             }
             return
+        }
+        // Correccion del resumen (37): "no, masa 1 kg y
+        // frijol cocido medio litro" corrige ESE borrador,
+        // muestra el resumen otra vez y aprende solo lo
+        // reutilizable (base+unidad -> variante), global.
+        // Nunca aprende cantidades ni clientes.
+        if (actual != null &&
+            faltanteBorrador(actual) == null &&
+            (norm.startsWith("no ") || norm.startsWith("no,") ||
+                norm.startsWith("corrige") ||
+                norm.startsWith("mejor "))
+        ) {
+            val correccion = limpia
+                .replace(
+                    Regex(
+                        "^\\s*(no|corrige|mejor)[,\\s]+",
+                        RegexOption.IGNORE_CASE
+                    ), ""
+                )
+            val vCorr = interpretarPedidoVoz(
+                textoConAlias(correccion), productos, hoy
+            )
+            if (vCorr.lineas.isNotEmpty()) {
+                var lineasNuevas = actual.lineas
+                val aprendido = mutableListOf<String>()
+                vCorr.lineas.forEach { corr ->
+                    val baseCorr =
+                        normalizarGarzita(corr.producto.nombre)
+                            .split(" ").firstOrNull().orEmpty()
+                    val idx = lineasNuevas.indexOfFirst {
+                        normalizarGarzita(it.producto.nombre)
+                            .split(" ").firstOrNull() == baseCorr
+                    }
+                    lineasNuevas = if (idx >= 0) {
+                        lineasNuevas.mapIndexed { i, lv ->
+                            if (i == idx) corr else lv
+                        }
+                    } else {
+                        lineasNuevas + corr
+                    }
+                    // Aprender solo si la variante es
+                    // distintiva (cocido/crudo/dulce/sal...).
+                    val varianteNorm =
+                        normalizarGarzita(corr.producto.variante)
+                    val nombreNorm =
+                        normalizarGarzita(corr.producto.nombre)
+                    val distintiva = listOf(
+                        "cocido", "crudo", "dulce", "sal",
+                        "preparada", "color", "harina"
+                    ).any {
+                        varianteNorm.contains(it) ||
+                            nombreNorm.contains(it)
+                    }
+                    if (distintiva && baseCorr.isNotBlank()) {
+                        guardarFrase(
+                            "unidad:" + baseCorr + ":" +
+                                corr.unidad.lowercase(Locale.US),
+                            nombreLineaGarzita(corr.producto)
+                        )
+                        aprendido.add(
+                            baseCorr + " en " +
+                                unidadTexto(corr.unidad) +
+                                " = " +
+                                nombreLineaGarzita(corr.producto)
+                        )
+                    }
+                }
+                val corregido = actual.copy(
+                    lineas = aplicarReglasUnidad(lineasNuevas)
+                )
+                borrador = corregido
+                mensajes.add(
+                    MensajeGarzita(
+                        "Corregido 💜" +
+                            if (aprendido.isNotEmpty()) {
+                                " Aprendi para todos los " +
+                                    "aparatos: " +
+                                    aprendido.joinToString("; ")
+                            } else {
+                                ""
+                            } +
+                            "\n" + resumenBorrador(corregido),
+                        mio = false
+                    )
+                )
+                return
+            }
         }
         if (actual != null && norm in listOf(
                 "no", "cancelar", "descartar", "olvidalo"

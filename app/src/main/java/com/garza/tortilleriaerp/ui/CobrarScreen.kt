@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CardDefaults
@@ -132,8 +131,12 @@ fun CobrarScreen(
     }
     var errorCobro by remember { mutableStateOf<String?>(null) }
     var procesando by remember { mutableStateOf(false) }
-    var folioParaImprimir by remember { mutableStateOf<Long?>(null) }
-    var folioSinImpresora by remember { mutableStateOf<Long?>(null) }
+    // Cobrar integrado (37): la eleccion de ticket vive en
+    // esta pantalla, No preseleccionado; ya no hay
+    // pantallita despues de cobrar.
+    var eleccionTicket by remember { mutableStateOf("NO") }
+    val hayImpresora = onImprimir != null &&
+        !configuracion?.impresoraMac.isNullOrBlank()
     // Peso/medida real de las lineas por pesar (indice -> texto).
     var medidasReales by remember {
         mutableStateOf(mapOf<Int, String>())
@@ -255,16 +258,15 @@ fun CobrarScreen(
                     "ya abonado. No se registro ningun pago."
                 return@launch
             }
-            // Siempre preguntar antes de imprimir si hay una
-            // impresora guardada en Diseño del ticket. Sin
-            // impresora, aviso breve y la venta sigue normal.
-            if (onImprimir != null &&
-                !configuracion?.impresoraMac.isNullOrBlank()
-            ) {
-                folioParaImprimir = folio
-            } else {
-                folioSinImpresora = folio
+            // Ejecutar la eleccion hecha en Cobrar y salir:
+            // sin dialogo posterior que nadie lee.
+            when (eleccionTicket) {
+                "IMPRIMIR" -> if (hayImpresora) {
+                    onImprimir?.invoke(folio)
+                }
+                "COMPARTIR" -> onCompartir?.invoke(folio)
             }
+            onCobrado(folio)
         }
     }
 
@@ -315,6 +317,12 @@ fun CobrarScreen(
                         montosDividido = montosDividido,
                         sobraCentavos = sobraCentavos,
                         errorCobro = errorCobro,
+                        eleccionTicket = eleccionTicket,
+                        onEleccionTicket = {
+                            eleccionTicket = it
+                        },
+                        hayImpresora = hayImpresora,
+                        puedeCompartir = onCompartir != null,
                         onConfirmar = { confirmar() },
                         onVolver = onVolver,
                         conAlturaFija = true,
@@ -361,6 +369,12 @@ fun CobrarScreen(
                         montosDividido = montosDividido,
                         sobraCentavos = sobraCentavos,
                         errorCobro = errorCobro,
+                        eleccionTicket = eleccionTicket,
+                        onEleccionTicket = {
+                            eleccionTicket = it
+                        },
+                        hayImpresora = hayImpresora,
+                        puedeCompartir = onCompartir != null,
                         onConfirmar = { confirmar() },
                         onVolver = onVolver,
                         conAlturaFija = false,
@@ -371,78 +385,6 @@ fun CobrarScreen(
         }
     }
 
-    // Sin impresora configurada: aviso breve, no bloquea nada.
-    val folioAviso = folioSinImpresora
-    if (folioAviso != null) {
-        AlertDialog(
-            onDismissRequest = { },
-            title = { Text("Ticket #$folioAviso cobrado") },
-            text = {
-                Text(
-                    "Sin impresora configurada. Se elige en " +
-                        "Diseño del ticket. Puedes compartir " +
-                        "el ticket como imagen."
-                )
-            },
-            confirmButton = {
-                if (onCompartir != null) {
-                    TextButton(onClick = {
-                        folioSinImpresora = null
-                        onCompartir(folioAviso)
-                        onCobrado(folioAviso)
-                    }) { Text("Compartir") }
-                } else {
-                    TextButton(onClick = {
-                        folioSinImpresora = null
-                        onCobrado(folioAviso)
-                    }) { Text("Aceptar") }
-                }
-            },
-            dismissButton = {
-                if (onCompartir != null) {
-                    TextButton(onClick = {
-                        folioSinImpresora = null
-                        onCobrado(folioAviso)
-                    }) { Text("Aceptar") }
-                }
-            }
-        )
-    }
-
-    // Preguntar siempre antes de imprimir (paso 5).
-    val folio = folioParaImprimir
-    if (folio != null) {
-        AlertDialog(
-            onDismissRequest = { },
-            title = { Text("Ticket #$folio cobrado") },
-            text = {
-                Column {
-                    Text("¿Imprimir o compartir el ticket?")
-                    if (onCompartir != null) {
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(onClick = {
-                            folioParaImprimir = null
-                            onCompartir(folio)
-                            onCobrado(folio)
-                        }) { Text("Compartir") }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    folioParaImprimir = null
-                    onImprimir?.invoke(folio)
-                    onCobrado(folio)
-                }) { Text("Sí, imprimir") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    folioParaImprimir = null
-                    onCobrado(folio)
-                }) { Text("No") }
-            }
-        )
-    }
 }
 
 // Columna izquierda: cliente, líneas y total. En horizontal
@@ -614,6 +556,10 @@ private fun ControlesCobro(
     montosDividido: List<Long?> = emptyList(),
     sobraCentavos: Long = 0,
     errorCobro: String? = null,
+    eleccionTicket: String = "NO",
+    onEleccionTicket: (String) -> Unit = {},
+    hayImpresora: Boolean = false,
+    puedeCompartir: Boolean = false,
     onConfirmar: () -> Unit,
     onVolver: () -> Unit,
     conAlturaFija: Boolean,
@@ -1024,7 +970,7 @@ private fun ControlesCobro(
                             )
                         )
                     },
-                    modifier = Modifier.weight(1.3f)
+                    modifier = Modifier.weight(1.3f).height(56.dp)
                 ) {
                     Text(
                         "Exacto " +
@@ -1036,10 +982,11 @@ private fun ControlesCobro(
                     OutlinedButton(
                         onClick = { sumarBillete(billete) },
                         modifier = Modifier.weight(1f)
+                            .height(56.dp)
                     ) {
                         Text(
                             "$" + billete,
-                            fontSize = 16.sp,
+                            fontSize = 19.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -1051,10 +998,11 @@ private fun ControlesCobro(
                     OutlinedButton(
                         onClick = { sumarBillete(billete) },
                         modifier = Modifier.weight(1f)
+                            .height(56.dp)
                     ) {
                         Text(
                             "$" + billete,
-                            fontSize = 16.sp,
+                            fontSize = 19.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -1062,6 +1010,7 @@ private fun ControlesCobro(
                 OutlinedButton(
                     onClick = { onRecibido("") },
                     modifier = Modifier.weight(1.3f)
+                        .height(56.dp)
                 ) { Text("Limpiar") }
             }
             Text(
@@ -1119,6 +1068,49 @@ private fun ControlesCobro(
             )
         }
 
+        Spacer(Modifier.height(10.dp))
+        // Eleccion de ticket integrada (37): tres botones
+        // enormes, No preseleccionado. Confirmar cobra y
+        // ejecuta esto; no sale otra pantallita.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                "NO" to "No imprimir",
+                "IMPRIMIR" to "Imprimir",
+                "COMPARTIR" to "Compartir"
+            ).forEach { (valor, etiqueta) ->
+                val habilitado = when (valor) {
+                    "IMPRIMIR" -> hayImpresora
+                    "COMPARTIR" -> puedeCompartir
+                    else -> true
+                }
+                FilterChip(
+                    selected = eleccionTicket == valor,
+                    enabled = habilitado,
+                    onClick = { onEleccionTicket(valor) },
+                    label = {
+                        Text(
+                            etiqueta,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp)
+                )
+            }
+        }
+        if (!hayImpresora) {
+            Text(
+                "Sin impresora configurada: Imprimir se " +
+                    "activa en Diseño del ticket.",
+                color = CafeClaro,
+                fontSize = 13.sp
+            )
+        }
         if (conAlturaFija) Spacer(Modifier.height(8.dp))
         else Spacer(Modifier.height(16.dp))
         BotonGrande(

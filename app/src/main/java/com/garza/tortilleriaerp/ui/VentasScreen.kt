@@ -4,7 +4,12 @@ import android.content.Context
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
@@ -16,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
@@ -60,12 +66,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -108,6 +118,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -445,10 +456,23 @@ fun VentasScreen(
 
     // Toque en un cuadro de producto (categoria, frecuentes o
     // lupa): pieza entra directo +1; granel pide cantidad.
+    // Medicion Muse 37: toques por venta (F1) y ms de
+    // respuesta al toque (T2). Nunca bloquea la venta.
+    var toquesVenta by remember { mutableStateOf(0) }
     fun tocarProducto(producto: Producto) {
+        val inicioToque = System.nanoTime()
+        toquesVenta++
         if (producto.unidad == Unidad.PIEZA)
             agregarUnaPieza(producto, producto.nombre)
         else productoCantidad = producto
+        val msToque = (System.nanoTime() - inicioToque) / 1_000_000
+        alcance.launch {
+            registrarEventoMuse(
+                db, TipoEventoMuse.RESPUESTA_TOQUE,
+                detalle = "VENTAS", valorCentavos = msToque,
+                usuarioNombre = usuario.nombre
+            )
+        }
     }
 
     // Ni cobrar ni guardar exigen cliente (detalle 21 dic):
@@ -475,6 +499,17 @@ fun VentasScreen(
 
     fun cobrar() {
         if (!validar()) return
+        if (toquesVenta > 0) {
+            val toques = toquesVenta
+            toquesVenta = 0
+            alcance.launch {
+                registrarEventoMuse(
+                    db, TipoEventoMuse.TOQUES_FLUJO,
+                    detalle = "VENTA", cantidad = toques,
+                    usuarioNombre = usuario.nombre
+                )
+            }
+        }
         val conTiempo = borrador.copy(
             inicioCobroEn = System.currentTimeMillis()
         )
@@ -1845,6 +1880,7 @@ private fun TarjetaFrecuente(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PanelProductos(
     categorias: List<String>,
@@ -1895,107 +1931,161 @@ private fun PanelProductos(
     }.values.toList()
     val editando = esFrecuentes && esAdmin && editandoFrecuentes
     Column(modifier = modifier) {
-        ScrollableTabRow(
-            selectedTabIndex = categorias.indexOf(categoria)
-                .coerceAtLeast(0),
-            containerColor = SuperficieGarza,
-            edgePadding = 0.dp
+        // Categorias (37): sin flechas ni pestana Ordenar.
+        // Toque cambia de categoria; dejar pulsado y
+        // arrastrar mueve la pestana (orden por usuario y
+        // aparato). "Lo mas frecuente" fija primero.
+        val anchosPestana = remember {
+            mutableStateMapOf<String, Int>()
+        }
+        var pestanaArrastrando by remember {
+            mutableStateOf<String?>(null)
+        }
+        var arrastreX by remember { mutableStateOf(0f) }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SuperficieGarza)
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            categorias.forEachIndexed { indice, cat ->
-                Tab(
-                    selected = cat == categoria,
-                    // Ordenando, tocar la pestana no cambia de
-                    // categoria: solo las flechas mueven.
-                    onClick = {
-                        if (!ordenandoCategorias) onCategoria(cat)
-                    },
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (cat == PESTANA_FRECUENTES) {
-                                Text("★", color = VerdeOscuro)
-                            } else Box(
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .background(
-                                        colorDeCategoria(
-                                            coloresCategoria[
-                                                cat.lowercase()
-                                            ] ?: ColorCategoria.GRIS
-                                        ),
-                                        CircleShape
-                                    )
+            categorias.forEach { cat ->
+                val esFija = cat == PESTANA_FRECUENTES
+                val arrastrandoEsta = pestanaArrastrando == cat
+                Column(
+                    modifier = Modifier
+                        .onGloballyPositioned {
+                            anchosPestana[cat] = it.size.width
+                        }
+                        .offset {
+                            IntOffset(
+                                if (arrastrandoEsta)
+                                    arrastreX.roundToInt() else 0,
+                                0
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                cat,
-                                fontWeight = if (cat == categoria)
-                                    FontWeight.Bold else FontWeight.Normal,
-                                color = if (cat == categoria)
-                                    VerdeOscuro else CafeClaro
-                            )
-                            if (ordenandoCategorias &&
-                                cat != PESTANA_FRECUENTES
+                        }
+                        .background(
+                            if (arrastrandoEsta)
+                                VerdeGarza.copy(alpha = 0.18f)
+                            else Color.Transparent
+                        )
+                        .then(
+                            if (esFija) Modifier
+                            else Modifier.pointerInput(
+                                cat, categorias
                             ) {
-                                Text(
-                                    "◀",
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (indice > 1)
-                                        VerdeOscuro else CafeClaro,
-                                    modifier = Modifier
-                                        .clickable {
-                                            onMoverCategoria(cat, -1)
-                                        }
-                                        .padding(
-                                            horizontal = 8.dp,
-                                            vertical = 6.dp
-                                        )
-                                )
-                                Text(
-                                    "▶",
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (
-                                        indice <
-                                        categorias.lastIndex
-                                    ) VerdeOscuro else CafeClaro,
-                                    modifier = Modifier
-                                        .clickable {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        pestanaArrastrando = cat
+                                        arrastreX = 0f
+                                        onOrdenandoCategorias(true)
+                                    },
+                                    onDragEnd = {
+                                        pestanaArrastrando = null
+                                        arrastreX = 0f
+                                        onOrdenandoCategorias(false)
+                                    },
+                                    onDragCancel = {
+                                        pestanaArrastrando = null
+                                        arrastreX = 0f
+                                        onOrdenandoCategorias(false)
+                                    },
+                                    onDrag = { cambio, delta ->
+                                        cambio.consume()
+                                        arrastreX += delta.x
+                                        val indice =
+                                            categorias.indexOf(cat)
+                                        val umbral =
+                                            (anchosPestana[cat]
+                                                ?: 160) / 2f
+                                        if (arrastreX > umbral &&
+                                            indice in 1 until
+                                                categorias.lastIndex
+                                        ) {
                                             onMoverCategoria(cat, 1)
+                                            arrastreX -=
+                                                anchosPestana[
+                                                    categorias[
+                                                        indice + 1
+                                                    ]
+                                                ] ?: 160
+                                        } else if (
+                                            arrastreX < -umbral &&
+                                            indice > 1
+                                        ) {
+                                            onMoverCategoria(cat, -1)
+                                            arrastreX +=
+                                                anchosPestana[
+                                                    categorias[
+                                                        indice - 1
+                                                    ]
+                                                ] ?: 160
                                         }
-                                        .padding(
-                                            horizontal = 8.dp,
-                                            vertical = 6.dp
-                                        )
+                                    }
                                 )
                             }
-                        }
+                        )
+                        .combinedClickable(
+                            onClick = {
+                                if (pestanaArrastrando == null) {
+                                    onCategoria(cat)
+                                }
+                            },
+                            onLongClick = { }
+                        )
+                        .padding(
+                            horizontal = 14.dp, vertical = 8.dp
+                        ),
+                    horizontalAlignment =
+                        Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        verticalAlignment =
+                            Alignment.CenterVertically
+                    ) {
+                        if (esFija) {
+                            Text("★", color = VerdeOscuro)
+                        } else Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .background(
+                                    colorDeCategoria(
+                                        coloresCategoria[
+                                            cat.lowercase()
+                                        ] ?: ColorCategoria.GRIS
+                                    ),
+                                    CircleShape
+                                )
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            cat,
+                            fontWeight = if (cat == categoria)
+                                FontWeight.Bold
+                            else FontWeight.Normal,
+                            color = if (cat == categoria)
+                                VerdeOscuro else CafeClaro,
+                            maxLines = 1
+                        )
                     }
-                )
-            }
-            // Entrada/salida del modo ordenar: una pestana mas
-            // al final, sin quitar alto a la venta. No es una
-            // categoria y nunca queda seleccionada.
-            Tab(
-                selected = false,
-                onClick = {
-                    onOrdenandoCategorias(!ordenandoCategorias)
-                },
-                text = {
-                    Text(
-                        if (ordenandoCategorias) "Hecho"
-                        else "⇅ Ordenar",
-                        fontWeight = FontWeight.Bold,
-                        color = VerdeOscuro
+                    Spacer(Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(
+                                if (cat == categoria)
+                                    VerdeOscuro
+                                else Color.Transparent
+                            )
                     )
                 }
-            )
+            }
         }
         if (ordenandoCategorias) {
             Text(
-                "Toca ◀ ▶ para acomodar tus " +
-                    "categorías. El orden es solo tuyo, " +
-                    "en este aparato.",
+                "Suelta para dejarla ahi. El orden es solo " +
+                    "tuyo, en este aparato.",
                 color = CafeClaro,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(
@@ -2003,32 +2093,28 @@ private fun PanelProductos(
                 )
             )
         }
-        if (esFrecuentes && esAdmin) {
+        // Frecuentes (37): sin boton grande. Dejar pulsado
+        // un frecuente (Admin) entra a editar, tipo Android;
+        // solo entonces sale esta fila chica con Hecho.
+        if (editando) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.End
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (editando) {
-                    Text(
-                        "Toca la X para quitar un favorito o un " +
-                            "cuadro vacío para agregar otro",
-                        color = CafeClaro,
-                        fontSize = 13.sp,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp)
-                    )
-                }
+                Text(
+                    "Toca la X para quitar un favorito o un " +
+                        "cuadro vacio para agregar otro",
+                    color = CafeClaro,
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                )
                 OutlinedButton(
-                    onClick = { onEditarFrecuentes(!editando) }
-                ) {
-                    Text(
-                        if (editando) "Hecho"
-                        else "Editar frecuentes"
-                    )
-                }
+                    onClick = { onEditarFrecuentes(false) }
+                ) { Text("Hecho") }
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -2041,7 +2127,7 @@ private fun PanelProductos(
                     if (esFrecuentes)
                         "Todavía no hay favoritos. " +
                             if (esAdmin)
-                                "Toca Editar frecuentes para agregar."
+                                "Deja pulsado un frecuente para editarlos."
                             else "El Admin los elige en su tablet."
                     else "Sin productos en esta categoría",
                     color = CafeClaro,
@@ -2104,10 +2190,18 @@ private fun PanelProductos(
                                     Modifier.height(altoCelda)
                                 else Modifier
                             )
-                            .clickable(enabled = !editando) {
-                                if (esGrupo) onGrupo(grupo)
-                                else onProducto(producto)
-                            },
+                            .combinedClickable(
+                                enabled = !editando,
+                                onClick = {
+                                    if (esGrupo) onGrupo(grupo)
+                                    else onProducto(producto)
+                                },
+                                onLongClick = {
+                                    if (esFrecuentes && esAdmin) {
+                                        onEditarFrecuentes(true)
+                                    }
+                                }
+                            ),
                         colors = CardDefaults.cardColors(
                             containerColor = SuperficieGarza
                         ),

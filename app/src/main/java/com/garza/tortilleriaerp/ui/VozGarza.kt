@@ -1366,7 +1366,10 @@ fun interpretarPedidoVoz(
             .filter { it !in nombre }
         return Pair(nombre, variante)
     }
-    fun buscarProducto(segmento: List<String>): Producto? {
+    fun buscarProducto(
+        segmento: List<String>,
+        unidadDicha: String? = null
+    ): Producto? {
         if (segmento.isEmpty()) return null
         val raicesSeg = segmento.map { raizVoz(it) }
         val conjunto = raicesSeg.toSet()
@@ -1473,6 +1476,20 @@ fun interpretarPedidoVoz(
             if (normalizarVoz(p.variante)
                     .split(" ").contains("normal")
             ) puntos += 5
+            // La unidad dicha manda (37): frijol en litros
+            // es el que se vende por litro (cocido), no el
+            // de kilo (crudo); masa en kg, el de kg.
+            if (unidadDicha != null) {
+                val unidadProducto = if (
+                    p.nombre.trim()
+                        .equals("Sope normal", true)
+                ) Unidad.PIEZA else p.unidad
+                if (unidadProducto == unidadDicha) {
+                    puntos += 22
+                } else {
+                    puntos -= 22
+                }
+            }
             // Nombre con palabras no dichas (Hojas DE TAMAL
             // cuando solo dijeron "tamales") resta un poco.
             puntos -= (nombre.size - coincideNombre) * 2
@@ -1552,18 +1569,31 @@ fun interpretarPedidoVoz(
             .map { tokens[it] }
             .filter { it !in metadataSegmento }
             .dropLastWhile { it == "y" || it == "e" }
-        var producto = buscarProducto(segmento)
-        // Orden al reves: "masa de dulce kilo y medio".
-        // Solo ese tramo anterior puede aportar el color;
+        // Orden al reves: "masa de dulce kilo y medio" o
+        // correccion "masa 1 kg y frijol cocido medio
+        // litro": si tras la cantidad sigue "y <otro>", la
+        // cantidad es del producto dicho ANTES, no del que
+        // sigue. Solo ese tramo anterior aporta el color;
         // nunca se mira el segmento de otro producto, asi
         // una masa amarilla no hereda un "rosa" anterior.
         val antes = (maxOf(0, inicio - 4) until inicio)
             .filter { !apartados[it] }
             .map { tokens[it] }
             .dropWhile { it == "y" || it == "e" }
-        val productoAlReves = producto == null
-        if (productoAlReves) {
-            producto = buscarProducto(antes)
+        val sigueOtro = (desde until finSegmento)
+            .firstOrNull { !apartados[it] }
+            ?.let { tokens[it] } in setOf("y", "e")
+        val productoAntes = if (sigueOtro) {
+            buscarProducto(antes, cant.unidad)
+        } else {
+            null
+        }
+        var producto = productoAntes
+            ?: buscarProducto(segmento, cant.unidad)
+        val productoAlReves = productoAntes != null ||
+            producto == null
+        if (producto == null) {
+            producto = buscarProducto(antes, cant.unidad)
         }
         // Cantidad absurda (digitos de telefono vueltos
         // cantidad) se bloquea: no se anota ni se recorta
