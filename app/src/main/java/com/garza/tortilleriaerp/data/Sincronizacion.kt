@@ -139,8 +139,79 @@ data class EstadoSincronizacion(
     // Registros de venta/caja aún sin subir (fase 2a).
     val pendientesVentas: Int = 0,
     // Pedidos aun sin subir a la nube (la TV lee de ahi).
-    val pendientesPedidos: Int = 0
+    val pendientesPedidos: Int = 0,
+    // Que falta, en lenguaje simple (40): p. ej.
+    // "1 cambio no subió: frecuentes (falta SQL 35)".
+    // Antes el aviso solo decia "pendiente/sincronizando"
+    // y nadie sabia que registro era ni por que.
+    val detalle: String = "",
+    // Cambios globales (frecuentes/categorias/Garzita)
+    // aun sin subir.
+    val pendientesConfig: Int = 0
 )
+
+// Razon simple de un error de sync, para el aviso visible.
+private fun razonSimpleSync(error: String?): String {
+    val m = (error ?: "").lowercase()
+    return when {
+        m.isBlank() -> "sin conexión"
+        "404" in m || "pgrst205" in m ||
+            "does not exist" in m ||
+            "could not find the table" in m ->
+            "falta una tabla en Supabase (SQL sin correr)"
+        "401" in m || "403" in m || "rls" in m ||
+            "permission" in m || "policy" in m ->
+            "Supabase rechazó el permiso (llave o política)"
+        "unknownhost" in m || "timeout" in m ||
+            "timed out" in m || "unable to resolve" in m ||
+            "failed to connect" in m || "sin conexión" in m ||
+            "sin conexion" in m -> "sin conexión"
+        else -> {
+            val codigo = Regex("respondió (\\d+)")
+                .find(error ?: "")?.groupValues?.get(1)
+            if (codigo != null) "Supabase respondió $codigo"
+            else "no se pudo subir"
+        }
+    }
+}
+
+// Error que no se arregla solo reintentando seguido
+// (tabla/permiso/dato rechazado): reintento espaciado.
+private fun esErrorPermanenteSync(error: String?): Boolean {
+    val m = (error ?: "").lowercase()
+    return listOf(
+        "400", "401", "403", "404", "409", "422",
+        "pgrst", "does not exist", "could not find",
+        "rls", "permission", "policy", "invalid",
+        "violates", "fecha inválida", "fecha invalida"
+    ).any { it in m }
+}
+
+@Volatile private var ultimoErrorPermanente = false
+
+/* Nombres simples de los cambios globales sin subir
+ * (frecuentes, orden de categorías, Garzita), desde las
+ * preferencias locales. Vacio si todo subio. */
+private fun pendientesConfigLocal(): List<String> {
+    val contexto = contextoApp ?: return emptyList()
+    val prefs = prefsGarzita(contexto)
+    val nombres = mutableListOf<String>()
+    for (linea in prefs.getStringSet("frases_meta", emptySet())
+        ?: emptySet()) {
+        val p = linea.split(SEP_GARZITA)
+        if (p.size != 4 || p[3] != "1") continue
+        val nombre = when {
+            p[0] == "config:frecuentes" -> "frecuentes"
+            p[0] == "config:orden_categorias" ->
+                "orden de categorías"
+            p[0].startsWith("config:") ->
+                p[0].removePrefix("config:")
+            else -> "Garzita"
+        }
+        if (nombre !in nombres) nombres.add(nombre)
+    }
+    return nombres
+}
 
 private val _estadoSync = MutableStateFlow(EstadoSincronizacion())
 val estadoSincronizacion: StateFlow<EstadoSincronizacion> = _estadoSync
@@ -233,6 +304,22 @@ fun programarSubidaGarzita(db: AppDatabase) {
     lanzarTrabajoAutomatico(db)
 }
 
+/*
+ * Config global (frecuentes/categorias, 38): sube desde
+ * CUALQUIER tablet, no solo la Admin. Antes mover una
+ * categoria o quitar un frecuente llamaba a la subida de
+ * catalogo, que en despachadores no hace nada, y el cambio
+ * esperaba a la vuelta periodica sin aviso claro (40).
+ */
+fun programarSubidaConfig(db: AppDatabase) {
+    subidaPendiente = true
+    _estadoSync.value = _estadoSync.value.copy(
+        tipo = TipoEstadoSync.PENDIENTE,
+        detalle = "Cambio guardado; subiendo solo…"
+    )
+    lanzarTrabajoAutomatico(db)
+}
+
 fun programarSubidaActividades(db: AppDatabase) {
     subidaPendiente = true
     _estadoSync.value = _estadoSync.value.copy(
@@ -297,7 +384,8 @@ private fun lanzarTrabajoAutomatico(db: AppDatabase) {
             // la siguiente sincronizacion periodica.
             val pendientes = try {
                 db.pedidoDao().contarPendientesSubir() +
-                    contarPendientesVentas(db)
+                    contarPendientesVentas(db) +
+                    pendientesConfigLocal().size
             } catch (e: Exception) {
                 0
             }
@@ -312,24 +400,34 @@ private fun lanzarTrabajoAutomatico(db: AppDatabase) {
                     delay(800)
                 r.ok -> {
                     // Quedan pendientes que esta vuelta no
-                    // pudo subir (p. ej. responsable sin SQL
-                    // de reparto): reintentar con espera
-                    // creciente, no cada 800 ms acaparando
-                    // el candado de sincronizacion (28).
+                    // pudo subir: reintentar con espera
+                    // creciente, no acaparando el candado.
                     delay(esperaReintento)
-                    esperaReintento =
-                        (esperaReintento * 2).coerceAtMost(60_000L)
+                    esperaReintento = (esperaReintento * 2)
+                        .coerceAtMost(
+                            if (ultimoErrorPermanente) 300_000L
+                            else 60_000L
+                        )
                 }
                 else -> {
                     if (!subidaPendiente && pendientes == 0) break
-                    _estadoSync.value = _estadoSync.value.copy(
-                        tipo = TipoEstadoSync.PENDIENTE,
-                        mensaje = "Sin conexión: lo pendiente " +
-                            "se subirá solo al volver internet."
-                    )
+                    // No pisar el detalle que ya dejo la
+                    // vuelta (que falta y por que, 40).
+                    if (_estadoSync.value.detalle.isBlank()) {
+                        _estadoSync.value =
+                            _estadoSync.value.copy(
+                                tipo = TipoEstadoSync.PENDIENTE,
+                                detalle = "Sin conexión: lo " +
+                                    "pendiente se subirá solo " +
+                                    "al volver internet."
+                            )
+                    }
                     delay(esperaReintento)
-                    esperaReintento =
-                        (esperaReintento * 2).coerceAtMost(60_000L)
+                    esperaReintento = (esperaReintento * 2)
+                        .coerceAtMost(
+                            if (ultimoErrorPermanente) 300_000L
+                            else 60_000L
+                        )
                 }
             }
         }
@@ -498,8 +596,15 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 }
                 var subidos = 0
                 var errorVentas: String? = null
+                var fallosVentas = emptyList<String>()
                 try {
-                    subidos = subirVentas(db, url, llave, config)
+                    val rVentas =
+                        subirVentas(db, url, llave, config)
+                    subidos = rVentas.subidos
+                    fallosVentas = rVentas.fallos
+                    if (fallosVentas.isNotEmpty()) {
+                        errorVentas = fallosVentas.first()
+                    }
                 } catch (e: Exception) {
                     errorVentas = e.message ?: "sin conexión"
                 }
@@ -532,13 +637,16 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 } catch (e: Exception) {
                     // Quedan pendientes; suben solos despues.
                 }
-                // Garzita global (35): frases/alias/temas
-                // aprendidos entre aparatos. Aparte y suave:
-                // sin supabase-compilacion35.sql queda local.
+                // Garzita global (35) + config frecuentes/
+                // categorias (38): aparte y suave, no atora
+                // ventas ni pedidos; pero su error ya no se
+                // traga en silencio (40): el aviso dice que
+                // cambio no subio y si falta el SQL 35.
+                var errorGarzita: String? = null
                 try {
                     sincronizarGarzita(url, llave, config)
                 } catch (e: Exception) {
-                    // Queda pendiente; sube solo despues.
+                    errorGarzita = e.message ?: "sin conexión"
                 }
                 var pendientes = contarPendientesVentas(db)
                 var pendientesPedidos =
@@ -562,9 +670,21 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                             // Queda pendiente; sube solo despues.
                         }
                         try {
-                            subirVentas(db, url, llave, config)
+                            val r2 = subirVentas(
+                                db, url, llave, config
+                            )
+                            subidos += r2.subidos
+                            if (r2.fallos.isNotEmpty() &&
+                                errorVentas == null
+                            ) {
+                                fallosVentas = r2.fallos
+                                errorVentas = r2.fallos.first()
+                            }
                         } catch (e: Exception) {
-                            // Queda pendiente; sube solo despues.
+                            if (errorVentas == null) {
+                                errorVentas = e.message
+                                    ?: "sin conexión"
+                            }
                         }
                         pendientes = contarPendientesVentas(db)
                         pendientesPedidos =
@@ -583,16 +703,38 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                 // segundo plano: cerrar la pantalla ya no
                 // deja pedidos sin subir hasta volver a
                 // abrirla (28).
+                val pendientesConfig = pendientesConfigLocal()
                 if ((pendientes > 0 ||
-                        pendientesPedidos > 0) &&
+                        pendientesPedidos > 0 ||
+                        pendientesConfig.isNotEmpty()) &&
                     trabajoAuto?.isActive != true
                 ) {
                     subidaPendiente = true
                     lanzarTrabajoAutomatico(db)
                 }
-                if (errorCatalogo == null && errorVentas == null &&
-                    errorTickets == null && errorPedidos == null
-                ) {
+                val erroresSeccion = listOfNotNull(
+                    errorCatalogo?.let {
+                        "catálogo (" + razonSimpleSync(it) + ")"
+                    },
+                    errorVentas?.let {
+                        "ventas (" + razonSimpleSync(it) + ")"
+                    },
+                    errorTickets?.let {
+                        "tickets guardados (" +
+                            razonSimpleSync(it) + ")"
+                    },
+                    errorPedidos?.let {
+                        "pedidos (" + razonSimpleSync(it) + ")"
+                    }
+                )
+                val todoAlDia = erroresSeccion.isEmpty() &&
+                    pendientes == 0 && pendientesPedidos == 0 &&
+                    pendientesConfig.isEmpty()
+                ultimoErrorPermanente = listOfNotNull(
+                    errorCatalogo, errorVentas, errorTickets,
+                    errorPedidos, errorGarzita
+                ).any { esErrorPermanenteSync(it) }
+                if (todoAlDia) {
                     val ahora = System.currentTimeMillis()
                     db.configuracionDao().actualizar(
                         config.copy(ultimaSincronizacion = ahora)
@@ -601,8 +743,10 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                         tipo = TipoEstadoSync.SINCRONIZADO,
                         ultima = ahora,
                         mensaje = "Catálogo y ventas al día.",
-                        pendientesVentas = pendientes,
-                        pendientesPedidos = pendientesPedidos
+                        pendientesVentas = 0,
+                        pendientesPedidos = 0,
+                        detalle = "",
+                        pendientesConfig = 0
                     )
                     ResultadoSync(
                         true,
@@ -627,13 +771,74 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                             else "")
                     )
                 } else {
-                    val faltanTablas = listOfNotNull(
-                        errorVentas, errorTickets, errorPedidos
-                    ).any {
-                        it.contains("404") ||
-                            it.contains("PGRST205") ||
-                            it.contains("does not exist") ||
-                            it.contains("Could not find the table")
+                    // Que falta, en simple (40): seccion y
+                    // razon, sin decir solo "sincronizando".
+                    val partes = mutableListOf<String>()
+                    if (pendientesConfig.isNotEmpty()) {
+                        val faltaSql35 = errorGarzita != null &&
+                            razonSimpleSync(errorGarzita)
+                                .contains("tabla")
+                        partes.add(
+                            pendientesConfig.size.toString() +
+                                " cambio(s) no subió: " +
+                                pendientesConfig
+                                    .joinToString(", ") +
+                                if (faltaSql35)
+                                    " (falta correr " +
+                                        "supabase-compilacion35.sql" +
+                                        " en Supabase)"
+                                else if (errorGarzita != null)
+                                    " (" +
+                                        razonSimpleSync(
+                                            errorGarzita
+                                        ) + ")"
+                                else ""
+                        )
+                    }
+                    if (pendientes > 0) {
+                        partes.add(
+                            "$pendientes registro(s) de " +
+                                "venta sin subir"
+                        )
+                    }
+                    if (pendientesPedidos > 0) {
+                        partes.add(
+                            "$pendientesPedidos pedido(s) " +
+                                "sin subir"
+                        )
+                    }
+                    partes.addAll(erroresSeccion)
+                    if (fallosVentas.size > 1) {
+                        partes.add(
+                            "fallos de venta: " +
+                                fallosVentas.joinToString("; ")
+                        )
+                    }
+                    val detalle = if (partes.isEmpty()) {
+                        "Cambio pendiente de subir; " +
+                            "se reintenta solo"
+                    } else {
+                        partes.distinct()
+                            .joinToString(" · ") +
+                            ". Se reintenta solo; vender " +
+                            "y pedidos no se bloquean."
+                    }
+                    // Si lo unico pendiente es config/Garzita,
+                    // ventas y pedidos si sincronizaron: la
+                    // hora se actualiza y el aviso queda claro.
+                    val soloConfig = erroresSeccion.isEmpty() &&
+                        pendientes == 0 &&
+                        pendientesPedidos == 0
+                    val ultimaOk = if (soloConfig) {
+                        val ahora = System.currentTimeMillis()
+                        db.configuracionDao().actualizar(
+                            config.copy(
+                                ultimaSincronizacion = ahora
+                            )
+                        )
+                        ahora
+                    } else {
+                        config.ultimaSincronizacion
                     }
                     // Medicion Muse: error de sync, maximo
                     // uno cada 30 min por aparato.
@@ -646,45 +851,42 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                         ) {
                             registrarEventoMuse(
                                 db, TipoEventoMuse.ERROR_SYNC,
-                                detalle = listOfNotNull(
-                                    errorCatalogo, errorVentas,
-                                    errorTickets, errorPedidos
-                                ).firstOrNull()
-                                    ?.take(60) ?: "sin conexion"
+                                detalle = detalle.take(60)
                             )
                         }
                     } catch (e: Exception) {
                         // La medicion nunca atora la sync.
                     }
                     _estadoSync.value = _estadoSync.value.copy(
-                        tipo = if (pendientes > 0 || subidaPendiente)
-                            TipoEstadoSync.PENDIENTE
-                        else TipoEstadoSync.SIN_CONEXION,
-                        mensaje = if (faltanTablas)
-                            "Faltan tablas en Supabase: corre " +
-                                "supabase-tickets-compartidos.sql " +
-                                "y supabase-pedidos.sql; lo " +
-                                "pendiente sube solo."
-                        else "Sin conexión; se vende con lo " +
-                            "local y se reintenta solo.",
+                        tipo = TipoEstadoSync.PENDIENTE,
+                        ultima = ultimaOk,
+                        mensaje = detalle,
+                        detalle = detalle,
                         pendientesVentas = pendientes,
-                        pendientesPedidos = pendientesPedidos
+                        pendientesPedidos = pendientesPedidos,
+                        pendientesConfig =
+                            pendientesConfig.size
                     )
                     ResultadoSync(
                         false,
-                        "No se pudo sincronizar todo (" +
+                        detalle + " Detalle: " +
                             listOfNotNull(
-                                errorCatalogo?.let { "catálogo: $it" },
-                                errorVentas?.let { "ventas: $it" },
-                                errorTickets?.let { "tickets: $it" },
-                                errorPedidos?.let { "pedidos: $it" }
-                            ).joinToString("; ") +
-                            "). La app sigue vendiendo con lo local." +
-                            if (faltanTablas)
-                                " Corre en Supabase los scripts " +
-                                    "supabase-tickets-compartidos.sql " +
-                                    "y supabase-pedidos.sql."
-                            else ""
+                                errorCatalogo?.let {
+                                    "catálogo: $it"
+                                },
+                                errorVentas?.let {
+                                    "ventas: $it"
+                                },
+                                errorTickets?.let {
+                                    "tickets: $it"
+                                },
+                                errorPedidos?.let {
+                                    "pedidos: $it"
+                                },
+                                errorGarzita?.let {
+                                    "Garzita/config: $it"
+                                }
+                            ).joinToString("; ")
                     )
                 }
             } catch (e: Exception) {
@@ -1256,10 +1458,65 @@ private suspend fun bajarCatalogo(
  * subieron. Si algo falla lanza excepción y lo no marcado
  * sigue pendiente para el próximo intento.
  */
+private data class ResultadoSubida(
+    val subidos: Int,
+    val fallos: List<String>
+)
+
+/*
+ * Sube un lote aislando por registro (40): lote completo,
+ * si falla sin las columnas nuevas, y si aun falla uno por
+ * uno. Devuelve indices que si subieron y el primer error.
+ * Antes lineas/pagos/devoluciones/movimientos/cierres iban
+ * en lote cerrado: un solo registro rechazado dejaba todo
+ * pendiente y el aviso pegado sin decir cual era.
+ */
+private fun subirAislado(
+    url: String, llave: String, tabla: String,
+    cuerpo: JSONArray, quitarColumnas: List<String>
+): Pair<Set<Int>, String?> {
+    if (cuerpo.length() == 0) return emptySet<Int>() to null
+    try {
+        subirLote(url, llave, tabla, cuerpo)
+        return (0 until cuerpo.length()).toSet() to null
+    } catch (e: Exception) {
+        if (quitarColumnas.isNotEmpty()) {
+            for (i in 0 until cuerpo.length()) {
+                quitarColumnas.forEach {
+                    cuerpo.getJSONObject(i).remove(it)
+                }
+            }
+            try {
+                subirLote(url, llave, tabla, cuerpo)
+                return (0 until cuerpo.length()).toSet() to null
+            } catch (e2: Exception) {
+                // Sigue al aislamiento por registro.
+            }
+        }
+        val ok = mutableSetOf<Int>()
+        var primerError: String? = null
+        for (i in 0 until cuerpo.length()) {
+            try {
+                subirLote(
+                    url, llave, tabla,
+                    JSONArray().put(cuerpo.getJSONObject(i))
+                )
+                ok.add(i)
+            } catch (e3: Exception) {
+                if (primerError == null) {
+                    primerError = e3.message ?: "sin conexión"
+                }
+            }
+        }
+        return ok to primerError
+    }
+}
+
 private suspend fun subirVentas(
     db: AppDatabase, url: String, llave: String,
     config: Configuracion
-): Int {
+): ResultadoSubida {
+    val fallos = mutableListOf<String>()
     val ahora = System.currentTimeMillis()
     val origenDefecto = config.nombreCaja.trim().ifBlank {
         if (config.esTabletAdmin) "Admin" else "Caja sin nombre"
@@ -1426,7 +1683,18 @@ private suspend fun subirVentas(
                         // Ese queda pendiente; los demas si.
                     }
                 }
-                if (subidosOk.isEmpty()) throw e2
+                if (subidosOk.isEmpty()) {
+                    fallos.add(
+                        "tickets: " +
+                            (e2.message ?: "sin conexión")
+                    )
+                } else if (subidosOk.size < tickets.size) {
+                    fallos.add(
+                        (tickets.size - subidosOk.size)
+                            .toString() +
+                            " ticket(s) no subió"
+                    )
+                }
             }
         }
         sellados.forEach { (datos, actualizado) ->
@@ -1481,26 +1749,30 @@ private suspend fun subirVentas(
             selladas.add(l to Triple(uuid, origen, actualizado))
         }
         if (selladas.isNotEmpty()) {
-            try {
-                subirLote(url, llave, "ticket_detalle", cuerpo)
-            } catch (e: Exception) {
-                // SQL compilacion 2 sin correr: reintentar sin
-                // las columnas por_pesar.
-                for (i in 0 until cuerpo.length()) {
-                    cuerpo.getJSONObject(i).remove("por_pesar")
-                    cuerpo.getJSONObject(i).remove("unidad_venta")
-                    cuerpo.getJSONObject(i).remove("cantidad_pedida")
-                    cuerpo.getJSONObject(i).remove("unidad_pedida")
-                }
-                subirLote(url, llave, "ticket_detalle", cuerpo)
+            val (okLineas, errorLineas) = subirAislado(
+                url, llave, "ticket_detalle", cuerpo,
+                listOf(
+                    "por_pesar", "unidad_venta",
+                    "cantidad_pedida", "unidad_pedida"
+                )
+            )
+            if (okLineas.size < selladas.size) {
+                fallos.add(
+                    (selladas.size - okLineas.size).toString() +
+                        " línea(s) de ticket no subió: " +
+                        (errorLineas ?: "sin conexión")
+                )
+            }
+            val selladasOk = selladas.filterIndexed { i, _ ->
+                i in okLineas
             }
             // Al editar un POR_COBRAR las líneas se recrean:
             // las líneas viejas en la nube se apagan (activo =
             // false), nunca se borran. Si el equipo no deja
             // PATCH, se sigue: quedan líneas viejas marcadas
             // para revisar en S7, pero la venta no se atora.
-            val ticketsTocados = selladas.map { it.first.ticketId }
-                .distinct()
+            val ticketsTocados = selladasOk
+                .map { it.first.ticketId }.distinct()
             for (ticketId in ticketsTocados) {
                 val actuales = db.ticketDetalleDao().deTicket(ticketId)
                 if (actuales.any { it.uuid.isBlank() }) continue
@@ -1523,13 +1795,13 @@ private suspend fun subirVentas(
                     // nunca se marcaban como subidas).
                 }
             }
-            selladas.forEach { (l, datos) ->
+            selladasOk.forEach { (l, datos) ->
                 db.ticketDetalleDao().marcarSubido(
                     l.id, datos.first, datos.second,
                     datos.third, l.actualizadoEn
                 )
             }
-            subidos += selladas.size
+            subidos += selladasOk.size
         }
     }
 
@@ -1564,22 +1836,27 @@ private suspend fun subirVentas(
             sellados.add(pago to Triple(uuid, origen, actualizado))
         }
         if (sellados.isNotEmpty()) {
-            try {
-                subirLote(url, llave, "pago_ticket", cuerpo)
-            } catch (e: Exception) {
-                // SQL compilacion 11 sin correr: sin caja_uuid.
-                for (i in 0 until cuerpo.length()) {
-                    cuerpo.getJSONObject(i).remove("caja_uuid")
-                }
-                subirLote(url, llave, "pago_ticket", cuerpo)
+            val (okPagos, errorPagos) = subirAislado(
+                url, llave, "pago_ticket", cuerpo,
+                listOf("caja_uuid")
+            )
+            if (okPagos.size < sellados.size) {
+                fallos.add(
+                    (sellados.size - okPagos.size).toString() +
+                        " pago(s) no subió: " +
+                        (errorPagos ?: "sin conexión")
+                )
             }
-            sellados.forEach { (pago, datos) ->
+            val selladosOk = sellados.filterIndexed { i, _ ->
+                i in okPagos
+            }
+            selladosOk.forEach { (pago, datos) ->
                 db.pagoTicketDao().marcarSubido(
                     pago.id, datos.first, datos.second,
                     datos.third, pago.actualizadoEn
                 )
             }
-            subidos += sellados.size
+            subidos += selladosOk.size
         }
     }
 
@@ -1611,14 +1888,26 @@ private suspend fun subirVentas(
             selladas.add(d to Triple(uuid, origen, actualizado))
         }
         if (selladas.isNotEmpty()) {
-            subirLote(url, llave, "devolucion", cuerpo)
-            selladas.forEach { (d, datos) ->
+            val (okDev, errorDev) = subirAislado(
+                url, llave, "devolucion", cuerpo, emptyList()
+            )
+            if (okDev.size < selladas.size) {
+                fallos.add(
+                    (selladas.size - okDev.size).toString() +
+                        " devolución(es) no subió: " +
+                        (errorDev ?: "sin conexión")
+                )
+            }
+            val selladasOk = selladas.filterIndexed { i, _ ->
+                i in okDev
+            }
+            selladasOk.forEach { (d, datos) ->
                 db.devolucionDao().marcarSubido(
                     d.id, datos.first, datos.second,
                     datos.third, d.actualizadoEn
                 )
             }
-            subidos += selladas.size
+            subidos += selladasOk.size
         }
     }
 
@@ -1645,14 +1934,25 @@ private suspend fun subirVentas(
             })
             Triple(m, uuid, origen) to actualizado
         }
-        subirLote(url, llave, "movimiento_caja", cuerpo)
-        sellados.forEach { (datos, actualizado) ->
-            val (m, uuid, origen) = datos
-            db.movimientoCajaDao().marcarSubido(
-                m.id, uuid, origen, actualizado, m.actualizadoEn
+        val (okMov, errorMov) = subirAislado(
+            url, llave, "movimiento_caja", cuerpo, emptyList()
+        )
+        if (okMov.size < sellados.size) {
+            fallos.add(
+                (sellados.size - okMov.size).toString() +
+                    " movimiento(s) de caja no subió: " +
+                    (errorMov ?: "sin conexión")
             )
         }
-        subidos += movimientos.size
+        sellados.filterIndexed { i, _ -> i in okMov }
+            .forEach { (datos, actualizado) ->
+                val (m, uuid, origen) = datos
+                db.movimientoCajaDao().marcarSubido(
+                    m.id, uuid, origen, actualizado,
+                    m.actualizadoEn
+                )
+            }
+        subidos += okMov.size
     }
 
     // ----- Cierres de día -----
@@ -1716,18 +2016,28 @@ private suspend fun subirVentas(
             })
             Triple(c, uuid, origen) to actualizado
         }
-        subirLote(url, llave, "cierre_dia", cuerpo)
-        sellados.forEach { (datos, actualizado) ->
-            val (c, uuid, origen) = datos
-            db.cierreDiaDao().marcarSubido(
-                c.fechaDia, uuid, origen,
-                actualizado, c.actualizadoEn
+        val (okCierres, errorCierres) = subirAislado(
+            url, llave, "cierre_dia", cuerpo, emptyList()
+        )
+        if (okCierres.size < sellados.size) {
+            fallos.add(
+                (sellados.size - okCierres.size).toString() +
+                    " cierre(s) no subió: " +
+                    (errorCierres ?: "sin conexión")
             )
         }
-        subidos += cierres.size
+        sellados.filterIndexed { i, _ -> i in okCierres }
+            .forEach { (datos, actualizado) ->
+                val (c, uuid, origen) = datos
+                db.cierreDiaDao().marcarSubido(
+                    c.fechaDia, uuid, origen,
+                    actualizado, c.actualizadoEn
+                )
+            }
+        subidos += okCierres.size
     }
 
-    return subidos
+    return ResultadoSubida(subidos, fallos)
 }
 
 // ---------- Bajada de tickets guardados compartidos ----------

@@ -77,6 +77,21 @@ fun IndicadorSincronizacion(modifier: Modifier = Modifier) {
         TipoEstadoSync.SIN_CONFIGURAR ->
             CafeClaro to "Sincronización sin configurar"
     }
+    // Detalle simple (40): que cambio falta y por que,
+    // en vez del generico "pendiente/sincronizando".
+    val textoVisible = if (
+        estado.detalle.isNotBlank() &&
+        estado.tipo != TipoEstadoSync.SINCRONIZADO &&
+        estado.tipo != TipoEstadoSync.SINCRONIZANDO
+    ) {
+        estado.detalle
+    } else {
+        texto +
+            (if (estado.pendientesVentas > 0)
+                " • Ventas pendientes: " +
+                    "${estado.pendientesVentas}"
+            else "")
+    }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
@@ -88,13 +103,9 @@ fun IndicadorSincronizacion(modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.width(6.dp))
         Text(
-            texto +
+            textoVisible +
                 (if (estado.ultima > 0)
-                    " • ${horaTexto(estado.ultima)}" else "") +
-                (if (estado.pendientesVentas > 0)
-                    " • Ventas pendientes: " +
-                        "${estado.pendientesVentas}"
-                else ""),
+                    " • ${horaTexto(estado.ultima)}" else ""),
             fontSize = 13.sp,
             color = CafeClaro
         )

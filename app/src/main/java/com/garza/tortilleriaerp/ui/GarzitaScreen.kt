@@ -288,7 +288,13 @@ fun GarzitaScreen(
         // Proteger fracciones (37): "1/2l" no debe volverse
         // "1 2l" al normalizar; la diagonal se guarda en un
         // marcador y se restaura para el interprete.
-        val protegido = textoCrudo.replace(
+        // "y1/2l" pegado (40): separar la letra de la
+        // fraccion antes de protegerla.
+        val separado = textoCrudo.replace(
+            Regex("([a-zA-Z])(\\d+\\s*/\\s*\\d+)"),
+            "$1 $2"
+        )
+        val protegido = separado.replace(
             Regex("(\\d+)\\s*/\\s*(\\d+)"), "$1fraccion$2"
         )
         var resultado = normalizarGarzita(protegido)
@@ -375,7 +381,17 @@ fun GarzitaScreen(
             val destino = reglas[
                 "unidad:" + baseProd + ":" +
                     lv.unidad.lowercase(Locale.US)
+            ] ?: reglas[
+                "unidad:" + baseProd + ":litro"
             ] ?: return@map lv
+            // Regla aprendida con variante en traste/frito
+            // (40): fue eleccion del sistema, no del
+            // cliente; no manda sobre la variante por
+            // litro con precio.
+            val destinoNorm = normalizarGarzita(destino)
+            if (destinoNorm.contains("traste") ||
+                destinoNorm.contains("frito")
+            ) return@map lv
             val producto = productos.firstOrNull {
                 normalizarGarzita(
                     it.nombre + " " + it.variante

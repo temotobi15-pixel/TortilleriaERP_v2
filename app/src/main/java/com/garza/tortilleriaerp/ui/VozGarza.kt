@@ -1396,7 +1396,8 @@ fun interpretarPedidoVoz(
     }
     fun buscarProducto(
         segmento: List<String>,
-        unidadDicha: String? = null
+        unidadDicha: String? = null,
+        cantidadDicha: Double? = null
     ): Producto? {
         if (segmento.isEmpty()) return null
         val raicesSeg = segmento.map { raizVoz(it) }
@@ -1512,10 +1513,52 @@ fun interpretarPedidoVoz(
                     p.nombre.trim()
                         .equals("Sope normal", true)
                 ) Unidad.PIEZA else p.unidad
-                if (unidadProducto == unidadDicha) {
+                // Variantes por litro con precio (40):
+                // "Frijol Cocido 1/2 litro" se vende por
+                // pieza, no por litro; castigarla por su
+                // unidad hacia que "frijol" en litros no
+                // encontrara NINGUN producto y la linea
+                // desaparecia del resumen.
+                val mencionaLitro = completo.any {
+                    it in setOf("litro", "litros", "l")
+                } || normalizarVoz(p.variante).contains("/")
+                if (unidadProducto == unidadDicha ||
+                    (unidadDicha == Unidad.LITRO &&
+                        mencionaLitro)
+                ) {
                     puntos += 22
                 } else {
                     puntos -= 22
+                }
+                // La variante del tamano dicho manda:
+                // medio litro -> "1/2 litro" con precio,
+                // no "1L en Traste" por pesar.
+                if (cantidadDicha != null &&
+                    unidadDicha == Unidad.LITRO
+                ) {
+                    val varNorm = normalizarVoz(p.variante)
+                    val tamano = when {
+                        varNorm.contains("1/2") -> 0.5
+                        varNorm.contains("3/4") -> 0.75
+                        varNorm.contains("1/4") -> 0.25
+                        Regex("(^| )1( |litro|l|$)")
+                            .containsMatchIn(varNorm) -> 1.0
+                        else -> null
+                    }
+                    if (tamano != null &&
+                        kotlin.math.abs(
+                            tamano - cantidadDicha
+                        ) < 0.01
+                    ) {
+                        puntos += 18
+                    }
+                }
+            }
+            // En traste/frito no se inventa: solo si lo
+            // dijeron.
+            listOf("traste", "frito", "frita").forEach { d ->
+                if (d in completo && d !in conAlias) {
+                    puntos -= 14
                 }
             }
             // Nombre con palabras no dichas (Hojas DE TAMAL
@@ -1538,7 +1581,34 @@ fun interpretarPedidoVoz(
         val unidadDefecto = if (
             producto.nombre.trim().equals("Sope normal", true)
         ) Unidad.PIEZA else producto.unidad
-        val unidad = unidadDicha ?: unidadDefecto
+        // Litros dichos, variante por pieza con precio
+        // (40): 0.5 litro de "1/2 litro" = 1 pieza a su
+        // precio, no "por pesar" sin sumar al total.
+        var cantidadFinal = cantidad
+        var unidad = unidadDicha ?: unidadDefecto
+        if (unidadDicha == Unidad.LITRO &&
+            unidadDefecto == Unidad.PIEZA
+        ) {
+            val varNorm = normalizarVoz(producto.variante)
+            val tamano = when {
+                varNorm.contains("1/2") -> 0.5
+                varNorm.contains("3/4") -> 0.75
+                varNorm.contains("1/4") -> 0.25
+                Regex("(^| )1( |litro|l|$)")
+                    .containsMatchIn(varNorm) -> 1.0
+                else -> null
+            }
+            if (tamano != null && tamano > 0) {
+                val piezas = cantidad / tamano
+                if (kotlin.math.abs(
+                        piezas - kotlin.math.round(piezas)
+                    ) < 0.01 && piezas >= 1.0
+                ) {
+                    cantidadFinal = kotlin.math.round(piezas)
+                    unidad = Unidad.PIEZA
+                }
+            }
+        }
         val idx = lineas.indexOfFirst {
             it.producto.id == producto.id && it.unidad == unidad
         }
@@ -1549,13 +1619,13 @@ fun interpretarPedidoVoz(
             } else 200.0
             // Una suma absurda no entra: se queda lo ya
             // dictado bien, nunca miles de kilos.
-            if (ant.cantidad + cantidad <= limite) {
+            if (ant.cantidad + cantidadFinal <= limite) {
                 lineas[idx] = ant.copy(
-                    cantidad = ant.cantidad + cantidad
+                    cantidad = ant.cantidad + cantidadFinal
                 )
             }
         } else {
-            lineas.add(LineaVozPedido(producto, cantidad, unidad))
+            lineas.add(LineaVozPedido(producto, cantidadFinal, unidad))
         }
     }
 
@@ -1612,16 +1682,16 @@ fun interpretarPedidoVoz(
             .firstOrNull { !apartados[it] }
             ?.let { tokens[it] } in setOf("y", "e")
         val productoAntes = if (sigueOtro) {
-            buscarProducto(antes, cant.unidad)
+            buscarProducto(antes, cant.unidad, cant.cantidad)
         } else {
             null
         }
         var producto = productoAntes
-            ?: buscarProducto(segmento, cant.unidad)
+            ?: buscarProducto(segmento, cant.unidad, cant.cantidad)
         val productoAlReves = productoAntes != null ||
             producto == null
         if (producto == null) {
-            producto = buscarProducto(antes, cant.unidad)
+            producto = buscarProducto(antes, cant.unidad, cant.cantidad)
         }
         // Cantidad absurda (digitos de telefono vueltos
         // cantidad) se bloquea: no se anota ni se recorta

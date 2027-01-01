@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.iniciarVigilanciaRed
 import com.garza.tortilleriaerp.data.programarSubidaAutomatica
+import com.garza.tortilleriaerp.data.programarSubidaConfig
 import com.garza.tortilleriaerp.data.guardarConfigGlobal
 import com.garza.tortilleriaerp.data.leerConfigGlobal
 import com.garza.tortilleriaerp.data.Rol
@@ -352,7 +353,7 @@ fun VentasScreen(
             lista.joinToString("|")
         )
         marcarConfigAplicada("orden_categorias")
-        programarSubidaAutomatica(db)
+        programarSubidaConfig(db)
     }
     // Publica la lista global de frecuentes (uuids en
     // orden). La lista nueva reemplaza entera a la vieja:
@@ -368,7 +369,7 @@ fun VentasScreen(
             uuids.joinToString("|")
         )
         marcarConfigAplicada("frecuentes")
-        programarSubidaAutomatica(db)
+        programarSubidaConfig(db)
     }
     // Aplica config global bajada de otra tablet, si es
     // mas nueva que la ultima aplicada aqui. Corre al
