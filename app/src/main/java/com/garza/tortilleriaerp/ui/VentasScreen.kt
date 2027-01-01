@@ -8,6 +8,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -63,6 +64,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -83,6 +85,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -116,6 +119,8 @@ import com.garza.tortilleriaerp.util.horaAmPm
 import com.garza.tortilleriaerp.util.hoyFechaDia
 import com.garza.tortilleriaerp.util.pesos
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.LocalDate
@@ -2050,36 +2055,50 @@ private fun PanelProductos(
             mutableStateOf<String?>(null)
         }
         var arrastreX by remember { mutableStateOf(0f) }
+        var finArrastreMs by remember { mutableStateOf(0L) }
         val categoriasActuales by rememberUpdatedState(categorias)
         val scrollPestanas = rememberScrollState()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(SuperficieGarza)
-                // Al arrastrar una pestana el scroll se
-                // apaga (38): antes se comia el gesto y la
-                // pestana no seguia el dedo.
-                .horizontalScroll(
-                    scrollPestanas,
-                    enabled = pestanaArrastrando == null
-                ),
+                // Scroll siempre activo (39): apagarlo a
+                // mitad del gesto recreaba el scrollable y
+                // cancelaba el arrastre. El detector de la
+                // pestana consume los movimientos ya
+                // levantada, asi el scroll no se la lleva.
+                .horizontalScroll(scrollPestanas),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            categorias.forEach { cat ->
+            categorias.forEach { cat -> key(cat) {
                 val esFija = cat == PESTANA_FRECUENTES
                 val arrastrandoEsta = pestanaArrastrando == cat
                 Column(
                     modifier = Modifier
                         .zIndex(if (arrastrandoEsta) 1f else 0f)
                         .onGloballyPositioned {
-                            anchosPestana[cat] = it.size.width
+                            if (anchosPestana[cat] !=
+                                it.size.width
+                            ) {
+                                anchosPestana[cat] =
+                                    it.size.width
+                            }
                         }
-                        .offset {
-                            IntOffset(
+                        // graphicsLayer lee el estado en la
+                        // fase de dibujo: la pestana sigue
+                        // el dedo sin recomponer la fila.
+                        .graphicsLayer {
+                            translationX =
                                 if (arrastrandoEsta)
-                                    arrastreX.roundToInt() else 0,
-                                0
-                            )
+                                    arrastreX else 0f
+                            val escala =
+                                if (arrastrandoEsta) 1.08f
+                                else 1f
+                            scaleX = escala
+                            scaleY = escala
+                            shadowElevation =
+                                if (arrastrandoEsta) 12f
+                                else 0f
                         }
                         .background(
                             if (arrastrandoEsta)
@@ -2087,68 +2106,129 @@ private fun PanelProductos(
                             else Color.Transparent
                         )
                         .then(
-                            if (esFija) Modifier
-                            else Modifier.pointerInput(cat) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        pestanaArrastrando = cat
-                                        arrastreX = 0f
-                                        onOrdenandoCategorias(true)
-                                    },
-                                    onDragEnd = {
-                                        pestanaArrastrando = null
-                                        arrastreX = 0f
-                                        onOrdenandoCategorias(false)
-                                    },
-                                    onDragCancel = {
-                                        pestanaArrastrando = null
-                                        arrastreX = 0f
-                                        onOrdenandoCategorias(false)
-                                    },
-                                    onDrag = { cambio, delta ->
-                                        cambio.consume()
-                                        arrastreX += delta.x
-                                        val indice =
-                                            categoriasActuales
-                                                .indexOf(cat)
-                                        val umbral =
-                                            (anchosPestana[cat]
-                                                ?: 160) / 2f
-                                        if (arrastreX > umbral &&
-                                            indice in 1 until
-                                                categoriasActuales
-                                                    .lastIndex
-                                        ) {
-                                            onMoverCategoria(cat, 1)
-                                            arrastreX -=
-                                                anchosPestana[
-                                                    categoriasActuales[
-                                                        indice + 1
-                                                    ]
-                                                ] ?: 160
-                                        } else if (
-                                            arrastreX < -umbral &&
-                                            indice > 1
-                                        ) {
-                                            onMoverCategoria(cat, -1)
-                                            arrastreX +=
-                                                anchosPestana[
-                                                    categoriasActuales[
-                                                        indice - 1
-                                                    ]
-                                                ] ?: 160
-                                        }
-                                    }
-                                )
+                            if (esFija) Modifier.clickable {
+                                onCategoria(cat)
                             }
-                        )
-                        .combinedClickable(
-                            onClick = {
-                                if (pestanaArrastrando == null) {
-                                    onCategoria(cat)
+                            // UN solo pointerInput (39): antes
+                            // combinedClickable quedaba dentro
+                            // del detector de arrastre y se
+                            // comia la pulsacion larga y los
+                            // movimientos; salia el aviso pero
+                            // la pestana no se movia. Toque y
+                            // arrastre conviven aqui dentro.
+                            else Modifier.pointerInput(cat) {
+                                coroutineScope {
+                                    launch {
+                                        detectTapGestures(
+                                            onTap = {
+                                                val ahora =
+                                                    System
+                                                        .currentTimeMillis()
+                                                if (pestanaArrastrando ==
+                                                        null &&
+                                                    ahora -
+                                                        finArrastreMs >
+                                                        400L
+                                                ) {
+                                                    onCategoria(cat)
+                                                }
+                                            }
+                                        )
+                                    }
+                                    launch {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                pestanaArrastrando =
+                                                    cat
+                                                arrastreX = 0f
+                                                onOrdenandoCategorias(
+                                                    true
+                                                )
+                                            },
+                                            onDragEnd = {
+                                                pestanaArrastrando =
+                                                    null
+                                                arrastreX = 0f
+                                                finArrastreMs =
+                                                    System
+                                                        .currentTimeMillis()
+                                                onOrdenandoCategorias(
+                                                    false
+                                                )
+                                            },
+                                            onDragCancel = {
+                                                pestanaArrastrando =
+                                                    null
+                                                arrastreX = 0f
+                                                finArrastreMs =
+                                                    System
+                                                        .currentTimeMillis()
+                                                onOrdenandoCategorias(
+                                                    false
+                                                )
+                                            },
+                                            onDrag = { cambio, delta ->
+                                                cambio.consume()
+                                                arrastreX += delta.x
+                                                // Intercambio paso
+                                                // a paso al cruzar
+                                                // media vecina.
+                                                var seguir = true
+                                                while (seguir) {
+                                                    seguir = false
+                                                    val indice =
+                                                        categoriasActuales
+                                                            .indexOf(cat)
+                                                    if (indice < 1) {
+                                                        break
+                                                    }
+                                                    val umbral =
+                                                        (anchosPestana[cat]
+                                                            ?: 160) / 2f
+                                                    if (arrastreX >
+                                                            umbral &&
+                                                        indice <
+                                                            categoriasActuales
+                                                                .lastIndex
+                                                    ) {
+                                                        val vecina =
+                                                            categoriasActuales[
+                                                                indice + 1
+                                                            ]
+                                                        onMoverCategoria(
+                                                            cat, 1
+                                                        )
+                                                        arrastreX -=
+                                                            (anchosPestana[
+                                                                vecina
+                                                            ] ?: 160)
+                                                                .toFloat()
+                                                        seguir = true
+                                                    } else if (
+                                                        arrastreX <
+                                                            -umbral &&
+                                                        indice > 1
+                                                    ) {
+                                                        val vecina =
+                                                            categoriasActuales[
+                                                                indice - 1
+                                                            ]
+                                                        onMoverCategoria(
+                                                            cat, -1
+                                                        )
+                                                        arrastreX +=
+                                                            (anchosPestana[
+                                                                vecina
+                                                            ] ?: 160)
+                                                                .toFloat()
+                                                        seguir = true
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
                                 }
-                            },
-                            onLongClick = { }
+                            }
                         )
                         .padding(
                             horizontal = 14.dp, vertical = 8.dp
@@ -2197,7 +2277,7 @@ private fun PanelProductos(
                             )
                     )
                 }
-            }
+            } }
         }
         if (ordenandoCategorias) {
             Text(
