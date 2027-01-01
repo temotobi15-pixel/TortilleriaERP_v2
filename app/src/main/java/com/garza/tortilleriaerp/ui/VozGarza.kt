@@ -656,6 +656,23 @@ private fun cantidadEnVoz(
     if (en(i) == "docena") {
         return CantidadVoz(12.0, Unidad.PIEZA, 1)
     }
+    // Fraccion con unidad pegada (38): "1/2l de frijol",
+    // "3/4kg de masa". Sin esto el "1/2l" se leia como
+    // fecha 1/2 (1 de febrero) y el producto desaparecia.
+    val fracUnidad = Regex(
+        "^(\\d+)\\s*/\\s*(\\d+)" +
+            "(l|litro|litros|kg|kilo|kilos)$"
+    ).matchEntire(en(i))
+    if (fracUnidad != null) {
+        val num = fracUnidad.groupValues[1].toDouble()
+        val den = fracUnidad.groupValues[2].toDouble()
+        if (den != 0.0) {
+            val unidad = if (
+                fracUnidad.groupValues[3].startsWith("k")
+            ) Unidad.KG else Unidad.LITRO
+            return CantidadVoz(num / den, unidad, 1)
+        }
+    }
     val numero = numeroEnVoz(tokens, i) ?: return null
     var valor = numero.first
     var j = i + numero.second
@@ -1063,8 +1080,19 @@ fun interpretarPedidoVoz(
                     } catch (e: Exception) {
                         iFecha++
                     }
-                } else if (t.contains("/") &&
-                    t.count { it == '/' } >= 1 &&
+                } else if (t.matches(
+                        Regex("^\\d{1,2}/\\d{1,2}(/\\d{2,4})?$")
+                    ) &&
+                    // Fraccion de cocina (38): 1/2, 3/4 con
+                    // denominador 2/3/4/8 y numerador menor
+                    // es cantidad, nunca fecha.
+                    !(t.split("/").let { partes ->
+                        val n = partes.getOrNull(0)
+                            ?.toIntOrNull() ?: 99
+                        val d = partes.getOrNull(1)
+                            ?.toIntOrNull() ?: 0
+                        d in setOf(2, 3, 4, 8) && n < d
+                    }) &&
                     tokens.getOrNull(iFecha + 1) !in setOf(
                         "kg", "kilo", "kilos", "litro", "litros",
                         "pieza", "piezas", "manojo", "manojos"

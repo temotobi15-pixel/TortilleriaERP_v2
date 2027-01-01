@@ -25,7 +25,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.ColorCategoria
+import com.garza.tortilleriaerp.data.TipoEventoMuse
+import com.garza.tortilleriaerp.data.registrarEventoMuse
 import com.garza.tortilleriaerp.data.Producto
 import java.io.File
 import java.net.HttpURLConnection
@@ -38,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /*
@@ -66,7 +70,7 @@ private const val MAX_BYTES_IMAGEN = 5 * 1024 * 1024
 
 // Lado máximo al decodificar: en pantalla se ve a 48-72 dp, con
 // 512 px sobra y no se llena la memoria con fotos gigantes.
-private const val MAX_LADO_PX = 512
+private const val MAX_LADO_PX = 384
 
 // Si una URL falla (sin red, 404, no es imagen) no se reintenta
 // en cada desplazamiento de la lista; se vuelve a intentar a
@@ -105,16 +109,34 @@ private fun bitmapProducto(
     val url = producto.imagenUrl?.trim()?.takeIf { it.isNotBlank() }
     val rutaLocal = producto.fotoRuta?.takeIf { it.isNotBlank() }
     val clave = (url ?: "") + "|" + (rutaLocal ?: "")
+    // Cache en memoria tambien para foto local (38):
+    // antes cada cambio de pantalla re-decodificaba.
     var bitmap by remember(clave) {
-        mutableStateOf<Bitmap?>(url?.let { cacheMemoria.get(it) })
+        mutableStateOf<Bitmap?>(
+            cacheMemoria.get(clave)
+                ?: url?.let { cacheMemoria.get(it) }
+        )
     }
     LaunchedEffect(clave) {
         if (bitmap != null) return@LaunchedEffect
         if (esperaMs > 0) delay(esperaMs)
-        bitmap = withContext(Dispatchers.IO) {
+        val inicio = System.nanoTime()
+        val cargado = withContext(Dispatchers.IO) {
             val deUrl = url?.let { cargarImagenUrl(contexto, it) }
-            deUrl ?: rutaLocal?.let { decodificarArchivo(File(it)) }
+            deUrl ?: rutaLocal?.let { ruta ->
+                decodificarArchivo(File(ruta))?.also {
+                    cacheMemoria.put(clave, it)
+                }
+            }
         }
+        bitmap = cargado
+        // I1 (38): ms de carga, agregado de 20 en 20
+        // para no inundar eventos.
+        registrarCargaImagen(
+            contexto,
+            (System.nanoTime() - inicio) / 1_000_000,
+            cargado != null
+        )
     }
     return bitmap
 }
@@ -384,4 +406,68 @@ private fun muestraPara(ancho: Int, alto: Int): Int {
         muestra *= 2
     }
     return muestra
+}
+
+
+// I1 agregado: suma ms y muestras; cada 20 cargas se
+// registra un solo evento Muse (cantidad = muestras).
+private var i1SumaMs = 0L
+private var i1Muestras = 0
+private var i1Errores = 0
+
+private fun registrarCargaImagen(
+    contexto: Context, ms: Long, ok: Boolean
+) {
+    val lote: Triple<Long, Int, Int>? = synchronized(
+        ImagenProductoBloqueo
+    ) {
+        i1SumaMs += ms.coerceAtLeast(0)
+        i1Muestras++
+        if (!ok) i1Errores++
+        if (i1Muestras >= 20) {
+            val r = Triple(i1SumaMs, i1Muestras, i1Errores)
+            i1SumaMs = 0; i1Muestras = 0; i1Errores = 0
+            r
+        } else null
+    }
+    if (lote != null) {
+        alcanceImagenes.launch {
+            try {
+                registrarEventoMuse(
+                    AppDatabase.obtener(contexto),
+                    TipoEventoMuse.CARGA_IMAGEN,
+                    detalle = if (lote.third == 0) "OK"
+                        else "ERROR",
+                    valorCentavos = lote.first,
+                    cantidad = lote.second
+                )
+            } catch (e: Exception) {
+                // Medir nunca atora.
+            }
+        }
+    }
+}
+
+private object ImagenProductoBloqueo
+
+/* Precarga de miniaturas (38): al abrir Ventas se
+ * calienta la cache en segundo plano con los productos
+ * activos, para que cambiar de categoria/pantalla no
+ * espere decodificacion. No bloquea vender. */
+fun precargarImagenesProductos(
+    contexto: Context, productos: List<Producto>
+) {
+    val claves = productos.mapNotNull { prod ->
+        prod.imagenUrl?.trim()?.takeIf { it.isNotBlank() }
+    }.distinct().filter { cacheMemoria.get(it) == null }
+    if (claves.isEmpty()) return
+    alcanceImagenes.launch {
+        claves.forEach { url ->
+            try {
+                cargarImagenUrl(contexto, url)
+            } catch (e: Exception) {
+                // Precarga silenciosa.
+            }
+        }
+    }
 }

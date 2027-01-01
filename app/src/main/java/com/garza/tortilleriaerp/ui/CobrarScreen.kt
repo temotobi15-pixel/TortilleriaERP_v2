@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -50,6 +51,7 @@ import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.PagoEntrada
 import com.garza.tortilleriaerp.data.guardarTicket
 import com.garza.tortilleriaerp.util.cantidadTexto
+import com.garza.tortilleriaerp.util.compartirTicket
 import com.garza.tortilleriaerp.util.pesos
 import com.garza.tortilleriaerp.util.textoAPesosCentavos
 import kotlinx.coroutines.launch
@@ -112,6 +114,7 @@ fun CobrarScreen(
     onCompartir: ((folio: Long) -> Unit)? = null
 ) {
     val alcance = rememberCoroutineScope()
+    val contextoCobro = LocalContext.current
     var formaPago by remember { mutableStateOf(FormaPago.EFECTIVO) }
     var recibidoTexto by remember { mutableStateOf("") }
     // Cobro dividido (compilacion 6): solo al tocar
@@ -264,7 +267,16 @@ fun CobrarScreen(
                 "IMPRIMIR" -> if (hayImpresora) {
                     onImprimir?.invoke(folio)
                 }
-                "COMPARTIR" -> onCompartir?.invoke(folio)
+                // Compartir (38): se espera a que la hoja
+                // abra ANTES de volver a Ventas; antes la
+                // accion se lanzaba y al salir de Cobrar se
+                // perdia, regresaba sin compartir nada.
+                "COMPARTIR" -> {
+                    val error = compartirTicket(
+                        contextoCobro, db, folio
+                    )
+                    if (error != null) errorCobro = error
+                }
             }
             onCobrado(folio)
         }
@@ -944,9 +956,9 @@ private fun ControlesCobro(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = AlturaCampoGarza)
+                    .heightIn(min = 52.dp)
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             // Billetes que se suman: toca los que te dan.
             // Exacto pone el total; Limpiar vuelve a cero
             // para teclear a mano si hace falta.
@@ -970,7 +982,7 @@ private fun ControlesCobro(
                             )
                         )
                     },
-                    modifier = Modifier.weight(1.3f).height(56.dp)
+                    modifier = Modifier.weight(1.3f).height(46.dp)
                 ) {
                     Text(
                         "Exacto " +
@@ -982,7 +994,7 @@ private fun ControlesCobro(
                     OutlinedButton(
                         onClick = { sumarBillete(billete) },
                         modifier = Modifier.weight(1f)
-                            .height(56.dp)
+                            .height(46.dp)
                     ) {
                         Text(
                             "$" + billete,
@@ -992,13 +1004,13 @@ private fun ControlesCobro(
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(200L, 500L, 1000L).forEach { billete ->
                     OutlinedButton(
                         onClick = { sumarBillete(billete) },
                         modifier = Modifier.weight(1f)
-                            .height(56.dp)
+                            .height(46.dp)
                     ) {
                         Text(
                             "$" + billete,
@@ -1010,15 +1022,10 @@ private fun ControlesCobro(
                 OutlinedButton(
                     onClick = { onRecibido("") },
                     modifier = Modifier.weight(1.3f)
-                        .height(56.dp)
+                        .height(46.dp)
                 ) { Text("Limpiar") }
             }
-            Text(
-                "Toca los billetes que te dan: se suman solos.",
-                color = CafeClaro,
-                fontSize = 13.sp
-            )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
             when {
                 recibido == null -> Text(
                     "Cambio: —",
@@ -1028,22 +1035,22 @@ private fun ControlesCobro(
                 )
                 cambio!! < 0 -> Text(
                     "Faltan ${pesos(-cambio)}",
-                    fontSize = 28.sp,
-                    lineHeight = 34.sp,
+                    fontSize = 24.sp,
+                    lineHeight = 30.sp,
                     fontWeight = FontWeight.Bold,
                     color = RojoError
                 )
                 cambio == 0L -> Text(
                     "Exacto, sin cambio",
-                    fontSize = 28.sp,
-                    lineHeight = 34.sp,
+                    fontSize = 24.sp,
+                    lineHeight = 30.sp,
                     fontWeight = FontWeight.Bold,
                     color = VerdeOscuro
                 )
                 else -> Text(
                     "Cambio: ${pesos(cambio)}",
-                    fontSize = 32.sp,
-                    lineHeight = 40.sp,
+                    fontSize = 28.sp,
+                    lineHeight = 34.sp,
                     fontWeight = FontWeight.Bold,
                     color = VerdeOscuro
                 )
@@ -1099,24 +1106,20 @@ private fun ControlesCobro(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .height(56.dp)
+                        .height(50.dp)
                 )
             }
         }
-        if (!hayImpresora) {
-            Text(
-                "Sin impresora configurada: Imprimir se " +
-                    "activa en Diseño del ticket.",
-                color = CafeClaro,
-                fontSize = 13.sp
-            )
-        }
-        if (conAlturaFija) Spacer(Modifier.height(8.dp))
+        if (conAlturaFija) Spacer(Modifier.height(6.dp))
         else Spacer(Modifier.height(16.dp))
         BotonGrande(
             texto = when {
                 procesando -> "Cobrando..."
                 faltaPesar -> "Pesa primero para cobrar"
+                eleccionTicket == "COMPARTIR" ->
+                    "Confirmar y compartir ${pesos(total)}"
+                eleccionTicket == "IMPRIMIR" ->
+                    "Confirmar e imprimir ${pesos(total)}"
                 else -> "Confirmar cobro ${pesos(total)}"
             },
             onClick = onConfirmar,

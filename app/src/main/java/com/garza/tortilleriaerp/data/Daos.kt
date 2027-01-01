@@ -76,11 +76,18 @@ interface ProductoDao {
     )
     fun activosTodos(): Flow<List<Producto>>
 
+    // actualizadoEn se renueva (38): si no, la bajada del
+    // catalogo (que corre antes de subir) pisaba el cambio
+    // de frecuente con lo viejo de la nube.
     @Query(
         "UPDATE Producto SET frecuente = :frecuente, " +
-            "frecuenteOrden = :orden WHERE id = :id"
+            "frecuenteOrden = :orden, " +
+            "actualizadoEn = :ahora WHERE id = :id"
     )
-    suspend fun marcarFrecuente(id: Long, frecuente: Boolean, orden: Int)
+    suspend fun marcarFrecuente(
+        id: Long, frecuente: Boolean, orden: Int,
+        ahora: Long = System.currentTimeMillis()
+    )
 
     // Categorías que ya usan los productos (por si alguna no está
     // en la tabla de categorías dadas de alta).

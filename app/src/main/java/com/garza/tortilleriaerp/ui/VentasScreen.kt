@@ -71,6 +71,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -89,6 +92,8 @@ import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
 import com.garza.tortilleriaerp.data.iniciarVigilanciaRed
 import com.garza.tortilleriaerp.data.programarSubidaAutomatica
+import com.garza.tortilleriaerp.data.guardarConfigGlobal
+import com.garza.tortilleriaerp.data.leerConfigGlobal
 import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.sincronizarCatalogo
 import com.garza.tortilleriaerp.data.ColorCategoria
@@ -198,14 +203,20 @@ fun VentasScreen(
     // accidente vendiendo. "Lo mas frecuente" queda fija
     // primero: no es una categoria.
     var ordenandoCategorias by remember { mutableStateOf(false) }
+    // Orden de categorias GLOBAL (38): el mismo en todas
+    // las tablets; si aun no hay config global se usa el
+    // orden local viejo de este usuario como semilla.
     var ordenCategoriasGuardado by remember(usuario.usuario) {
         mutableStateOf(
-            contextoVentas.getSharedPreferences(
-                "garza_ventas", Context.MODE_PRIVATE
-            ).getString(
-                "orden_categorias_" + usuario.usuario.lowercase(),
-                null
-            )?.split("\u001F")?.filter { it.isNotBlank() }
+            leerConfigGlobal(contextoVentas, "orden_categorias")
+                ?.first?.split("|")?.filter { it.isNotBlank() }
+                ?: contextoVentas.getSharedPreferences(
+                    "garza_ventas", Context.MODE_PRIVATE
+                ).getString(
+                    "orden_categorias_" +
+                        usuario.usuario.lowercase(),
+                    null
+                )?.split("\u001F")?.filter { it.isNotBlank() }
                 ?: emptyList()
         )
     }
@@ -302,6 +313,17 @@ fun VentasScreen(
         categoriasCatalogo.filterNot { cat ->
             enOrdenGuardado.any { it.equals(cat, ignoreCase = true) }
         }
+    fun marcarConfigAplicada(nombre: String) {
+        val ts = leerConfigGlobal(contextoVentas, nombre)
+            ?.second ?: return
+        contextoVentas.getSharedPreferences(
+            "garza_ventas", Context.MODE_PRIVATE
+        ).edit().putLong("config_ts_" + nombre, ts).apply()
+    }
+    fun configAplicadaTs(nombre: String): Long =
+        contextoVentas.getSharedPreferences(
+            "garza_ventas", Context.MODE_PRIVATE
+        ).getLong("config_ts_" + nombre, 0L)
     fun moverCategoria(nombre: String, delta: Int) {
         val lista = categorias.drop(1).toMutableList()
         val desde = lista.indexOfFirst {
@@ -318,6 +340,79 @@ fun VentasScreen(
             "orden_categorias_" + usuario.usuario.lowercase(),
             lista.joinToString("\u001F")
         ).apply()
+        // Global (38): viaja a las demas tablets y gana
+        // el cambio mas reciente.
+        guardarConfigGlobal(
+            contextoVentas, "orden_categorias",
+            lista.joinToString("|")
+        )
+        marcarConfigAplicada("orden_categorias")
+        programarSubidaAutomatica(db)
+    }
+    // Publica la lista global de frecuentes (uuids en
+    // orden). La lista nueva reemplaza entera a la vieja:
+    // un frecuente quitado no resucita en otra tablet.
+    suspend fun publicarFrecuentes() {
+        val uuids = db.productoDao().todosAhora()
+            .filter { it.frecuente && it.uuid.isNotBlank() }
+            .sortedWith(
+                compareBy({ it.frecuenteOrden }, { it.nombre })
+            ).map { it.uuid }
+        guardarConfigGlobal(
+            contextoVentas, "frecuentes",
+            uuids.joinToString("|")
+        )
+        marcarConfigAplicada("frecuentes")
+        programarSubidaAutomatica(db)
+    }
+    // Aplica config global bajada de otra tablet, si es
+    // mas nueva que la ultima aplicada aqui. Corre al
+    // abrir Ventas y cada pocos segundos mientras esta
+    // abierta (la sync baja cada 45 s).
+    LaunchedEffect(Unit) {
+        while (true) {
+            try {
+                val cats = leerConfigGlobal(
+                    contextoVentas, "orden_categorias"
+                )
+                if (cats != null && cats.second >
+                    configAplicadaTs("orden_categorias") &&
+                    !ordenandoCategorias
+                ) {
+                    ordenCategoriasGuardado = cats.first
+                        .split("|").filter { it.isNotBlank() }
+                    marcarConfigAplicada("orden_categorias")
+                }
+                val frec = leerConfigGlobal(
+                    contextoVentas, "frecuentes"
+                )
+                if (frec != null && frec.second >
+                    configAplicadaTs("frecuentes") &&
+                    !editandoFrecuentes
+                ) {
+                    val uuids = frec.first.split("|")
+                        .filter { it.isNotBlank() }
+                    val ordenPorUuid = uuids.withIndex()
+                        .associate { it.value to it.index }
+                    db.productoDao().todosAhora().forEach { prod ->
+                        val orden = ordenPorUuid[prod.uuid]
+                        val debeSer = orden != null
+                        if (prod.frecuente != debeSer ||
+                            (debeSer &&
+                                prod.frecuenteOrden != orden)
+                        ) {
+                            db.productoDao().marcarFrecuente(
+                                prod.id, debeSer, orden ?: 0
+                            )
+                        }
+                    }
+                    marcarConfigAplicada("frecuentes")
+                }
+            } catch (e: Exception) {
+                // Config global nunca atora Ventas.
+            }
+            delay(8_000)
+        }
     }
     val categoriaActual =
         if (categoria in categorias) categoria else categorias.first()
@@ -337,6 +432,15 @@ fun VentasScreen(
     val flujoActivos = remember { db.productoDao().activosTodos() }
     val productosActivos by flujoActivos
         .collectAsState(initial = emptyList())
+    // Precarga de miniaturas (38): calentar cache al
+    // abrir Ventas para cambiar de pantalla sin espera.
+    LaunchedEffect(productosActivos.size) {
+        if (productosActivos.isNotEmpty()) {
+            precargarImagenesProductos(
+                contextoVentas, productosActivos
+            )
+        }
+    }
     // Uso reciente de variantes (compilacion 8): ultimos 70
     // dias de tickets locales, igual ventana que la seccion
     // Muse. Sirve solo para ordenar el dialogo de variantes
@@ -465,8 +569,12 @@ fun VentasScreen(
         if (producto.unidad == Unidad.PIEZA)
             agregarUnaPieza(producto, producto.nombre)
         else productoCantidad = producto
-        val msToque = (System.nanoTime() - inicioToque) / 1_000_000
+        // T2 (38): hasta el siguiente cuadro dibujado,
+        // no solo lo que tarda la funcion (daba 0 ms).
         alcance.launch {
+            withFrameNanos { }
+            val msToque = ((System.nanoTime() - inicioToque) /
+                1_000_000).coerceAtLeast(1)
             registrarEventoMuse(
                 db, TipoEventoMuse.RESPUESTA_TOQUE,
                 detalle = "VENTAS", valorCentavos = msToque,
@@ -847,7 +955,7 @@ fun VentasScreen(
                                                 it.id, false, 0
                                             )
                                     }
-                                    programarSubidaAutomatica(db)
+                                    publicarFrecuentes()
                                 }
                             },
                             onAgregarFrecuente = {
@@ -988,7 +1096,7 @@ fun VentasScreen(
                                                 it.id, false, 0
                                             )
                                     }
-                                    programarSubidaAutomatica(db)
+                                    publicarFrecuentes()
                                 }
                             },
                             onAgregarFrecuente = {
@@ -1394,7 +1502,7 @@ fun VentasScreen(
                         db.productoDao()
                             .marcarFrecuente(it.id, true, orden)
                     }
-                    programarSubidaAutomatica(db)
+                    publicarFrecuentes()
                 }
             }
         )
@@ -1942,11 +2050,19 @@ private fun PanelProductos(
             mutableStateOf<String?>(null)
         }
         var arrastreX by remember { mutableStateOf(0f) }
+        val categoriasActuales by rememberUpdatedState(categorias)
+        val scrollPestanas = rememberScrollState()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(SuperficieGarza)
-                .horizontalScroll(rememberScrollState()),
+                // Al arrastrar una pestana el scroll se
+                // apaga (38): antes se comia el gesto y la
+                // pestana no seguia el dedo.
+                .horizontalScroll(
+                    scrollPestanas,
+                    enabled = pestanaArrastrando == null
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             categorias.forEach { cat ->
@@ -1954,6 +2070,7 @@ private fun PanelProductos(
                 val arrastrandoEsta = pestanaArrastrando == cat
                 Column(
                     modifier = Modifier
+                        .zIndex(if (arrastrandoEsta) 1f else 0f)
                         .onGloballyPositioned {
                             anchosPestana[cat] = it.size.width
                         }
@@ -1971,9 +2088,7 @@ private fun PanelProductos(
                         )
                         .then(
                             if (esFija) Modifier
-                            else Modifier.pointerInput(
-                                cat, categorias
-                            ) {
+                            else Modifier.pointerInput(cat) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
                                         pestanaArrastrando = cat
@@ -1994,18 +2109,20 @@ private fun PanelProductos(
                                         cambio.consume()
                                         arrastreX += delta.x
                                         val indice =
-                                            categorias.indexOf(cat)
+                                            categoriasActuales
+                                                .indexOf(cat)
                                         val umbral =
                                             (anchosPestana[cat]
                                                 ?: 160) / 2f
                                         if (arrastreX > umbral &&
                                             indice in 1 until
-                                                categorias.lastIndex
+                                                categoriasActuales
+                                                    .lastIndex
                                         ) {
                                             onMoverCategoria(cat, 1)
                                             arrastreX -=
                                                 anchosPestana[
-                                                    categorias[
+                                                    categoriasActuales[
                                                         indice + 1
                                                     ]
                                                 ] ?: 160
@@ -2016,7 +2133,7 @@ private fun PanelProductos(
                                             onMoverCategoria(cat, -1)
                                             arrastreX +=
                                                 anchosPestana[
-                                                    categorias[
+                                                    categoriasActuales[
                                                         indice - 1
                                                     ]
                                                 ] ?: 160
@@ -2084,8 +2201,8 @@ private fun PanelProductos(
         }
         if (ordenandoCategorias) {
             Text(
-                "Suelta para dejarla ahi. El orden es solo " +
-                    "tuyo, en este aparato.",
+                "Suelta para dejarla ahi. El orden se " +
+                    "aplica en todas las tablets.",
                 color = CafeClaro,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(

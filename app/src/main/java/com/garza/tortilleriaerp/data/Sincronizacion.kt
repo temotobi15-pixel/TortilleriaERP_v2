@@ -3139,6 +3139,38 @@ private fun dispositivoGarzita(contexto: Context): String {
 /* Ensenar (activo=true) u olvidar (activo=false) una
  * frase/alias: queda local al instante y pendiente de
  * subir; quien llama programa la sincronizacion. */
+
+/* Configuracion GLOBAL entre tablets (38): frecuentes y
+ * orden de categorias. Viaja por el mismo canal ya
+ * aceptado de garzita_aprendido (clave "config:<nombre>"),
+ * sin SQL nuevo y sin datos de clientes/ventas: solo
+ * nombres de categoria y uuids de producto. Gana el
+ * cambio mas reciente; una lista nueva reemplaza entera
+ * a la vieja, asi un frecuente quitado no resucita. */
+fun guardarConfigGlobal(
+    contexto: Context, nombre: String, valor: String
+) {
+    garzitaGuardarFrase(contexto, "config:" + nombre, valor, true)
+}
+
+/* Valor y marca de tiempo de una config global ya
+ * bajada (o puesta en esta tablet), o null si no hay. */
+fun leerConfigGlobal(
+    contexto: Context, nombre: String
+): Pair<String, Long>? {
+    val prefs = prefsGarzita(contexto)
+    val clave = "config:" + nombre
+    val valor = (prefs.getStringSet("frases", emptySet())
+        ?: emptySet()).firstOrNull {
+        it.substringBefore(SEP_GARZITA) == clave
+    }?.substringAfter(SEP_GARZITA) ?: return null
+    val ts = (prefs.getStringSet("frases_meta", emptySet())
+        ?: emptySet()).firstOrNull {
+        it.substringBefore(SEP_GARZITA) == clave
+    }?.split(SEP_GARZITA)?.getOrNull(1)?.toLongOrNull() ?: 0L
+    return valor to ts
+}
+
 fun garzitaGuardarFrase(
     contexto: Context, clave: String, respuesta: String,
     activo: Boolean = true
