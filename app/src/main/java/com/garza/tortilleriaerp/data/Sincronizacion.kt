@@ -151,10 +151,18 @@ data class EstadoSincronizacion(
 )
 
 // Razon simple de un error de sync, para el aviso visible.
+// Si Supabase respondio con codigo, se muestra el codigo y
+// el motivo exacto que mando (41): antes todo caia en
+// "no se pudo subir" y no habia forma de saber que corregir
+// sin adivinar (columna faltante, uuid invalido, RLS...).
 private fun razonSimpleSync(error: String?): String {
     val m = (error ?: "").lowercase()
     return when {
         m.isBlank() -> "sin conexión"
+        "fecha inválida" in m || "fecha invalida" in m ->
+            (error ?: "").trim().take(220)
+        "supabase respondió" in m ->
+            (error ?: "").trim().take(220)
         "404" in m || "pgrst205" in m ||
             "does not exist" in m ||
             "could not find the table" in m ->
@@ -188,6 +196,24 @@ private fun esErrorPermanenteSync(error: String?): Boolean {
 }
 
 @Volatile private var ultimoErrorPermanente = false
+
+/*
+ * Que pedido es el que no sube (41): cliente, recogida,
+ * estado y motivo exacto guardado en su errorSync. Sin
+ * esto el aviso decia "1 pedido(s) sin subir" y nadie
+ * sabia cual era ni por que, desde las 10:56.
+ */
+private fun descripcionPedidoPendiente(p: Pedido): String {
+    val cliente = p.cliente.ifBlank { "sin nombre" }
+    val recogida = listOf(p.fechaRecogida, p.horaRecogida)
+        .filter { it.isNotBlank() }.joinToString(" ")
+    val motivo = p.errorSync.ifBlank {
+        "esperando reintento de subida"
+    }
+    return "Pedido sin subir: $cliente" +
+        (if (recogida.isNotBlank()) " · recoge $recogida" else "") +
+        " · ${p.estado} — $motivo"
+}
 
 /* Nombres simples de los cambios globales sin subir
  * (frecuentes, orden de categorías, Garzita), desde las
@@ -802,12 +828,40 @@ suspend fun sincronizarCatalogo(db: AppDatabase): ResultadoSync =
                         )
                     }
                     if (pendientesPedidos > 0) {
+                        // Cual pedido y por que (41), no solo
+                        // el conteo: el primero con su motivo
+                        // exacto; los demas quedan en la
+                        // pantalla Sincronizacion.
+                        val sinSubir = try {
+                            db.pedidoDao().pendientesSubir()
+                        } catch (e: Exception) {
+                            emptyList()
+                        }
+                        val primero = sinSubir.firstOrNull()
                         partes.add(
-                            "$pendientesPedidos pedido(s) " +
-                                "sin subir"
+                            if (primero != null) {
+                                descripcionPedidoPendiente(primero) +
+                                    if (pendientesPedidos > 1)
+                                        " (y ${pendientesPedidos - 1} más)"
+                                    else ""
+                            } else {
+                                "$pendientesPedidos pedido(s) " +
+                                    "sin subir"
+                            }
                         )
                     }
-                    partes.addAll(erroresSeccion)
+                    // La seccion pedidos ya va descrita arriba
+                    // con nombre y motivo; no duplicarla como
+                    // "pedidos (no se pudo subir)".
+                    partes.addAll(
+                        if (pendientesPedidos > 0) {
+                            erroresSeccion.filterNot {
+                                it.startsWith("pedidos (")
+                            }
+                        } else {
+                            erroresSeccion
+                        }
+                    )
                     if (fallosVentas.size > 1) {
                         partes.add(
                             "fallos de venta: " +
@@ -2551,7 +2605,23 @@ private suspend fun subirPedidos(
         // en la nube, un pedido ya existente NO se sube a
         // ciegas (podria pisar un LISTO/CANCELADO con una
         // copia PENDIENTE). Queda pendiente y reintenta solo;
-        // los nuevos sin uuid si suben.
+        // los nuevos sin uuid si suben. El motivo exacto se
+        // guarda en cada pedido (41): antes este fallo era
+        // el "pedidos (no se pudo subir)" sin nombre ni causa.
+        for (retenido in pedidosPendientes.filter {
+            it.uuid.isNotBlank()
+        }) {
+            try {
+                db.pedidoDao().marcarErrorSync(
+                    retenido.id,
+                    "No se pudo consultar su estado en la " +
+                        "nube antes de subir: " +
+                        (e.message ?: "sin conexión").take(180)
+                )
+            } catch (e2: Exception) {
+                // El aviso general igual lleva el error.
+            }
+        }
         pedidosPendientes = pedidosPendientes.filter {
             it.uuid.isBlank()
         }
@@ -2616,26 +2686,93 @@ private suspend fun subirPedidos(
                 put("asignado_usuario", pedido.asignadoUsuario)
                 put("asignado_nombre", pedido.asignadoNombre)
             })
-            var quitoAsignado = false
-            try {
-                subirLote(url, llave, "pedido", cuerpo)
-            } catch (e: Exception) {
-                // SQL de enlace/reparto aun sin correr:
-                // reintentar sin esas columnas para que el
-                // pedido igual suba.
-                cuerpo.getJSONObject(0).remove("ticket_uuid")
-                cuerpo.getJSONObject(0).remove("asignado_usuario")
-                cuerpo.getJSONObject(0).remove("asignado_nombre")
-                subirLote(url, llave, "pedido", cuerpo)
-                quitoAsignado =
-                    pedido.asignadoUsuario.isNotBlank()
+            // Columnas de enlace/reparto (41): se quitan de
+            // una en una, no todas juntas. Antes, si faltaba
+            // solo ticket_uuid, tambien se caia la asignacion
+            // y el pedido quedaba pendiente para siempre sin
+            // decir por que. Lo que se quite y traiga dato
+            // deja el pedido pendiente CON motivo accionable
+            // (que SQL falta), nunca en silencio.
+            var columnasQuitadas = emptyList<String>()
+            var errorColumnas: Exception? = null
+            val intentosColumnas = listOf(
+                emptyList(),
+                listOf("ticket_uuid"),
+                listOf("asignado_usuario", "asignado_nombre"),
+                listOf(
+                    "ticket_uuid", "asignado_usuario",
+                    "asignado_nombre"
+                )
+            )
+            var subioPedido = false
+            for (quitar in intentosColumnas) {
+                val copia = JSONArray(cuerpo.toString())
+                for (columna in quitar) {
+                    copia.getJSONObject(0).remove(columna)
+                }
+                try {
+                    subirLote(url, llave, "pedido", copia)
+                    columnasQuitadas = quitar
+                    subioPedido = true
+                    break
+                } catch (e: Exception) {
+                    if (errorColumnas == null) errorColumnas = e
+                    // Solo se sigue quitando columnas si el
+                    // rechazo huele a columna faltante; otro
+                    // error (red, permiso, dato) se reporta
+                    // tal cual, sin disfrazarlo.
+                    val m = (e.message ?: "").lowercase()
+                    val esColumna = "pgrst204" in m ||
+                        "could not find" in m ||
+                        "column" in m
+                    if (!esColumna) throw e
+                }
             }
-            if (quitoAsignado) {
-                // La asignacion aun no sube: fijar uuid/
-                // origen pero dejar pendiente para que
-                // suba sola en cuanto corran el SQL (el
-                // aviso "sin subir" ya lo hace visible).
+            if (!subioPedido) {
+                throw errorColumnas
+                    ?: Exception("no se pudo subir el pedido")
+            }
+            val faltaEnlace =
+                "ticket_uuid" in columnasQuitadas &&
+                    pedido.ticketUuid.isNotBlank()
+            val faltaReparto =
+                "asignado_usuario" in columnasQuitadas &&
+                    pedido.asignadoUsuario.isNotBlank()
+            if (faltaEnlace || faltaReparto) {
+                // El pedido ya esta en la nube, pero su
+                // enlace/responsable aun no: queda pendiente
+                // para que suba solo en cuanto corran el SQL,
+                // con el motivo escrito en su tarjeta/aviso.
                 db.pedidoDao().fijarUuid(pedido.id, uuid, origen)
+                db.pedidoDao().marcarErrorSync(
+                    pedido.id,
+                    "Pedido en la nube, pero falta correr " +
+                        listOfNotNull(
+                            if (faltaEnlace)
+                                "supabase-pedidos-enlace.sql"
+                            else null,
+                            if (faltaReparto)
+                                "supabase-reparto.sql"
+                            else null
+                        ).joinToString(" y ") +
+                        " en Supabase para que suba " +
+                        listOfNotNull(
+                            if (faltaEnlace) "su ticket" else null,
+                            if (faltaReparto)
+                                "su responsable" else null
+                        ).joinToString(" y ") + ". " +
+                        (errorColumnas?.message ?: "").take(140)
+                )
+                if (primerError == null) {
+                    primerError = Exception(
+                        descripcionPedidoPendiente(
+                            pedido.copy(
+                                errorSync = "falta SQL de " +
+                                    "enlace/reparto en Supabase"
+                            )
+                        )
+                    )
+                }
             } else {
                 db.pedidoDao().marcarSubido(
                     pedido.id, uuid, origen, actualizado,
@@ -2649,7 +2786,16 @@ private suspend fun subirPedidos(
                 "No subió: " + (e.message ?: "sin conexión")
                     .take(180)
             )
-            if (primerError == null) primerError = e
+            if (primerError == null) {
+                primerError = Exception(
+                    descripcionPedidoPendiente(
+                        pedido.copy(
+                            errorSync = (e.message
+                                ?: "sin conexión").take(180)
+                        )
+                    )
+                )
+            }
         }
     }
 
@@ -2704,6 +2850,40 @@ private suspend fun subirPedidos(
             pedidosTocados.add(padre.id)
             subidos++
         } catch (e: Exception) {
+            // Linea rechazada (41): el pedido se marca
+            // pendiente con el motivo exacto para que el
+            // aviso lo nombre; los demas pedidos/líneas
+            // igual subieron en esta vuelta.
+            try {
+                val padre = db.pedidoDao().porId(linea.pedidoId)
+                if (padre != null) {
+                    db.pedidoDao().actualizar(
+                        padre.copy(
+                            pendienteSubir = true,
+                            errorSync = "Una línea (" +
+                                linea.nombreProducto +
+                                ") no subió: " +
+                                (e.message ?: "sin conexión")
+                                    .take(160)
+                        )
+                    )
+                    if (primerError == null) {
+                        primerError = Exception(
+                            descripcionPedidoPendiente(
+                                padre.copy(
+                                    errorSync = "línea " +
+                                        linea.nombreProducto +
+                                        ": " +
+                                        (e.message ?: "")
+                                            .take(160)
+                                )
+                            )
+                        )
+                    }
+                }
+            } catch (e2: Exception) {
+                if (primerError == null) primerError = e
+            }
             if (primerError == null) primerError = e
         }
     }

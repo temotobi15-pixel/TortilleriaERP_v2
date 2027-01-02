@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garza.tortilleriaerp.data.AppDatabase
+import com.garza.tortilleriaerp.data.Pedido
 import com.garza.tortilleriaerp.data.Rol
 import com.garza.tortilleriaerp.data.Usuario
 import com.garza.tortilleriaerp.data.TipoEstadoSync
@@ -125,6 +126,19 @@ fun SincronizacionScreen(
     var ultima by remember { mutableStateOf(0L) }
     var mensaje by remember { mutableStateOf<String?>(null) }
     var sincronizando by remember { mutableStateOf(false) }
+    // Pedidos sin subir con su motivo exacto (41): antes el
+    // aviso solo contaba "1 pedido(s)" y no se sabia cual.
+    var pedidosSinSubir by remember {
+        mutableStateOf<List<Pedido>>(emptyList())
+    }
+
+    suspend fun cargarSinSubir() {
+        pedidosSinSubir = try {
+            db.pedidoDao().pendientesSubir()
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
 
     LaunchedEffect(Unit) {
         db.configuracionDao().obtener()?.let { c ->
@@ -134,6 +148,7 @@ fun SincronizacionScreen(
             nombreCaja = c.nombreCaja
             ultima = c.ultimaSincronizacion
         }
+        cargarSinSubir()
     }
 
     fun guardar(alTerminar: (() -> Unit)? = null) {
@@ -269,6 +284,7 @@ fun SincronizacionScreen(
                                 mensaje = r.mensaje
                                 ultima = db.configuracionDao()
                                     .obtener()?.ultimaSincronizacion ?: ultima
+                                cargarSinSubir()
                                 sincronizando = false
                             }
                         }
@@ -294,6 +310,43 @@ fun SincronizacionScreen(
             }
             mensaje?.let {
                 Text(it, fontSize = 16.sp, color = VerdeOscuro)
+            }
+
+            if (pedidosSinSubir.isNotEmpty()) {
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    "Pedidos sin subir (${pedidosSinSubir.size})",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = RojoError
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Cada uno se reintenta solo y no bloquea " +
+                        "a los demás ni a Ventas. El motivo es " +
+                        "el exacto que devolvió Supabase.",
+                    fontSize = 14.sp,
+                    color = CafeClaro
+                )
+                for (pedido in pedidosSinSubir) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        pedido.cliente.ifBlank { "Sin nombre" } +
+                            " · recoge " + pedido.fechaRecogida +
+                            " " + pedido.horaRecogida +
+                            " · " + pedido.estado,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CafeGarza
+                    )
+                    Text(
+                        pedido.errorSync.ifBlank {
+                            "Esperando reintento de subida."
+                        },
+                        fontSize = 14.sp,
+                        color = CafeClaro
+                    )
+                }
             }
         }
     }
